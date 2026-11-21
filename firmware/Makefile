@@ -104,11 +104,19 @@ LDSCRIPT = ./ld/pixhawk_fmuv3.ld
 
 # C sources
 CSRC = $(ALLCSRC) \
-       src/usbcfg.c \
-       src/main.c
+       $(wildcard src/*.c) \
+       $(wildcard src/drivers/*.c) \
+       $(wildcard src/estimation/*.c) \
+       $(wildcard src/control/*.c) \
+       $(wildcard src/comms/*.c)
 
 # C++ sources
-CPPSRC = $(ALLCPPSRC)
+CPPSRC = $(ALLCPPSRC) \
+         $(wildcard src/*.cpp) \
+         $(wildcard src/drivers/*.cpp) \
+         $(wildcard src/estimation/*.cpp) \
+         $(wildcard src/control/*.cpp) \
+         $(wildcard src/comms/*.cpp)
 
 # List ASM source files here.
 ASMSRC = $(ALLASMSRC)
@@ -117,7 +125,12 @@ ASMSRC = $(ALLASMSRC)
 ASMXSRC = $(ALLXASMSRC)
 
 # Inclusion directories.
-INCDIR = $(CONFDIR) $(ALLINC) ./src
+INCDIR = $(CONFDIR) $(ALLINC) \
+         ./src \
+         ./src/drivers \
+         ./src/estimation \
+         ./src/control \
+         ./src/comms
 
 # Define C warning options here.
 CWARN = -Wall -Wextra -Wundef -Wstrict-prototypes

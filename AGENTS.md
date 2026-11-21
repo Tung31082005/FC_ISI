@@ -29,9 +29,12 @@
   - `cfg/`: Cấu hình hệ thống (`chconf.h`, `halconf.h`, `mcuconf.h` - Clock 168MHz, OTG1 FS, tắt Prefetch Buffer chống Silicon Errata ES0206).
   - `ld/`: Linker script `pixhawk_fmuv3.ld` (Offset Flash `0x08004000`, 2032KB).
   - `src/`:
-    - `main.c`: Luồng nhấp nháy đèn PE12 (Blinker 1Hz) và luồng truyền telemetry qua USB CDC-ACM.
-    - `usbcfg.h` & `usbcfg.c`: Driver USB CDC-ACM chuẩn (Virtual COM Port).
-  - `Makefile`: Makefile chuẩn ChibiOS tích hợp GCC 9.3 và LTO.
+    - `drivers/`: Driver ngoại vi (`usbcfg.h/.c` USB CDC-ACM; sắp tới: `mpu6000.h/.c`, `ms5611.h/.c`).
+    - `estimation/`: Thuật toán ước lượng tư thế & lọc số (`mahony_ahrs`, `filters`).
+    - `control/`: Bộ điều khiển bay (`pid`, `cascaded_pid`, `mixer`).
+    - `comms/`: Truyền thông telemetry & MAVLink (`telemetry`, `mavlink_handler`).
+    - `main.c`: Điểm khởi chạy ứng dụng, khởi tạo RTOS và các luồng thread.
+  - `Makefile`: Makefile chuẩn ChibiOS tự động quét mã nguồn qua wildcard và tối ưu hóa GCC 9.3 LTO.
 - `tools/`: Các công cụ nạp và đóng gói:
   - `make_px4.py`: Đóng gói file `.bin` thành file `.px4` (JSON + zlib compression, Board ID 9).
   - `px4_uploader.py`: Công cụ tự động quét cổng COM và giao tiếp với Bootloader Pixhawk để flash firmware.
