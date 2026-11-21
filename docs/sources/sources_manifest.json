@@ -1,0 +1,128 @@
+[
+  {
+    "id": "01",
+    "file": "01_aerial_autonomy_stack_ros2_arxiv.md",
+    "success": true,
+    "info": 47726
+  },
+  {
+    "id": "02",
+    "file": "02_ardupilot_vs_px4_drone_dojo.md",
+    "success": true,
+    "info": 4188
+  },
+  {
+    "id": "03",
+    "file": "03_ardupilot_vs_px4_wezom.md",
+    "success": true,
+    "info": 26751
+  },
+  {
+    "id": "04",
+    "file": "04_ardupilot_vs_px4_dronetrader.md",
+    "success": true,
+    "info": 16411
+  },
+  {
+    "id": "06",
+    "file": "06_dji_pilot_industry_app_developer.md",
+    "success": true,
+    "info": 2017
+  },
+  {
+    "id": "07",
+    "file": "07_choosing_right_uav_architecture.md",
+    "success": false,
+    "info": "HTTP Error 403: Forbidden"
+  },
+  {
+    "id": "08",
+    "file": "08_dji_payload_sdk_api_docs.md",
+    "success": true,
+    "info": 163
+  },
+  {
+    "id": "09",
+    "file": "09_dji_api_docs_endpoints.md",
+    "success": true,
+    "info": 10112
+  },
+  {
+    "id": "10",
+    "file": "10_dji_msdk_v5_3_overview_youtube.md",
+    "success": true,
+    "info": 122
+  },
+  {
+    "id": "11",
+    "file": "11_dji_payload_sdk_github.md",
+    "success": true,
+    "info": 2937
+  },
+  {
+    "id": "12",
+    "file": "12_dji_vs_pixhawk_marvelmind.md",
+    "success": true,
+    "info": 160
+  },
+  {
+    "id": "13",
+    "file": "13_aerial_robotic_landscape_education.md",
+    "success": true,
+    "info": 12126
+  },
+  {
+    "id": "14",
+    "file": "14_ros2_gazebo_px4_uxrce_dds_medium.md",
+    "success": false,
+    "info": "HTTP Error 403: Forbidden"
+  },
+  {
+    "id": "15",
+    "file": "15_ros2_gazebo_learning_roadmap_scribd.md",
+    "success": true,
+    "info": 144
+  },
+  {
+    "id": "16",
+    "file": "16_master_ros_drone_programming_book.md",
+    "success": true,
+    "info": 194
+  },
+  {
+    "id": "17",
+    "file": "17_dji_mobile_sdk_portal.md",
+    "success": true,
+    "info": 1283
+  },
+  {
+    "id": "18",
+    "file": "18_programming_drones_ros2_construct.md",
+    "success": true,
+    "info": 2155
+  },
+  {
+    "id": "19",
+    "file": "19_px4_vs_ardupilot_abots.md",
+    "success": true,
+    "info": 85524
+  },
+  {
+    "id": "20",
+    "file": "20_px4_vs_ardupilot_think_robotics.md",
+    "success": false,
+    "info": "HTTP Error 429: Too Many Requests"
+  },
+  {
+    "id": "21",
+    "file": "21_ros2_for_drones_google_books.md",
+    "success": true,
+    "info": 2432
+  },
+  {
+    "id": "22",
+    "file": "22_ros_drone_programming_101_google_books.md",
+    "success": true,
+    "info": 2878
+  }
+]

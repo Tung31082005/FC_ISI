@@ -1,0 +1,82 @@
+# FLIGHT-CONTROLLER - CODEBASE MEMORY & CONTEXT MAP
+
+## 1. Tổng Quan & Công Nghệ (Project Overview)
+- **Mục tiêu dự án:** Nghiên cứu, thiết kế phần cứng mạch điều khiển bay (Flight Controller Unit - FCU) và phát triển ngăn xếp phần mềm tự hành thời gian thực cho máy bay không người lái (UAV).
+- **Hệ điều hành thời gian thực (RTOS Stack):** **ChibiOS 21.11.x (ChibiOS/RT + ChibiOS/HAL)** - Ngăn xếp RTOS siêu nhẹ, thời gian chuyển đổi ngữ cảnh < 1 microsecond, cơ chế DMA tự động, được tin cậy trên hàng triệu máy bay thương mại qua ArduPilot.
+- **Phần cứng mục tiêu:** **Pixhawk 2.4.8** (Chuẩn FMUv2/v3):
+  - MCU chính: **STM32F427VIT6** (ARM Cortex-M4 168MHz, 2MB Flash, 256KB RAM).
+  - Crystal HSE: **24.000 MHz** -> SYSCLK 168MHz, 48MHz USB OTG FS chính xác tuyệt đối.
+  - Bộ nạp Bootloader: PX4 Bootloader v5 (`Board ID: 9`, nạp từ địa chỉ `0x08004000`).
+  - Đèn chẩn đoán FMU B/E: **PE12** (Open-Drain, Active LOW).
+  - Cổng USB CDC-ACM ảo: STM32 OTG_FS (PA11 DM, PA12 DP, PA9 VBUS).
+  - Cảm biến tích hợp:
+    - IMU chính: **MPU-6000** (SPI1, CS: PC2).
+    - Cảm biến phụ: LSM303D (Accel/Mag SPI1) + L3GD20H (Gyro SPI1).
+    - Barometer: **MS5611-01BA03** (SPI1, CS: PD7).
+  - Cổng động cơ: AUX OUT 1-6 (TIM1/TIM4 STM32F427 xuất PWM/DShot trực tiếp).
+  - Cổng truyền thông: TELEM1 (USART2), TELEM2 (USART3), GPS (UART4), RC IN (USART1/TIM).
+- **Toolchain biên dịch:** GNU Arm Embedded Toolchain 9-2020-q2-update (GCC 9.3.1 tại `C:\Users\TungNguyen\px4-toolchain\bin`) + GNU Make.
+
+---
+
+## 2. Bản Đồ Mã Nguồn & Thư Mục (Repo Map)
+- `AGENTS.md`: Tệp trí nhớ dự án cốt lõi (Context Map) cho Antigravity AI Agent.
+- `build.bat`: Script 1-click biên dịch ChibiOS và tự động đóng gói binary sang file `.px4`.
+- `upload.bat`: Script 1-click nạp firmware vào Pixhawk 2.4.8 qua USB Bootloader.
+- `chibios/`: Mã nguồn nhân RTOS ChibiOS 21.11.x (Kernel, HAL, Port STM32F4xx).
+- `firmware/`: Mã nguồn ứng dụng điều khiển bay cho Pixhawk 2.4.8:
+  - `board/`: Cấu hình phần cứng bo mạch (`board.h`, `board.c`, `board.mk`) - Ánh xạ chân PE12 LED, HSE 24MHz, USB FS.
+  - `cfg/`: Cấu hình hệ thống (`chconf.h`, `halconf.h`, `mcuconf.h` - Clock 168MHz, OTG1 FS, tắt Prefetch Buffer chống Silicon Errata ES0206).
+  - `ld/`: Linker script `pixhawk_fmuv3.ld` (Offset Flash `0x08004000`, 2032KB).
+  - `src/`:
+    - `main.c`: Luồng nhấp nháy đèn PE12 (Blinker 1Hz) và luồng truyền telemetry qua USB CDC-ACM.
+    - `usbcfg.h` & `usbcfg.c`: Driver USB CDC-ACM chuẩn (Virtual COM Port).
+  - `Makefile`: Makefile chuẩn ChibiOS tích hợp GCC 9.3 và LTO.
+- `tools/`: Các công cụ nạp và đóng gói:
+  - `make_px4.py`: Đóng gói file `.bin` thành file `.px4` (JSON + zlib compression, Board ID 9).
+  - `px4_uploader.py`: Công cụ tự động quét cổng COM và giao tiếp với Bootloader Pixhawk để flash firmware.
+  - `test_serial_bidirectional.py`: Script kiểm tra đọc/ghi cổng COM ảo.
+- `docs/`: Tài liệu báo cáo nghiên cứu và 22 nguồn học liệu từ NotebookLM.
+- `scripts/`: Các script mô phỏng thuật toán không gian (Quaternion, Dynamics, Mahony AHRS, Cascaded PID).
+
+---
+
+## 3. Kiến Trúc Lập Trình ChibiOS trên Pixhawk 2.4.8
+
+### 3.1. Các luồng (Threads) cốt lõi trong hệ thống:
+1. **Heartbeat / Safety Blinker Thread (Priority: NORMALPRIO + 10):**
+   - Tần số: 1 Hz (500ms sáng, 500ms tắt qua PE12).
+   - Đảm bảo hệ điều hành và scheduler không bao giờ bị deadlock.
+2. **Fast Sensor & AHRS Thread (Priority: HIGHPRIO):**
+   - Tần số: 500Hz - 1000Hz (SPI1 DMA đọc MPU-6000 -> Lọc PT1 -> Thuật toán Mahony AHRS).
+3. **Attitude & Rate PID Controller Thread (Priority: HIGHPRIO - 1):**
+   - Tần số: 400Hz (Cascaded PID -> Mixer -> PWM Timer AUX 1-4).
+4. **Altitude & Barometer Thread (Priority: NORMALPRIO + 5):**
+   - Tần số: 50Hz (SPI1 đọc MS5611 -> Kalman Filter ước lượng độ cao $z, v_z$).
+5. **Telemetry / USB CDC / MAVLink Thread (Priority: LOWPRIO):**
+   - Tần số: 10Hz - 50Hz (Gửi Heartbeat, Attitude, VFR_HUD ra USB Virtual COM Port / TELEM1).
+
+---
+
+## 4. Quyết Định Kỹ Thuật Bắt Buộc (Do Not Break)
+- **Clock Tree STM32F427 trên Pixhawk:**
+  - Bắt buộc dùng `HSE = 24MHz`, `PLLM = 24`, `PLLN = 336`, `PLLP = 2` -> $SYSCLK = 168\text{ MHz}$.
+  - USB OTG FS bắt buộc dùng `PLLQ = 7` -> $48\text{ MHz}$ chuẩn xác.
+- **Silicon Errata ES0206 Protection:**
+  - Bắt buộc định nghĩa `STM32_DISABLE_FLASH_PREFETCH = TRUE` trong `mcuconf.h`. Bộ đệm Prefetch của STM32F427 có lỗi phần cứng gây HardFault khi chuyển xung nhịp nếu không tắt.
+- **Bootloader Memory Offset:**
+  - Vùng nhớ Flash ứng dụng bắt buộc đặt tại `0x08004000` (sau 16KB bootloader). Không bao giờ link từ `0x08000000` kẻo ghi đè bootloader.
+- **USB CDC Driver:**
+  - Pixhawk sử dụng `OTG1` (Full-Speed trên PA11/PA12), không dùng `OTG2` (High-Speed).
+
+---
+
+## 5. Kế Hoạch Thực Hiện Tiếp Theo (Roadmap)
+- [x] Dọn dẹp sạch toàn bộ các file rác PX4 và mã nguồn thử nghiệm cũ.
+- [x] Tải và thiết lập bộ nguồn ChibiOS 21.11.x chính thức.
+- [x] Xây dựng cấu hình bo mạch Pixhawk 2.4.8 (Board, CFG, Linker script offset 0x08004000).
+- [x] Tạo tiện ích 1-click `build.bat` và `upload.bat`.
+- [x] Biên dịch thành công bản firmware ChibiOS đầu tiên (`Pixhawk_ChibiOS.px4`).
+- [ ] Nạp firmware lên bo mạch Pixhawk 2.4.8 thật để xác nhận đèn PE12 nhấp nháy 1Hz và PC nhận cổng COM ổn định.
+- [ ] Tích hợp driver SPI1 ChibiOS cho cảm biến MEMS MPU-6000 (đọc Gyro/Accel chuẩn xác).
+- [ ] Tích hợp thuật toán ước lượng góc nghiêng Mahony AHRS và Cascaded PID trên ChibiOS.

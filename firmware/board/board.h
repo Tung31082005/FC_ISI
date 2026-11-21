@@ -1,0 +1,208 @@
+/*
+    ChibiOS - Copyright (C) 2006-2026 Giovanni Di Sirio.
+    Adapted for Pixhawk 2.4.8 (STM32F427VIT6).
+*/
+
+#ifndef BOARD_H
+#define BOARD_H
+
+/*===========================================================================*/
+/* Driver constants.                                                         */
+/*===========================================================================*/
+
+#define BOARD_PIXHAWK_248
+#define BOARD_NAME                  "Pixhawk 2.4.8 (STM32F427)"
+
+/*
+ * Board oscillators-related settings.
+ * Pixhawk uses a 24.000 MHz crystal for HSE.
+ */
+#if !defined(STM32_LSECLK)
+#define STM32_LSECLK                0U
+#endif
+
+#if !defined(STM32_HSECLK)
+#define STM32_HSECLK                24000000U
+#endif
+
+#define STM32_VDD                   330U
+
+/*
+ * MCU type as defined in the ST header.
+ */
+#undef STM32F427xx
+#define STM32F427xx
+
+/*
+ * IO pins assignments.
+ */
+#define GPIOA_OTG_FS_VBUS           9U
+#define GPIOA_OTG_FS_DM             11U
+#define GPIOA_OTG_FS_DP             12U
+#define GPIOA_SWDIO                 13U
+#define GPIOA_SWCLK                 14U
+
+#define GPIOE_LED_FMU_BE            12U
+
+/*
+ * IO lines assignments.
+ */
+#define LINE_LED_BE                 PAL_LINE(GPIOE, GPIOE_LED_FMU_BE)
+#define LINE_OTG_FS_DM              PAL_LINE(GPIOA, GPIOA_OTG_FS_DM)
+#define LINE_OTG_FS_DP              PAL_LINE(GPIOA, GPIOA_OTG_FS_DP)
+#define LINE_OTG_FS_VBUS            PAL_LINE(GPIOA, GPIOA_OTG_FS_VBUS)
+
+/*
+ * LED helper macros (PE12 is Open-Drain, Active-LOW)
+ */
+#define palSetLed()                 palClearLine(LINE_LED_BE)
+#define palClearLed()               palSetLine(LINE_LED_BE)
+#define palToggleLed()              palToggleLine(LINE_LED_BE)
+
+/*===========================================================================*/
+/* Driver macros.                                                            */
+/*===========================================================================*/
+
+#define PIN_MODE_INPUT(n)           (0U << ((n) * 2U))
+#define PIN_MODE_OUTPUT(n)          (1U << ((n) * 2U))
+#define PIN_MODE_ALTERNATE(n)       (2U << ((n) * 2U))
+#define PIN_MODE_ANALOG(n)          (3U << ((n) * 2U))
+#define PIN_ODR_LOW(n)              (0U << (n))
+#define PIN_ODR_HIGH(n)             (1U << (n))
+#define PIN_OTYPE_PUSHPULL(n)       (0U << (n))
+#define PIN_OTYPE_OPENDRAIN(n)      (1U << (n))
+#define PIN_OSPEED_VERYLOW(n)       (0U << ((n) * 2U))
+#define PIN_OSPEED_LOW(n)           (1U << ((n) * 2U))
+#define PIN_OSPEED_MEDIUM(n)        (2U << ((n) * 2U))
+#define PIN_OSPEED_HIGH(n)          (3U << ((n) * 2U))
+#define PIN_PUPDR_FLOATING(n)       (0U << ((n) * 2U))
+#define PIN_PUPDR_PULLUP(n)         (1U << ((n) * 2U))
+#define PIN_PUPDR_PULLDOWN(n)       (2U << ((n) * 2U))
+#define PIN_AFIO_AF(n, v)           ((v) << (((n) % 8U) * 4U))
+
+/*
+ * GPIOA setup:
+ * PA9  - USB VBUS (Input Floating)
+ * PA11 - USB OTG_FS_DM (Alternate 10)
+ * PA12 - USB OTG_FS_DP (Alternate 10)
+ * PA13 - SWDIO (Alternate 0)
+ * PA14 - SWCLK (Alternate 0)
+ */
+#define VAL_GPIOA_MODER             (PIN_MODE_INPUT(0) | \
+                                     PIN_MODE_INPUT(1) | \
+                                     PIN_MODE_INPUT(2) | \
+                                     PIN_MODE_INPUT(3) | \
+                                     PIN_MODE_INPUT(4) | \
+                                     PIN_MODE_INPUT(5) | \
+                                     PIN_MODE_INPUT(6) | \
+                                     PIN_MODE_INPUT(7) | \
+                                     PIN_MODE_INPUT(8) | \
+                                     PIN_MODE_INPUT(9) | \
+                                     PIN_MODE_INPUT(10) | \
+                                     PIN_MODE_ALTERNATE(11) | \
+                                     PIN_MODE_ALTERNATE(12) | \
+                                     PIN_MODE_ALTERNATE(13) | \
+                                     PIN_MODE_ALTERNATE(14) | \
+                                     PIN_MODE_INPUT(15))
+#define VAL_GPIOA_OTYPER            0x00000000
+#define VAL_GPIOA_OSPEEDR           0xFFFFFFFF
+#define VAL_GPIOA_PUPDR             (PIN_PUPDR_PULLUP(13) | \
+                                     PIN_PUPDR_PULLDOWN(14))
+#define VAL_GPIOA_ODR               0x00000000
+#define VAL_GPIOA_AFRL              0x00000000
+#define VAL_GPIOA_AFRH              (PIN_AFIO_AF(11, 10) | \
+                                     PIN_AFIO_AF(12, 10) | \
+                                     PIN_AFIO_AF(13, 0) | \
+                                     PIN_AFIO_AF(14, 0))
+
+/*
+ * GPIOB setup:
+ */
+#define VAL_GPIOB_MODER             0x00000000
+#define VAL_GPIOB_OTYPER            0x00000000
+#define VAL_GPIOB_OSPEEDR           0xFFFFFFFF
+#define VAL_GPIOB_PUPDR             0x00000000
+#define VAL_GPIOB_ODR               0x00000000
+#define VAL_GPIOB_AFRL              0x00000000
+#define VAL_GPIOB_AFRH              0x00000000
+
+/*
+ * GPIOC setup:
+ */
+#define VAL_GPIOC_MODER             0x00000000
+#define VAL_GPIOC_OTYPER            0x00000000
+#define VAL_GPIOC_OSPEEDR           0xFFFFFFFF
+#define VAL_GPIOC_PUPDR             0x00000000
+#define VAL_GPIOC_ODR               0x00000000
+#define VAL_GPIOC_AFRL              0x00000000
+#define VAL_GPIOC_AFRH              0x00000000
+
+/*
+ * GPIOD setup:
+ */
+#define VAL_GPIOD_MODER             0x00000000
+#define VAL_GPIOD_OTYPER            0x00000000
+#define VAL_GPIOD_OSPEEDR           0xFFFFFFFF
+#define VAL_GPIOD_PUPDR             0x00000000
+#define VAL_GPIOD_ODR               0x00000000
+#define VAL_GPIOD_AFRL              0x00000000
+#define VAL_GPIOD_AFRH              0x00000000
+
+/*
+ * GPIOE setup:
+ * PE12 - FMU B/E LED (Output Open-Drain, Active LOW -> starts HIGH / OFF)
+ */
+#define VAL_GPIOE_MODER             (PIN_MODE_OUTPUT(12))
+#define VAL_GPIOE_OTYPER            (PIN_OTYPE_OPENDRAIN(12))
+#define VAL_GPIOE_OSPEEDR           0xFFFFFFFF
+#define VAL_GPIOE_PUPDR             0x00000000
+#define VAL_GPIOE_ODR               (PIN_ODR_HIGH(12))
+#define VAL_GPIOE_AFRL              0x00000000
+#define VAL_GPIOE_AFRH              0x00000000
+
+/*
+ * GPIOF, GPIOG, GPIOH, GPIOI setup (all input floating).
+ */
+#define VAL_GPIOF_MODER             0x00000000
+#define VAL_GPIOF_OTYPER            0x00000000
+#define VAL_GPIOF_OSPEEDR           0x00000000
+#define VAL_GPIOF_PUPDR             0x00000000
+#define VAL_GPIOF_ODR               0x00000000
+#define VAL_GPIOF_AFRL              0x00000000
+#define VAL_GPIOF_AFRH              0x00000000
+
+#define VAL_GPIOG_MODER             0x00000000
+#define VAL_GPIOG_OTYPER            0x00000000
+#define VAL_GPIOG_OSPEEDR           0x00000000
+#define VAL_GPIOG_PUPDR             0x00000000
+#define VAL_GPIOG_ODR               0x00000000
+#define VAL_GPIOG_AFRL              0x00000000
+#define VAL_GPIOG_AFRH              0x00000000
+
+#define VAL_GPIOH_MODER             0x00000000
+#define VAL_GPIOH_OTYPER            0x00000000
+#define VAL_GPIOH_OSPEEDR           0x00000000
+#define VAL_GPIOH_PUPDR             0x00000000
+#define VAL_GPIOH_ODR               0x00000000
+#define VAL_GPIOH_AFRL              0x00000000
+#define VAL_GPIOH_AFRH              0x00000000
+
+#define VAL_GPIOI_MODER             0x00000000
+#define VAL_GPIOI_OTYPER            0x00000000
+#define VAL_GPIOI_OSPEEDR           0x00000000
+#define VAL_GPIOI_PUPDR             0x00000000
+#define VAL_GPIOI_ODR               0x00000000
+#define VAL_GPIOI_AFRL              0x00000000
+#define VAL_GPIOI_AFRH              0x00000000
+
+#if !defined(_FROM_ASM_)
+#ifdef __cplusplus
+extern "C" {
+#endif
+  void boardInit(void);
+#ifdef __cplusplus
+}
+#endif
+#endif /* _FROM_ASM_ */
+
+#endif /* BOARD_H */

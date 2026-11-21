@@ -1,0 +1,24 @@
+# Build output
+firmware/build/
+firmware/.dep/
+*.elf
+*.bin
+*.hex
+*.dmp
+*.map
+*.list
+
+# IDE & Editor caches
+.vscode/
+.pio/
+*.swp
+*~
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Temporary batch scripts
+test_*.bat
+clean_*.bat
