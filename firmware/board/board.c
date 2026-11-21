@@ -143,5 +143,12 @@ void __early_init(void) {
  * @brief   Board-specific initialization code.
  */
 void boardInit(void) {
-
+  /*
+   * Explicitly set all SPI1 sensor Chip Selects to HIGH (De-asserted)
+   * to guarantee no sensor occupies the SPI1 bus before its driver is initialized.
+   */
+  palSetLine(LINE_SPI1_CS_MPU);
+  palSetLine(LINE_SPI1_CS_BARO);
+  palSetLine(LINE_SPI1_CS_L3GD20);
+  palSetLine(LINE_SPI1_CS_LSM303);
 }

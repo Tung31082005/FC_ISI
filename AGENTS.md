@@ -86,5 +86,7 @@
 - [x] Nạp firmware lên bo mạch Pixhawk 2.4.8 thật để xác nhận đèn PE12 nhấp nháy 1Hz và PC nhận cổng COM ổn định (COM38).
 - [x] Viết driver I2C2 điều khiển đèn LED RGB Toshiba TCA62724FMG trên nhánh `feat/led_rgb_driver` (Hỗ trợ POST Red-Green-Blue, Cyan Breathing, Rainbow, DMA non-blocking).
 - [x] Chuẩn hóa driver RGB LED thành Subsystem Notification Service độc lập (`rgbled_set_status` cho Booting, Calibrating, Disarmed, Armed, Failsafe, Demo), giải phóng hoàn toàn `main.c` làm Master Supervisor.
-- [ ] Tích hợp driver SPI1 ChibiOS cho cảm biến MEMS MPU-6000 (đọc Gyro/Accel chuẩn xác).
+- [x] Tích hợp driver SPI1 ChibiOS cho cảm biến MEMS MPU-6000 trên nhánh `feat/mpu6000_driver` (Xác thực WhoAmI 0x68, cấu hình 10.5MHz burst DMA 14-byte, bù bias tĩnh Gyro 500 mẫu, chuẩn hóa đơn vị SI m/s2 & rad/s).
+- [ ] Tách luồng thu thập dữ liệu IMU thời gian thực 1000Hz (FastSensorThread @ HIGHPRIO).
+- [ ] Xây dựng driver SPI1 cho cảm biến khí áp kế MS5611 (Barometer - CS PD7, ước lượng độ cao h).
 - [ ] Tích hợp thuật toán ước lượng góc nghiêng Mahony AHRS và Cascaded PID trên ChibiOS.

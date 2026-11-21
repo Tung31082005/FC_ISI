@@ -36,15 +36,26 @@
 /*
  * IO pins assignments.
  */
+#define GPIOA_SPI1_SCK              5U
+#define GPIOA_SPI1_MISO             6U
+#define GPIOA_SPI1_MOSI             7U
 #define GPIOA_OTG_FS_VBUS           9U
 #define GPIOA_OTG_FS_DM             11U
 #define GPIOA_OTG_FS_DP             12U
 #define GPIOA_SWDIO                 13U
 #define GPIOA_SWCLK                 14U
 
-#define GPIOE_LED_FMU_BE            12U
 #define GPIOB_I2C2_SCL              10U
 #define GPIOB_I2C2_SDA              11U
+
+#define GPIOC_SPI1_CS_MPU           2U
+#define GPIOC_SPI1_CS_L3GD20        13U
+#define GPIOC_SPI1_CS_LSM303        15U
+
+#define GPIOD_SPI1_CS_BARO          7U
+#define GPIOD_MPU6000_DRDY          15U
+
+#define GPIOE_LED_FMU_BE            12U
 
 /*
  * IO lines assignments.
@@ -55,6 +66,16 @@
 #define LINE_OTG_FS_VBUS            PAL_LINE(GPIOA, GPIOA_OTG_FS_VBUS)
 #define LINE_I2C2_SCL               PAL_LINE(GPIOB, GPIOB_I2C2_SCL)
 #define LINE_I2C2_SDA               PAL_LINE(GPIOB, GPIOB_I2C2_SDA)
+
+#define LINE_SPI1_SCK               PAL_LINE(GPIOA, GPIOA_SPI1_SCK)
+#define LINE_SPI1_MISO              PAL_LINE(GPIOA, GPIOA_SPI1_MISO)
+#define LINE_SPI1_MOSI              PAL_LINE(GPIOA, GPIOA_SPI1_MOSI)
+
+#define LINE_SPI1_CS_MPU            PAL_LINE(GPIOC, GPIOC_SPI1_CS_MPU)
+#define LINE_SPI1_CS_L3GD20         PAL_LINE(GPIOC, GPIOC_SPI1_CS_L3GD20)
+#define LINE_SPI1_CS_LSM303         PAL_LINE(GPIOC, GPIOC_SPI1_CS_LSM303)
+#define LINE_SPI1_CS_BARO           PAL_LINE(GPIOD, GPIOD_SPI1_CS_BARO)
+#define LINE_MPU6000_DRDY           PAL_LINE(GPIOD, GPIOD_MPU6000_DRDY)
 
 /*
  * LED helper macros (PE12 is Open-Drain, Active-LOW)
@@ -86,6 +107,9 @@
 
 /*
  * GPIOA setup:
+ * PA5  - SPI1_SCK (Alternate 5)
+ * PA6  - SPI1_MISO (Alternate 5, Pull-up)
+ * PA7  - SPI1_MOSI (Alternate 5)
  * PA9  - USB VBUS (Input Floating)
  * PA11 - USB OTG_FS_DM (Alternate 10)
  * PA12 - USB OTG_FS_DP (Alternate 10)
@@ -97,9 +121,9 @@
                                      PIN_MODE_INPUT(2) | \
                                      PIN_MODE_INPUT(3) | \
                                      PIN_MODE_INPUT(4) | \
-                                     PIN_MODE_INPUT(5) | \
-                                     PIN_MODE_INPUT(6) | \
-                                     PIN_MODE_INPUT(7) | \
+                                     PIN_MODE_ALTERNATE(5) | \
+                                     PIN_MODE_ALTERNATE(6) | \
+                                     PIN_MODE_ALTERNATE(7) | \
                                      PIN_MODE_INPUT(8) | \
                                      PIN_MODE_INPUT(9) | \
                                      PIN_MODE_INPUT(10) | \
@@ -110,10 +134,13 @@
                                      PIN_MODE_INPUT(15))
 #define VAL_GPIOA_OTYPER            0x00000000
 #define VAL_GPIOA_OSPEEDR           0xFFFFFFFF
-#define VAL_GPIOA_PUPDR             (PIN_PUPDR_PULLUP(13) | \
+#define VAL_GPIOA_PUPDR             (PIN_PUPDR_PULLUP(6) | \
+                                     PIN_PUPDR_PULLUP(13) | \
                                      PIN_PUPDR_PULLDOWN(14))
 #define VAL_GPIOA_ODR               0x00000000
-#define VAL_GPIOA_AFRL              0x00000000
+#define VAL_GPIOA_AFRL              (PIN_AFIO_AF(5, 5) | \
+                                     PIN_AFIO_AF(6, 5) | \
+                                     PIN_AFIO_AF(7, 5))
 #define VAL_GPIOA_AFRH              (PIN_AFIO_AF(11, 10) | \
                                      PIN_AFIO_AF(12, 10) | \
                                      PIN_AFIO_AF(13, 0) | \
@@ -138,23 +165,33 @@
 
 /*
  * GPIOC setup:
+ * PC2  - MPU-6000 CS (Output Push-Pull, starts HIGH / De-asserted)
+ * PC13 - L3GD20H CS  (Output Push-Pull, starts HIGH / De-asserted)
+ * PC15 - LSM303D CS  (Output Push-Pull, starts HIGH / De-asserted)
  */
-#define VAL_GPIOC_MODER             0x00000000
+#define VAL_GPIOC_MODER             (PIN_MODE_OUTPUT(2) | \
+                                     PIN_MODE_OUTPUT(13) | \
+                                     PIN_MODE_OUTPUT(15))
 #define VAL_GPIOC_OTYPER            0x00000000
 #define VAL_GPIOC_OSPEEDR           0xFFFFFFFF
 #define VAL_GPIOC_PUPDR             0x00000000
-#define VAL_GPIOC_ODR               0x00000000
+#define VAL_GPIOC_ODR               (PIN_ODR_HIGH(2) | \
+                                     PIN_ODR_HIGH(13) | \
+                                     PIN_ODR_HIGH(15))
 #define VAL_GPIOC_AFRL              0x00000000
 #define VAL_GPIOC_AFRH              0x00000000
 
 /*
  * GPIOD setup:
+ * PD7  - MS5611 BARO CS (Output Push-Pull, starts HIGH / De-asserted)
+ * PD15 - MPU-6000 DRDY  (Input Pull-down)
  */
-#define VAL_GPIOD_MODER             0x00000000
+#define VAL_GPIOD_MODER             (PIN_MODE_OUTPUT(7) | \
+                                     PIN_MODE_INPUT(15))
 #define VAL_GPIOD_OTYPER            0x00000000
 #define VAL_GPIOD_OSPEEDR           0xFFFFFFFF
-#define VAL_GPIOD_PUPDR             0x00000000
-#define VAL_GPIOD_ODR               0x00000000
+#define VAL_GPIOD_PUPDR             (PIN_PUPDR_PULLDOWN(15))
+#define VAL_GPIOD_ODR               (PIN_ODR_HIGH(7))
 #define VAL_GPIOD_AFRL              0x00000000
 #define VAL_GPIOD_AFRH              0x00000000
 

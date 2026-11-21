@@ -8,6 +8,7 @@
 #include "chprintf.h"
 #include "usbcfg.h"
 #include "rgbled.h"
+#include "mpu6000.h"
 
 /*
  * FMU B/E LED Blinker Thread (PE12, Active LOW, Open-Drain).
@@ -61,30 +62,52 @@ int main(void) {
 
   /*
    * Initialize Toshiba TCA62724 RGB LED Driver on I2C2 (PB10 SCL / PB11 SDA).
-   * Spawns autonomous 50Hz animation thread and sets initial state to DISARMED (Breathing Cyan).
+   * Spawns autonomous 50Hz animation thread and sets initial state to BOOTING.
    */
   if (rgbled_init() == MSG_OK) {
     rgbled_start_thread();
-    rgbled_set_status(RGBLED_STATUS_DISARMED);
+    rgbled_set_status(RGBLED_STATUS_BOOTING);
   }
 
   /*
-   * Main Supervisor Loop (1 Hz):
-   * Monitors system health, thread liveness, and sends non-blocking telemetry over USB CDC.
+   * Probe and initialize MPU-6000 IMU on SPI1 (PC2 CS).
+   * If online, perform automatic Gyro zero-rate bias calibration.
    */
+  msg_t mpu_status = mpu6000_init();
+  if (mpu_status == MSG_OK) {
+    rgbled_set_status(RGBLED_STATUS_CALIBRATING); /* Fast Yellow Blinking during calibration */
+    mpu6000_calibrate_gyro(500);                  /* Sample 500 points (~1.0s) */
+    rgbled_set_status(RGBLED_STATUS_DISARMED);    /* Transition to smooth Breathing Cyan */
+  } else {
+    rgbled_set_status(RGBLED_STATUS_FAILSAFE);   /* Fast Red Blinking if sensor fault */
+  }
+
+  /*
+   * Main Sensor & Telemetry Streaming Loop (10 Hz / 100ms):
+   * Continuously samples MPU-6000 and streams physical SI data over USB CDC.
+   */
+  uint32_t loop_count = 0;
+  mpu6000_data_t imu;
+
   while (true) {
+    if (mpu_status == MSG_OK) {
+      mpu6000_read(&imu);
+    }
+
     if (SDU1.config->usbp->state == USB_ACTIVE) {
-      char msg_buf[128];
+      char msg_buf[160];
       int len = chsnprintf(msg_buf, sizeof(msg_buf),
-                           "[SUPERVISOR] UAV Status: %s | Uptime: %u s | RTOS: Running\r\n",
-                           rgbled_get_status_string(rgbled_get_status()),
-                           (unsigned int)(TIME_I2MS(chVTGetSystemTime()) / 1000U));
+                           "[IMU] Acc:[%+6.2f, %+6.2f, %+6.2f] m/s2 | Gyro:[%+6.1f, %+6.1f, %+6.1f] dps | T:%4.1fC\r\n",
+                           imu.accel_m_s2[0], imu.accel_m_s2[1], imu.accel_m_s2[2],
+                           imu.gyro_dps[0],   imu.gyro_dps[1],   imu.gyro_dps[2],
+                           imu.temp_deg_c);
       if (len > 0) {
         chnWriteTimeout(&SDU1, (const uint8_t *)msg_buf, (size_t)len, TIME_IMMEDIATE);
       }
     }
 
-    chThdSleepMilliseconds(1000);
+    loop_count++;
+    chThdSleepMilliseconds(100); /* 10 Hz telemetry refresh */
   }
 
   return 0;

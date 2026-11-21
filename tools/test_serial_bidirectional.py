@@ -58,7 +58,17 @@ def reader_thread(ser, stop_event):
                 if not raw_bytes:
                     continue
 
-                if HAVE_PYMAVLINK:
+                # Hiển thị trực tiếp nếu là chuỗi văn bản ASCII từ RTOS (Log / Telemetry)
+                is_text = False
+                try:
+                    text_str = raw_bytes.decode('utf-8')
+                    if any(c in text_str for c in "\r\n[]:"):
+                        print(text_str, end="", flush=True)
+                        is_text = True
+                except Exception:
+                    pass
+
+                if not is_text and HAVE_PYMAVLINK:
                     for b in raw_bytes:
                         try:
                             msg = mav.parse_char(bytes([b]))

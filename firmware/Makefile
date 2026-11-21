@@ -141,7 +141,7 @@ CPPWARN = -Wall -Wextra -Wundef
 #
 # Start of user section
 #
-UDEFS =
+UDEFS = -DCHPRINTF_USE_FLOAT=1
 UADEFS =
 UINCDIR =
 ULIBDIR =
