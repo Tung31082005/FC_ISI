@@ -74,6 +74,9 @@
   - Vùng nhớ Flash ứng dụng bắt buộc đặt tại `0x08004000` (sau 16KB bootloader). Không bao giờ link từ `0x08000000` kẻo ghi đè bootloader.
 - **USB CDC Driver:**
   - Pixhawk sử dụng `OTG1` (Full-Speed trên PA11/PA12), không dùng `OTG2` (High-Speed).
+- **MPU-6000 Tần Số Lấy Mẫu & DLPF (1 kHz vs 8 kHz):**
+  - Mặc định UAV Tự Hành: Bật DLPF (`CONFIG = 0x01`), Gyro & Accel đồng bộ $1000\text{ Hz}$ ($1\text{ kHz}$), lọc rung cánh quạt $188\text{ Hz}$.
+  - Chế độ FPV siêu tốc (nếu cần): Tắt DLPF (`CONFIG = 0x00`), Gyro vọt lên $8000\text{ Hz}$ ($8\text{ kHz}$, trễ $0.98\text{ ms}$), Accel $1000\text{ Hz}$. Cần bộ lọc notch phần mềm trên STM32.
 
 ---
 
@@ -87,6 +90,6 @@
 - [x] Viết driver I2C2 điều khiển đèn LED RGB Toshiba TCA62724FMG trên nhánh `feat/led_rgb_driver` (Hỗ trợ POST Red-Green-Blue, Cyan Breathing, Rainbow, DMA non-blocking).
 - [x] Chuẩn hóa driver RGB LED thành Subsystem Notification Service độc lập (`rgbled_set_status` cho Booting, Calibrating, Disarmed, Armed, Failsafe, Demo), giải phóng hoàn toàn `main.c` làm Master Supervisor.
 - [x] Tích hợp driver SPI1 ChibiOS cho cảm biến MEMS MPU-6000 trên nhánh `feat/mpu6000_driver` (Xác thực WhoAmI 0x68, cấu hình 10.5MHz burst DMA 14-byte, bù bias tĩnh Gyro 500 mẫu, chuẩn hóa đơn vị SI m/s2 & rad/s).
-- [ ] Tách luồng thu thập dữ liệu IMU thời gian thực 1000Hz (FastSensorThread @ HIGHPRIO).
+- [x] Tách luồng thu thập dữ liệu IMU thời gian thực 1000Hz (`FastSensorThread` @ `HIGHPRIO`, đồng bộ ngắt phần cứng EXTI15 DRDY trên `PD15`, đồng hồ định thời vi giây phần cứng 1µs ARM DWT `hrt_micros`, bộ lọc gói tin rác 0x00/0xFF và cơ chế tự động khôi phục bus `mpu6000_recover_bus`).
 - [ ] Xây dựng driver SPI1 cho cảm biến khí áp kế MS5611 (Barometer - CS PD7, ước lượng độ cao h).
 - [ ] Tích hợp thuật toán ước lượng góc nghiêng Mahony AHRS và Cascaded PID trên ChibiOS.

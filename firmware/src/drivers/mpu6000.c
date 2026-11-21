@@ -4,7 +4,9 @@
  */
 
 #include <string.h>
+#include <stdbool.h>
 #include "mpu6000.h"
+#include "hrt.h"
 
 /*
  * SPI1 Configuration for MPU-6000 (Initial / Low-Speed Probe):
@@ -117,8 +119,8 @@ msg_t mpu6000_init(void) {
   /* Step 6: Sample Rate Divider (1000Hz sampling: 1kHz / (1 + 0) = 1kHz) */
   mpu6000_write_reg(MPU6000_REG_SMPLRT_DIV, 0x00U);
 
-  /* Step 7: Digital Low Pass Filter (DLPF_CFG = 1: 188Hz Gyro bandwidth, 1.9ms delay) */
-  mpu6000_write_reg(MPU6000_REG_CONFIG, 0x01U);
+  /* Step 7: Digital Low Pass Filter (DLPF Profile from mpu6000.h) */
+  mpu6000_write_reg(MPU6000_REG_CONFIG, MPU6000_DEFAULT_DLPF);
 
   /* Step 8: Gyroscope Full Scale (±2000 deg/s -> 16.4 LSB/dps) */
   mpu6000_write_reg(MPU6000_REG_GYRO_CONFIG, 0x18U);
@@ -126,7 +128,13 @@ msg_t mpu6000_init(void) {
   /* Step 9: Accelerometer Full Scale (±16g -> 2048 LSB/g) */
   mpu6000_write_reg(MPU6000_REG_ACCEL_CONFIG, 0x18U);
 
-  /* Step 10: Re-verify WhoAmI after configuration */
+  /* Step 10: Configure INT pin (Push-Pull, Active High, Read-to-Clear) */
+  mpu6000_write_reg(MPU6000_REG_INT_PIN_CFG, 0x10U);
+
+  /* Step 11: Enable Data Ready (DRDY) interrupt generation */
+  mpu6000_write_reg(MPU6000_REG_INT_ENABLE, 0x01U);
+
+  /* Step 12: Re-verify WhoAmI after configuration */
   whoami = mpu6000_read_whoami();
   if (whoami != MPU6000_WHO_AM_I_VAL) {
     return MSG_RESET;
@@ -198,7 +206,8 @@ msg_t mpu6000_read(mpu6000_data_t *data) {
   data->gyro_rad_s[1] = g_dps_y * deg2rad;
   data->gyro_rad_s[2] = g_dps_z * deg2rad;
 
-  data->timestamp_us = (uint32_t)TIME_I2US(chVTGetSystemTime());
+  data->timestamp_us = 0U;
+  data->healthy = true;
 
   return MSG_OK;
 }
@@ -234,4 +243,213 @@ msg_t mpu6000_calibrate_gyro(uint16_t num_samples) {
   gyro_calibrated = true;
 
   return MSG_OK;
+}
+
+/*
+ * Global thread-safe latest IMU state updated at 1000 Hz
+ */
+static mpu6000_data_t latest_imu_data;
+static volatile uint32_t imu_sample_counter = 0;
+
+/*
+ * Health Monitoring & Bus Diagnostics State
+ */
+static mpu6000_health_t imu_health = {
+  .total_samples      = 0,
+  .corrupted_packets  = 0,
+  .timeouts           = 0,
+  .bus_recoveries     = 0,
+  .consecutive_errors = 0,
+  .is_healthy         = true
+};
+
+/*
+ * Hardware DRDY Interrupt State & Edge Timestamp (1 µs DWT resolution)
+ */
+static volatile uint32_t drdy_isr_timestamp_us = 0;
+static volatile uint32_t drdy_event_counter = 0;
+
+/*
+ * EXTI15 Interrupt Service Routine Callback for MPU-6000 DRDY (PD15).
+ * Called immediately upon physical rising edge by ChibiOS PAL interrupt handler.
+ * Captures sub-microsecond timestamp via ARM Cortex-M4 DWT hardware cycle counter.
+ */
+static void mpu6000_drdy_cb(void *arg) {
+  (void)arg;
+  drdy_isr_timestamp_us = hrt_micros_isr();
+  drdy_event_counter++;
+}
+
+/*
+ * Automatic SPI1 Bus Recovery & Sensor Re-Initialization.
+ * Executed at driver level when consecutive corrupted packets or timeouts exceed limit.
+ */
+static void mpu6000_recover_bus(void) {
+  imu_health.bus_recoveries++;
+
+  /* Step 1: Force de-assert chip select (Active LOW -> Set HIGH) */
+  palSetLine(LINE_SPI1_CS_MPU);
+
+  /* Step 2: Reset SPI peripheral driver state */
+  spiUnselect(&SPID1);
+  spiReleaseBus(&SPID1);
+  spiStop(&SPID1);
+  chThdSleepMilliseconds(2);
+
+  /* Step 3: Re-start SPI1 with safe initial clock */
+  spiStart(&SPID1, &mpu6000_spicfg_lowspeed);
+
+  /* Step 4: Issue software reset to MPU-6000 */
+  mpu6000_write_reg(MPU6000_REG_PWR_MGMT_1, 0x80U);
+  chThdSleepMilliseconds(50);
+
+  /* Step 5: Check identity */
+  uint8_t who = mpu6000_read_whoami();
+  if (who == MPU6000_WHO_AM_I_VAL) {
+    /* Step 6: Restore operational registers */
+    mpu6000_write_reg(MPU6000_REG_USER_CTRL, 0x11U);
+    chThdSleepMilliseconds(10);
+    mpu6000_write_reg(MPU6000_REG_PWR_MGMT_1, 0x03U);
+    chThdSleepMilliseconds(5);
+    mpu6000_write_reg(MPU6000_REG_USER_CTRL, 0x10U);
+    mpu6000_write_reg(MPU6000_REG_SMPLRT_DIV, 0x00U);
+    mpu6000_write_reg(MPU6000_REG_CONFIG, MPU6000_DEFAULT_DLPF);
+    mpu6000_write_reg(MPU6000_REG_GYRO_CONFIG, 0x18U);
+    mpu6000_write_reg(MPU6000_REG_ACCEL_CONFIG, 0x18U);
+    mpu6000_write_reg(MPU6000_REG_INT_PIN_CFG, 0x10U);
+    mpu6000_write_reg(MPU6000_REG_INT_ENABLE, 0x01U);
+
+    imu_health.consecutive_errors = 0;
+    imu_health.is_healthy = true;
+  }
+}
+
+/*
+ * Dedicated Fast IMU Acquisition Thread (1000 Hz / HIGHPRIO).
+ * Synchronized to physical MPU-6000 DRDY hardware interrupts on PD15 via palWaitLineTimeout.
+ * Eliminates clock drift, filters corrupted frames, and executes automatic bus recovery.
+ * Stack size increased to 1024 bytes to provide ample headroom for digital filtering.
+ */
+static THD_WORKING_AREA(waFastSensor, 1024);
+static THD_FUNCTION(FastSensorThread, arg) {
+  (void)arg;
+  chRegSetThreadName("mpu6000_drdy");
+
+  while (true) {
+    /*
+     * Wait for Hardware DRDY interrupt pulse on PD15 (LINE_MPU6000_DRDY).
+     * With 1000 Hz DLPF, MPU-6000 asserts INT every 1.000 ms.
+     * 3 ms watchdog timeout: if hardware DRDY fails, thread wakes up anyway.
+     */
+    msg_t res = palWaitLineTimeout(LINE_MPU6000_DRDY, TIME_MS2I(3));
+
+    uint32_t edge_timestamp_us;
+    if (res == MSG_OK) {
+      /* Woken up by physical DRDY EXTI interrupt! Timestamp captured by DWT in ISR */
+      edge_timestamp_us = drdy_isr_timestamp_us;
+    } else {
+      /* Timeout fallback: read DWT hardware microsecond clock directly */
+      edge_timestamp_us = hrt_micros();
+      imu_health.timeouts++;
+      imu_health.consecutive_errors++;
+    }
+
+    mpu6000_data_t sample;
+    msg_t read_status = mpu6000_read(&sample);
+
+    /*
+     * Layer 2 Physical Health & Sanity Verification:
+     * Reject corrupted frames caused by loose wiring, SPI bus contention, or brownout.
+     */
+    bool packet_valid = (read_status == MSG_OK);
+    if (packet_valid) {
+      /* Detect All-Zeros (MISO shorted to GND or chip powered off) */
+      if (sample.accel_m_s2[0] == 0.0f && sample.accel_m_s2[1] == 0.0f && sample.accel_m_s2[2] == 0.0f &&
+          sample.gyro_dps[0] == 0.0f && sample.gyro_dps[1] == 0.0f && sample.gyro_dps[2] == 0.0f) {
+        packet_valid = false;
+      }
+      /* Detect Temperature Out-of-Range (MPU-6000 rated: -40°C to +85°C) */
+      if (sample.temp_deg_c < -40.0f || sample.temp_deg_c > 90.0f) {
+        packet_valid = false;
+      }
+      /* Detect Acceleration Out-of-Range (> 20g / 200 m/s^2) */
+      if (sample.accel_m_s2[0] > 200.0f || sample.accel_m_s2[0] < -200.0f ||
+          sample.accel_m_s2[1] > 200.0f || sample.accel_m_s2[1] < -200.0f ||
+          sample.accel_m_s2[2] > 200.0f || sample.accel_m_s2[2] < -200.0f) {
+        packet_valid = false;
+      }
+    }
+
+    if (packet_valid) {
+      sample.timestamp_us = edge_timestamp_us;
+      sample.healthy = true;
+
+      imu_health.total_samples++;
+      imu_health.consecutive_errors = 0;
+      imu_health.is_healthy = true;
+
+      /* Atomic Snapshot Copy (< 100 nanoseconds, zero race condition) */
+      chSysLock();
+      latest_imu_data = sample;
+      imu_sample_counter++;
+      chSysUnlock();
+    } else {
+      imu_health.corrupted_packets++;
+      imu_health.consecutive_errors++;
+
+      /* Flag snapshot as unhealthy so AHRS/PID does not compute on corrupted data */
+      chSysLock();
+      latest_imu_data.healthy = false;
+      chSysUnlock();
+
+      /* If 5 consecutive failures occur, trigger SPI Bus Recovery */
+      if (imu_health.consecutive_errors >= 5) {
+        imu_health.is_healthy = false;
+        mpu6000_recover_bus();
+      }
+    }
+  }
+}
+
+/*
+ * Spawns the dedicated high-priority IMU sampling thread running at 1000 Hz
+ */
+void mpu6000_start_thread(void) {
+  /* Register EXTI callback and enable rising edge event on PD15 */
+  palSetLineCallback(LINE_MPU6000_DRDY, mpu6000_drdy_cb, NULL);
+  palEnableLineEvent(LINE_MPU6000_DRDY, PAL_EVENT_MODE_RISING_EDGE);
+
+  chThdCreateStatic(waFastSensor, sizeof(waFastSensor), HIGHPRIO, FastSensorThread, NULL);
+}
+
+/*
+ * Thread-safe atomic snapshot retrieval of the latest 1000 Hz IMU data
+ */
+void mpu6000_get_data(mpu6000_data_t *dest) {
+  chSysLock();
+  *dest = latest_imu_data;
+  chSysUnlock();
+}
+
+/*
+ * Returns the cumulative total number of 1000 Hz samples acquired
+ */
+uint32_t mpu6000_get_sample_count(void) {
+  return imu_sample_counter;
+}
+
+/*
+ * Returns the cumulative total number of hardware DRDY interrupts received
+ */
+uint32_t mpu6000_get_drdy_count(void) {
+  return drdy_event_counter;
+}
+
+/*
+ * Retrieves sensor health diagnostic counters and bus recovery status
+ */
+void mpu6000_get_health(mpu6000_health_t *dest) {
+  chSysLock();
+  *dest = imu_health;
+  chSysUnlock();
 }
