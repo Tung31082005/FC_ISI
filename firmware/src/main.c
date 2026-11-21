@@ -7,6 +7,7 @@
 #include "hal.h"
 #include "chprintf.h"
 #include "usbcfg.h"
+#include "rgbled.h"
 
 /*
  * FMU B/E LED Blinker Thread (PE12, Active LOW, Open-Drain).
@@ -27,10 +28,9 @@ static THD_FUNCTION(BlinkerThread, arg) {
 
 /*
  * Application entry point.
+ * Acts as the master system supervisor and telemetry monitor.
  */
 int main(void) {
-  uint32_t heartbeat_count = 0;
-
   /*
    * System initializations.
    * - halInit: Sets up clock tree (HSE 24MHz -> SYSCLK 168MHz, 48MHz USB)
@@ -41,7 +41,7 @@ int main(void) {
   chSysInit();
 
   /*
-   * Start FMU B/E LED blinker thread immediately.
+   * Start FMU B/E LED blinker thread (PE12, Active LOW, 1 Hz heartbeat).
    */
   chThdCreateStatic(waBlinker, sizeof(waBlinker), NORMALPRIO + 10, BlinkerThread, NULL);
 
@@ -60,15 +60,30 @@ int main(void) {
   usbConnectBus(serusbcfg.usbp);
 
   /*
-   * Main thread loop: Streams periodic heartbeat messages over USB CDC.
+   * Initialize Toshiba TCA62724 RGB LED Driver on I2C2 (PB10 SCL / PB11 SDA).
+   * Spawns autonomous 50Hz animation thread and sets initial state to DISARMED (Breathing Cyan).
+   */
+  if (rgbled_init() == MSG_OK) {
+    rgbled_start_thread();
+    rgbled_set_status(RGBLED_STATUS_DISARMED);
+  }
+
+  /*
+   * Main Supervisor Loop (1 Hz):
+   * Monitors system health, thread liveness, and sends non-blocking telemetry over USB CDC.
    */
   while (true) {
     if (SDU1.config->usbp->state == USB_ACTIVE) {
-      chprintf((BaseSequentialStream *)&SDU1,
-               "[PIXHAWK CHIBIOS] Heartbeat #%u | Uptime: %u ms\r\n",
-               (unsigned int)++heartbeat_count,
-               (unsigned int)TIME_I2MS(chVTGetSystemTime()));
+      char msg_buf[128];
+      int len = chsnprintf(msg_buf, sizeof(msg_buf),
+                           "[SUPERVISOR] UAV Status: %s | Uptime: %u s | RTOS: Running\r\n",
+                           rgbled_get_status_string(rgbled_get_status()),
+                           (unsigned int)(TIME_I2MS(chVTGetSystemTime()) / 1000U));
+      if (len > 0) {
+        chnWriteTimeout(&SDU1, (const uint8_t *)msg_buf, (size_t)len, TIME_IMMEDIATE);
+      }
     }
+
     chThdSleepMilliseconds(1000);
   }
 

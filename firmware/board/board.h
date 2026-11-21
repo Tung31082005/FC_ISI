@@ -43,6 +43,8 @@
 #define GPIOA_SWCLK                 14U
 
 #define GPIOE_LED_FMU_BE            12U
+#define GPIOB_I2C2_SCL              10U
+#define GPIOB_I2C2_SDA              11U
 
 /*
  * IO lines assignments.
@@ -51,6 +53,8 @@
 #define LINE_OTG_FS_DM              PAL_LINE(GPIOA, GPIOA_OTG_FS_DM)
 #define LINE_OTG_FS_DP              PAL_LINE(GPIOA, GPIOA_OTG_FS_DP)
 #define LINE_OTG_FS_VBUS            PAL_LINE(GPIOA, GPIOA_OTG_FS_VBUS)
+#define LINE_I2C2_SCL               PAL_LINE(GPIOB, GPIOB_I2C2_SCL)
+#define LINE_I2C2_SDA               PAL_LINE(GPIOB, GPIOB_I2C2_SDA)
 
 /*
  * LED helper macros (PE12 is Open-Drain, Active-LOW)
@@ -117,14 +121,20 @@
 
 /*
  * GPIOB setup:
+ * PB10 - I2C2_SCL (Alternate 4, Open-Drain, Pull-up)
+ * PB11 - I2C2_SDA (Alternate 4, Open-Drain, Pull-up)
  */
-#define VAL_GPIOB_MODER             0x00000000
-#define VAL_GPIOB_OTYPER            0x00000000
+#define VAL_GPIOB_MODER             (PIN_MODE_ALTERNATE(10) | \
+                                     PIN_MODE_ALTERNATE(11))
+#define VAL_GPIOB_OTYPER            (PIN_OTYPE_OPENDRAIN(10) | \
+                                     PIN_OTYPE_OPENDRAIN(11))
 #define VAL_GPIOB_OSPEEDR           0xFFFFFFFF
-#define VAL_GPIOB_PUPDR             0x00000000
+#define VAL_GPIOB_PUPDR             (PIN_PUPDR_PULLUP(10) | \
+                                     PIN_PUPDR_PULLUP(11))
 #define VAL_GPIOB_ODR               0x00000000
 #define VAL_GPIOB_AFRL              0x00000000
-#define VAL_GPIOB_AFRH              0x00000000
+#define VAL_GPIOB_AFRH              (PIN_AFIO_AF(10, 4) | \
+                                     PIN_AFIO_AF(11, 4))
 
 /*
  * GPIOC setup:

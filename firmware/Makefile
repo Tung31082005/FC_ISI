@@ -145,7 +145,7 @@ UDEFS =
 UADEFS =
 UINCDIR =
 ULIBDIR =
-ULIBS =
+ULIBS = -lm
 
 #
 # Common rules

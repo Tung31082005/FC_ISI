@@ -50,13 +50,16 @@
 1. **Heartbeat / Safety Blinker Thread (Priority: NORMALPRIO + 10):**
    - Tần số: 1 Hz (500ms sáng, 500ms tắt qua PE12).
    - Đảm bảo hệ điều hành và scheduler không bao giờ bị deadlock.
-2. **Fast Sensor & AHRS Thread (Priority: HIGHPRIO):**
+2. **RGB LED Animation Thread (Priority: NORMALPRIO - 2):**
+   - Tần số: 50 Hz (I2C2 DMA điều khiển Toshiba TCA62724FMG tại địa chỉ `0x55`).
+   - Tự động chạy POST (Red -> Green -> Blue) và hiển thị trạng thái bay (Breathing Cyan, Blinking, Solid, Rainbow).
+3. **Fast Sensor & AHRS Thread (Priority: HIGHPRIO):**
    - Tần số: 500Hz - 1000Hz (SPI1 DMA đọc MPU-6000 -> Lọc PT1 -> Thuật toán Mahony AHRS).
-3. **Attitude & Rate PID Controller Thread (Priority: HIGHPRIO - 1):**
+4. **Attitude & Rate PID Controller Thread (Priority: HIGHPRIO - 1):**
    - Tần số: 400Hz (Cascaded PID -> Mixer -> PWM Timer AUX 1-4).
-4. **Altitude & Barometer Thread (Priority: NORMALPRIO + 5):**
+5. **Altitude & Barometer Thread (Priority: NORMALPRIO + 5):**
    - Tần số: 50Hz (SPI1 đọc MS5611 -> Kalman Filter ước lượng độ cao $z, v_z$).
-5. **Telemetry / USB CDC / MAVLink Thread (Priority: LOWPRIO):**
+6. **Telemetry / USB CDC / MAVLink Thread (Priority: LOWPRIO):**
    - Tần số: 10Hz - 50Hz (Gửi Heartbeat, Attitude, VFR_HUD ra USB Virtual COM Port / TELEM1).
 
 ---
@@ -80,6 +83,8 @@
 - [x] Xây dựng cấu hình bo mạch Pixhawk 2.4.8 (Board, CFG, Linker script offset 0x08004000).
 - [x] Tạo tiện ích 1-click `build.bat` và `upload.bat`.
 - [x] Biên dịch thành công bản firmware ChibiOS đầu tiên (`Pixhawk_ChibiOS.px4`).
-- [ ] Nạp firmware lên bo mạch Pixhawk 2.4.8 thật để xác nhận đèn PE12 nhấp nháy 1Hz và PC nhận cổng COM ổn định.
+- [x] Nạp firmware lên bo mạch Pixhawk 2.4.8 thật để xác nhận đèn PE12 nhấp nháy 1Hz và PC nhận cổng COM ổn định (COM38).
+- [x] Viết driver I2C2 điều khiển đèn LED RGB Toshiba TCA62724FMG trên nhánh `feat/led_rgb_driver` (Hỗ trợ POST Red-Green-Blue, Cyan Breathing, Rainbow, DMA non-blocking).
+- [x] Chuẩn hóa driver RGB LED thành Subsystem Notification Service độc lập (`rgbled_set_status` cho Booting, Calibrating, Disarmed, Armed, Failsafe, Demo), giải phóng hoàn toàn `main.c` làm Master Supervisor.
 - [ ] Tích hợp driver SPI1 ChibiOS cho cảm biến MEMS MPU-6000 (đọc Gyro/Accel chuẩn xác).
 - [ ] Tích hợp thuật toán ước lượng góc nghiêng Mahony AHRS và Cascaded PID trên ChibiOS.
