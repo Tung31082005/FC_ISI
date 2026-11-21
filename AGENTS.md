@@ -91,5 +91,7 @@
 - [x] Chuẩn hóa driver RGB LED thành Subsystem Notification Service độc lập (`rgbled_set_status` cho Booting, Calibrating, Disarmed, Armed, Failsafe, Demo), giải phóng hoàn toàn `main.c` làm Master Supervisor.
 - [x] Tích hợp driver SPI1 ChibiOS cho cảm biến MEMS MPU-6000 trên nhánh `feat/mpu6000_driver` (Xác thực WhoAmI 0x68, cấu hình 10.5MHz burst DMA 14-byte, bù bias tĩnh Gyro 500 mẫu, chuẩn hóa đơn vị SI m/s2 & rad/s).
 - [x] Tách luồng thu thập dữ liệu IMU thời gian thực 1000Hz (`FastSensorThread` @ `HIGHPRIO`, đồng bộ ngắt phần cứng EXTI15 DRDY trên `PD15`, đồng hồ định thời vi giây phần cứng 1µs ARM DWT `hrt_micros`, bộ lọc gói tin rác 0x00/0xFF và cơ chế tự động khôi phục bus `mpu6000_recover_bus`).
-- [ ] Xây dựng driver SPI1 cho cảm biến khí áp kế MS5611 (Barometer - CS PD7, ước lượng độ cao h).
-- [ ] Tích hợp thuật toán ước lượng góc nghiêng Mahony AHRS và Cascaded PID trên ChibiOS.
+- [x] Xây dựng driver SPI1 cho cảm biến khí áp kế MS5611 / MS5607 trên nhánh `feat/ms5611_baro` (CS PD7, AN520 CRC4, bù nhiệt bậc 2 số nguyên 64-bit, tự động nhận diện chip MS5607/MS5611, luồng độc lập `AltitudeThread` @ 50Hz, lọc trung vị Median 5-tap gạt bỏ gai xung Spike và snapshot nguyên tử `ms5611_get_data`).
+- [ ] Xây dựng bộ ước lượng tư thế bay thời gian thực Mahony AHRS (@ 400Hz) trên nhánh `feat/mahony_ahrs`.
+- [ ] Tích hợp bộ ước lượng độ cao hợp nhất Inertial Altitude Estimator (EKF Tầng 3 kết hợp gia tốc kế Z MPU-6000 @ 1000Hz và Baro @ 50Hz để có độ cao mượt mà và vận tốc leo $v_z$).
+- [ ] Tích hợp bộ điều khiển bay Cascaded PID (Angle PID -> Rate PID) và Mixer xuất PWM Timer AUX 1-4.
