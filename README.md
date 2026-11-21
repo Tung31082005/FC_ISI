@@ -46,19 +46,31 @@ Hệ thống được thiết kế theo mô hình phân tầng chặt chẽ, t�
 
 ---
 
-## ⚙️ Phần Cứng Mục Tiêu: Pixhawk 2.4.8 (FMUv3)
+## ⚙️ Khai Báo Chi Tiết Phần Cứng Mục Tiêu: Pixhawk 2.4.8 (FMUv3)
 
-| Thành phần | Thông số kỹ thuật | Ghi chú cấu hình phần mềm |
-| :--- | :--- | :--- |
-| **MCU Chính** | **STM32F427VIT6** (ARM Cortex-M4F) | 168 MHz, 2MB Flash, 256KB RAM, Hardware FPU |
-| **Xung nhịp ngoài** | Crystal HSE **24.000 MHz** | $M=24, N=336, P=2, Q=7 \implies 168\text{MHz}$ SYSCLK, $48\text{MHz}$ USB |
-| **Bootloader** | PX4 Bootloader v5 (`Board ID: 9`) | Nạp tại offset Flash `0x08004000` (giữ nguyên Bootloader) |
-| **Cảm biến IMU 1** | **InvenSense MPU-6000** | Giao tiếp SPI1 (CS: `PC2`), hỗ trợ đọc ngắt / DMA |
-| **Khí áp kế** | **MEAS MS5611-01BA03** | Giao tiếp SPI1 (CS: `PD7`), đo độ cao khí quyển |
-| **Cảm biến phụ** | LSM303D (Accel/Mag) + L3GD20H (Gyro) | Giao tiếp SPI1 (CS: `PC15` / `PC1`) |
-| **Cổng USB** | STM32 OTG_FS (Full-Speed) | `PA11` (DM), `PA12` (DP), `PA9` (VBUS) |
-| **Đèn LED B/E** | FMU Boot/Error LED trên chân **PE12** | Cấu hình Open-Drain, Active-LOW |
-| **Cổng động cơ** | Cổng AUX OUT 1-6 | Chân điều khiển trực tiếp từ TIM1/TIM4 của STM32F427 |
+Dưới đây là bảng phân bổ phần cứng toàn diện trên bo mạch Pixhawk 2.4.8 (chuẩn phần cứng mã nguồn mở FMUv2/v3). Mọi ngoại vi đều được quản lý theo mô hình phân tầng chặt chẽ:
+
+| STT | Thành phần phần cứng | Chip / Giao tiếp | Chân STM32F427 & Bus | Trạng thái triển khai | Chức năng trong hệ thống bay |
+| :---: | :--- | :--- | :--- | :---: | :--- |
+| **1** | **Vi điều khiển chính (Main MCU)** | **STM32F427VIT6** | 168MHz SYSCLK, 2MB Flash, 256KB RAM | ✅ **HOÀN THÀNH** | Trái tim xử lý toàn bộ nhân RTOS ChibiOS, thuật toán ước lượng và điều khiển bay. |
+| **2** | **Bộ dao động thạch anh** | Crystal HSE | **24.000 MHz** (OSC_IN / OSC_OUT) | ✅ **HOÀN THÀNH** | $M=24, N=336, P=2, Q=7 \implies 168\text{MHz}$ Core, $48\text{MHz}$ USB OTG FS chính xác tuyệt đối. |
+| **3** | **Đèn nhịp tim FMU B/E** | LED Đỏ B/E | `PE12` (Open-Drain, Active-LOW) | ✅ **HOÀN THÀNH** | Luồng `BlinkerThread` độc lập chớp nhịp tim 1Hz giám sát bộ lập lịch scheduler RTOS. |
+| **4** | **Cổng ảo USB Telemetry** | USB CDC-ACM | `PA11` (DM), `PA12` (DP), `PA9` (VBUS) | ✅ **HOÀN THÀNH** | Giao tiếp nạp firmware, theo dõi Serial Monitor thời gian thực và kết nối QGroundControl. |
+| **5** | **Đèn thông báo trạng thái** | Toshiba **TCA62724FMG** | **I2C2**: `PB10` (SCL), `PB11` (SDA) | ✅ **HOÀN THÀNH** | Luồng độc lập 50Hz hiển thị trạng thái bay: Booting, Calibrating, Disarmed, Armed, Failsafe. |
+| **6** | **Cảm biến IMU chính** | InvenSense **MPU-6000** | **SPI1**: `PC2` (CS), `PD15` (EXTI15 DRDY) | ✅ **HOÀN THÀNH** | Luồng `FastSensorThread` 1000Hz (16-bit Gyro + Accel), đồng bộ ngắt phần cứng, bù bias tĩnh. |
+| **7** | **Cảm biến khí áp kế** | MEAS **MS5607 / MS5611** | **SPI1**: `PD7` (CS) | ✅ **HOÀN THÀNH** | Luồng `AltitudeThread` 50Hz, tự động nhận diện die, bù nhiệt bậc 2 (64-bit), lọc trung vị Median 5-tap. |
+| **8** | **La bàn số & Accel phụ** | ST **LSM303D** | **SPI1**: `PC15` (CS), `PE5` (Mag DRDY), `PE4` (Acc DRDY) | ⏳ *Sắp triển khai* | Đo từ trường Trái Đất (Magnetometer 3D) để khóa góc phương Bắc (Yaw/Heading) và Accel dự phòng. |
+| **9** | **Con quay hồi chuyển phụ** | ST **L3GD20H** | **SPI1**: `PC13` (CS), `PD14` (DRDY) | ⏳ *Sắp triển khai* | Kênh Gyro 3D dự phòng thứ hai phục vụ cơ chế kiểm tra chéo (Dual-IMU Voting / Failover). |
+| **10** | **Khe thẻ nhớ MicroSD** | **MicroSD Card Slot** | **SDIO (4-bit DMA)**: `PC8` (D0), `PC9` (D1), `PC10` (D2), `PC11` (D3), `PC12` (CK), `PD2` (CMD) | ⏳ *Chưa khai báo* | Ghi hộp đen nhật ký bay (Blackbox Flight Logging) tốc độ cao và lưu trữ nhiệm vụ bay (FatFS). |
+| **11** | **Cổng động cơ AUX OUT 1-4** | ESC PWM / DShot | **TIM1**: `PE9` (CH1), `PE11` (CH2), `PE13` (CH3), `PE14` (CH4) | ⏳ *Chưa khai báo* | Xuất xung điều khiển 4 động cơ (Motor 1-4) tần số 400Hz kết nối mạch công suất Quad-X. |
+| **12** | **Cổng động cơ AUX OUT 5-6** | ESC PWM / Gimbal | **TIM4**: `PD13` (CH2), `PD14` (CH3) | ⏳ *Chưa khai báo* | Kênh điều khiển phụ cho Gimbal camera, Servo cánh tà hoặc Motor 5-6 (Hexacopter). |
+| **13** | **Kênh thu sóng điều khiển** | Cổng **RC IN** | **USART1** (SBUS Inverter) / **TIM5_CH4** (PPM) / **UART** (ELRS/CRSF) | ⏳ *Chưa khai báo* | Nhận lệnh điều khiển của phi công từ tay cầm phát sóng TX (Roll, Pitch, Yaw, Throttle, Flight Mode). |
+| **14** | **Cảm biến nguồn & Pin** | Cổng **POWER (6-pin)** | `PA2` (ADC123_IN2 - Áp Pin), `PA3` (ADC123_IN3 - Dòng Pin) | ⏳ *Chưa khai báo* | Đo điện áp (V) và dòng tiêu thụ (A) của khối pin LiPo, kích hoạt tính năng an toàn hạ cánh khẩn cấp. |
+| **15** | **Bộ nhớ tham số FRAM** | Ramtron **FM25V02A** | **SPI4**: `PE2` (SCK), `PE5` (MISO), `PE6` (MOSI), `PD10` (CS) | ⏳ *Chưa khai báo* | Lưu trữ vĩnh viễn các hệ số Calib cảm biến, PID gains và tọa độ Waypoints không bị xóa khi mất nguồn. |
+| **16** | **Cổng Telemetry 1 (GCS)** | Cổng **TELEM1** | **USART2**: `PD5` (TX), `PD6` (RX), `PD3` (CTS), `PD4` (RTS) | ⏳ *Chưa khai báo* | Truyền nhận gói tin MAVLink 2.0 không dây tầm xa với QGroundControl / Mission Planner. |
+| **17** | **Cổng Telemetry 2 (OSD)** | Cổng **TELEM2** | **USART3**: `PD8` (TX), `PD9` (RX), `PD11` (CTS), `PD12` (RTS) | ⏳ *Chưa khai báo* | Kết nối màn hình OSD truyền hình ảnh FPV hoặc máy tính nhúng đồng hành (Companion Computer). |
+| **18** | **Cổng định vị vệ tinh GPS** | Cổng **GPS** | **UART4**: `PA0` (TX), `PA1` (RX) | ⏳ *Chưa khai báo* | Kết nối module GPS/GNSS ngoài (U-blox Neo-M8N / M9N) để định vị tọa độ vệ tinh toàn cầu. |
+| **19** | **Còi báo hiệu & Nút an toàn** | **Buzzer & Safety Switch** | **TIM12**: `PB14`/`PB15` (Còi Buzzer), `PE10` (Nút Safety) | ⏳ *Chưa khai báo* | Phát âm thanh bíp cảnh báo Arming/Failsafe và nút bấm kích hoạt an toàn cơ học trước khi cất cánh. |
 
 ---
 
@@ -131,12 +143,25 @@ upload.bat
 
 ## 🗺️ Lộ Trình Phát Triển Tiếp Theo (Roadmap)
 
-- [x] **Giai đoạn 0:** Thiết lập RTOS ChibiOS 21.11.x, bảo vệ Silicon Errata, nạp qua Bootloader v5, USB CDC-ACM.
-- [ ] **Giai đoạn 1:** Xây dựng driver SPI1 DMA đọc cảm biến IMU **MPU-6000** (Gyro + Accel) ở tần số 1000Hz.
-- [ ] **Giai đoạn 2:** Tích hợp bộ lọc số thông thấp **PT1/Biquad Notch** và thuật toán **Mahony AHRS Quaternion 4D**.
-- [ ] **Giai đoạn 3:** Xây dựng bộ điều khiển góc bay phân tầng **Cascaded PID** (Rate Loop + Attitude Loop).
-- [ ] **Giai đoạn 4:** Thiết kế ma trận trộn ga **Quad-X Mixer** và cấu hình Timer PWM 400Hz ra các cổng AUX 1-4.
-- [ ] **Giai đoạn 5:** Đóng gói giao thức **MAVLink 2.0** kết nối trạm mặt đất QGroundControl và chế độ Offboard ROS 2.
+- [x] **Giai đoạn 0: Nền tảng RTOS & BSP:** Thiết lập ChibiOS 21.11.x, HSE 24MHz, bảo vệ Silicon Errata ES0206, PX4 Bootloader v5, USB CDC-ACM Virtual COM.
+- [x] **Giai đoạn 1: Subsystem Thông Báo:** Driver LED RGB Toshiba TCA62724FMG (I2C2 DMA, luồng độc lập 50Hz, POST Red-Green-Blue, Cyan Breathing).
+- [x] **Giai đoạn 2: IMU Lõi 1000Hz:** Driver SPI1 MPU-6000 (10.5MHz DMA, ngắt phần cứng EXTI15 DRDY `PD15`, đồng hồ 1µs DWT `hrt_micros`, tự động khôi phục bus).
+- [x] **Giai đoạn 3: Khí Áp Kế 50Hz:** Driver SPI1 MS5607 / MS5611 (`PD7` CS, AN520 CRC4, bù nhiệt bậc 2 64-bit, tự động nhận diện die, luồng `AltitudeThread` 50Hz, lọc trung vị Median 5-tap).
+- [ ] **Giai đoạn 4: Hoàn Thiện Phần Cứng Tầng 2 Còn Lại:**
+  - [ ] La bàn số ST **LSM303D** (Magnetometer 3D trên SPI1 `PC15` CS).
+  - [ ] Driver động cơ **PWM AUX OUT 1-4** (TIM1 400Hz điều khiển 4 ESC).
+  - [ ] Driver thu sóng tay điều khiển **RC IN** (SBUS / CRSF / PPM).
+  - [ ] Ghi hộp đen nhật ký bay **MicroSD Card** (SDIO 4-bit DMA + FatFS).
+  - [ ] Cảm biến nguồn & Pin **Battery Monitor** (ADC123 đo V và A).
+- [ ] **Giai đoạn 5: Tầng Ước Lượng Trạng Thái (State Estimation):**
+  - [ ] Thuật toán ước lượng góc nghiêng **Mahony AHRS Quaternion 4D** (@ 400Hz).
+  - [ ] Bộ lọc Kalman mở rộng hợp nhất độ cao **Inertial Altitude Estimator EKF** (kết hợp Accel Z @ 1000Hz + Baro @ 50Hz).
+- [ ] **Giai đoạn 6: Bộ Điều Khiển Phân Tầng (Flight Control):**
+  - [ ] Bộ điều khiển góc nghiêng (Angle Loop P/PID) & Tốc độ góc (Rate Loop Cascaded PID @ 400Hz).
+  - [ ] Ma trận trộn ga **Quad-X Motor Mixer**.
+- [ ] **Giai đoạn 7: Truyền Thông & Tự Hành (Telemetry & Autonomy):**
+  - [ ] Giao thức **MAVLink 2.0** không dây qua TELEM1 / TELEM2 kết nối QGroundControl.
+  - [ ] Giao tiếp Companion Computer ROS 2 qua chế độ Offboard.
 
 ---
 
