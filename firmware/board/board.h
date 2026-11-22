@@ -63,8 +63,16 @@
 #define GPIOC_SPI1_CS_LSM303        15U
 
 #define GPIOD_SDIO_CMD              2U
+#define GPIOD_USART2_CTS            3U
+#define GPIOD_USART2_RTS            4U
+#define GPIOD_USART2_TX             5U
+#define GPIOD_USART2_RX             6U
 #define GPIOD_SPI1_CS_BARO          7U
+#define GPIOD_USART3_TX             8U
+#define GPIOD_USART3_RX             9U
 #define GPIOD_SPI2_CS_FRAM          10U
+#define GPIOD_USART3_CTS            11U
+#define GPIOD_USART3_RTS            12U
 #define GPIOD_TIM4_CH2              13U
 #define GPIOD_TIM4_CH3              14U
 #define GPIOD_MPU6000_DRDY          15U
@@ -114,6 +122,16 @@
 
 #define LINE_USART6_TX              PAL_LINE(GPIOC, GPIOC_USART6_TX)
 #define LINE_USART6_RX              PAL_LINE(GPIOC, GPIOC_USART6_RX)
+
+#define LINE_TELEM1_CTS             PAL_LINE(GPIOD, GPIOD_USART2_CTS)
+#define LINE_TELEM1_RTS             PAL_LINE(GPIOD, GPIOD_USART2_RTS)
+#define LINE_TELEM1_TX              PAL_LINE(GPIOD, GPIOD_USART2_TX)
+#define LINE_TELEM1_RX              PAL_LINE(GPIOD, GPIOD_USART2_RX)
+
+#define LINE_TELEM2_TX              PAL_LINE(GPIOD, GPIOD_USART3_TX)
+#define LINE_TELEM2_RX              PAL_LINE(GPIOD, GPIOD_USART3_RX)
+#define LINE_TELEM2_CTS             PAL_LINE(GPIOD, GPIOD_USART3_CTS)
+#define LINE_TELEM2_RTS             PAL_LINE(GPIOD, GPIOD_USART3_RTS)
 
 #define LINE_AUX_OUT1               PAL_LINE(GPIOE, GPIOE_TIM1_CH4)
 #define LINE_AUX_OUT2               PAL_LINE(GPIOE, GPIOE_TIM1_CH3)
@@ -262,26 +280,54 @@
 /*
  * GPIOD setup:
  * PD2  - SDIO_CMD       (Alternate 12, Pull-up)
+ * PD3  - USART2_CTS     (Alternate 7, Pull-up)
+ * PD4  - USART2_RTS     (Alternate 7, Push-pull)
+ * PD5  - USART2_TX      (Alternate 7, Push-pull)
+ * PD6  - USART2_RX      (Alternate 7, Pull-up)
  * PD7  - MS5611 BARO CS (Output Push-Pull, starts HIGH / De-asserted)
+ * PD8  - USART3_TX      (Alternate 7, Push-pull)
+ * PD9  - USART3_RX      (Alternate 7, Pull-up)
  * PD10 - FM25V FRAM CS  (Output Push-Pull, starts HIGH / De-asserted)
+ * PD11 - USART3_CTS     (Alternate 7, Pull-up)
+ * PD12 - USART3_RTS     (Alternate 7, Push-pull)
  * PD13 - TIM4_CH2 (AUX5) (Alternate 2, Push-Pull)
  * PD14 - TIM4_CH3 (AUX6) (Alternate 2, Push-Pull)
  * PD15 - MPU-6000 DRDY  (Input Pull-down)
  */
 #define VAL_GPIOD_MODER             (PIN_MODE_ALTERNATE(2) | \
+                                     PIN_MODE_ALTERNATE(3) | \
+                                     PIN_MODE_ALTERNATE(4) | \
+                                     PIN_MODE_ALTERNATE(5) | \
+                                     PIN_MODE_ALTERNATE(6) | \
                                      PIN_MODE_OUTPUT(7) | \
+                                     PIN_MODE_ALTERNATE(8) | \
+                                     PIN_MODE_ALTERNATE(9) | \
                                      PIN_MODE_OUTPUT(10) | \
+                                     PIN_MODE_ALTERNATE(11) | \
+                                     PIN_MODE_ALTERNATE(12) | \
                                      PIN_MODE_ALTERNATE(13) | \
                                      PIN_MODE_ALTERNATE(14) | \
                                      PIN_MODE_INPUT(15))
 #define VAL_GPIOD_OTYPER            0x00000000
 #define VAL_GPIOD_OSPEEDR           0xFFFFFFFF
 #define VAL_GPIOD_PUPDR             (PIN_PUPDR_PULLUP(2) | \
+                                     PIN_PUPDR_PULLUP(3) | \
+                                     PIN_PUPDR_PULLUP(6) | \
+                                     PIN_PUPDR_PULLUP(9) | \
+                                     PIN_PUPDR_PULLUP(11) | \
                                      PIN_PUPDR_PULLDOWN(15))
 #define VAL_GPIOD_ODR               (PIN_ODR_HIGH(7) | \
                                      PIN_ODR_HIGH(10))
-#define VAL_GPIOD_AFRL              (PIN_AFIO_AF(2, 12))
-#define VAL_GPIOD_AFRH              (PIN_AFIO_AF(13, 2) | \
+#define VAL_GPIOD_AFRL              (PIN_AFIO_AF(2, 12) | \
+                                     PIN_AFIO_AF(3, 7) | \
+                                     PIN_AFIO_AF(4, 7) | \
+                                     PIN_AFIO_AF(5, 7) | \
+                                     PIN_AFIO_AF(6, 7))
+#define VAL_GPIOD_AFRH              (PIN_AFIO_AF(8, 7) | \
+                                     PIN_AFIO_AF(9, 7) | \
+                                     PIN_AFIO_AF(11, 7) | \
+                                     PIN_AFIO_AF(12, 7) | \
+                                     PIN_AFIO_AF(13, 2) | \
                                      PIN_AFIO_AF(14, 2))
 
 /*

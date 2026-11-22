@@ -72,8 +72,8 @@ Dưới đây là bảng phân bổ phần cứng toàn diện trên bo mạch P
 | **16** | **Kênh thu sóng điều khiển** | Cổng **RC IN** | Chân timer/UART trên STM32F100 (SBUS Inverter / PPM / DSM) | ⏳ *Sắp kích hoạt* | Nhận lệnh điều khiển của phi công từ tay cầm phát sóng TX gửi qua USART6 vào FMU. |
 | **17** | **Cảm biến nguồn & Pin** | Cổng **POWER (6-pin)** | `PA2` (ADC123_IN2 - Áp Pin), `PA3` (ADC123_IN3 - Dòng Pin) | ⏳ *Chưa khai báo* | Đo điện áp (V) và dòng tiêu thụ (A) của khối pin LiPo, kích hoạt tính năng an toàn hạ cánh khẩn cấp. |
 | **18** | **Bộ nhớ tham số FRAM** | Ramtron **FM25V02A** | **SPI2**: `PB13` (SCK), `PB14` (MISO), `PB15` (MOSI), `PD10` (CS) | ✅ **HOÀN THÀNH** | Đã hoàn thành driver FM25V02A (32KB) và hệ thống quản lý tham số `param_mgr` bảo vệ CRC32: tự động đếm boot counter, lưu/đọc cấu hình Calib & PID gains. |
-| **19** | **Cổng Telemetry 1 (GCS)** | Cổng **TELEM1** | **USART2**: `PD5` (TX), `PD6` (RX), `PD3` (CTS), `PD4` (RTS) | ⏳ *Chưa khai báo* | Truyền nhận gói tin MAVLink 2.0 không dây tầm xa với QGroundControl / Mission Planner. |
-| **20** | **Cổng Telemetry 2 (OSD)** | Cổng **TELEM2** | **USART3**: `PD8` (TX), `PD9` (RX), `PD11` (CTS), `PD12` (RTS) | ⏳ *Chưa khai báo* | Kết nối màn hình OSD truyền hình ảnh FPV hoặc máy tính nhúng đồng hành (Companion Computer). |
+| **19** | **Cổng Telemetry 1 (GCS)** | Cổng **TELEM1** | **USART2**: `PD5` (TX), `PD6` (RX), `PD3` (CTS), `PD4` (RTS) | ✅ **HOÀN THÀNH** | Cổng UART thuần ChibiOS SD2 (57600 bps) truyền nhận telemetry và lệnh không dây qua module Radio 3DR/SiK. |
+| **20** | **Cổng Telemetry 2 (OSD)** | Cổng **TELEM2** | **USART3**: `PD8` (TX), `PD9` (RX), `PD11` (CTS), `PD12` (RTS) | ✅ **HOÀN THÀNH** | Cổng UART thuần ChibiOS SD3 (57600 / 921600 bps) kết nối máy tính nhúng Companion Computer hoặc màn hình OSD. |
 | **21** | **Cổng định vị vệ tinh GPS** | Cổng **GPS** | **UART4**: `PA0` (TX), `PA1` (RX) | ⏳ *Chưa khai báo* | Kết nối module GPS/GNSS ngoài (U-blox Neo-M8N / M9N) để định vị tọa độ vệ tinh toàn cầu. |
 | **22** | **Còi báo hiệu & Nút an toàn** | **Buzzer & Safety Switch** | Quản lý bởi STM32F100 (PX4IO) & `PA15` (TIM2_CH1) | ⏳ *Đang tích hợp* | Phát âm thanh bíp cảnh báo Arming/Failsafe và nút bấm kích hoạt an toàn cơ học trước khi cất cánh. |
 
@@ -85,72 +85,70 @@ Bo mạch **Pixhawk 2.4.8** sử dụng kiến trúc phân tầng 2 vi điều k
 
 ```mermaid
 flowchart TD
-    subgraph SENSORS ["DÀN CẢM BIẾN & LƯU TRỮ (FMU BẮT BUỘC)"]
-        direction TB
-        MPU["MPU-6000 (IMU 1kHz)<br>SPI1: PC2 (CS)"]
-        BARO["MS5611 (Baro 50Hz)<br>SPI1: PD7 (CS)"]
-        MAG["IST8310 (Mag 10Hz)<br>I2C2: PB10/11"]
-        FRAM["FM25V02A (FRAM 32KB)<br>SPI2: PD10, PB13-15"]
-        SD["MicroSD (FatFS DMA)<br>SDIO: PC8-12, PD2"]
+    subgraph SENSORS["Dan cam bien va Luu tru"]
+        MPU["MPU-6000 (IMU 1kHz - SPI1: PC2)"]
+        BARO["MS5611 (Baro 50Hz - SPI1: PD7)"]
+        MAG["IST8310 (Mag 10Hz - I2C2: PB10/11)"]
+        FRAM["FM25V02A (FRAM 32KB - SPI2: PD10)"]
+        SD["MicroSD (SDIO 4-bit DMA - PC8-12, PD2)"]
     end
 
-    subgraph FMU ["CHÍP CHÍNH: STM32F427VIT6 (FMU - 168MHz)"]
-        direction TB
-        F_CPU["ARM Cortex-M4F (168MHz)<br>ChibiOS 21.11.x RTOS"]
-        F_ALGO["Ước lượng Mahony AHRS (400Hz)<br>Cascaded PID (400Hz)<br>Blackbox Logger (50Hz)"]
-        
-        subgraph F_TIMERS ["Bộ Định Thời Phần Cứng"]
-            T1["TIM1 Hardware PWM (400Hz)"]
-            T4["TIM4 Hardware PWM (400Hz)"]
-        end
+    subgraph FMU["Chip chinh: STM32F427VIT6 (FMU - 168MHz)"]
+        F_CPU["ARM Cortex-M4F (168MHz) - ChibiOS RTOS"]
+        F_ALGO["Mahony AHRS (400Hz) & Cascaded PID (400Hz)"]
+        T1["TIM1 Hardware PWM (400Hz)"]
+        T4["TIM4 Hardware PWM (400Hz)"]
     end
 
-    subgraph INTERCONNECT ["BUS NỘI BỘ TỐC ĐỘ CAO (1.5 Mbps)"]
-        UART_BUS["USART6 (FMU) <═══════> USART (PX4IO)<br>PC6 (TX) ───────────────> RX<br>PC7 (RX) <─────────────── TX<br>Giao thức: PX4IO Binary Register Protocol (CRC8)"]
+    subgraph INTERCONNECT["Bus noi bo 1.5 Mbps"]
+        UART_BUS["USART6 (PC6 TX / PC7 RX) - Protocol CRC8"]
     end
 
-    subgraph PX4IO ["CHÍP PHỤ: STM32F100C8T6 (PX4IO - 24MHz)"]
-        direction TB
-        IO_CPU["ARM Cortex-M3 (24MHz)<br>Vệ Sĩ An Toàn / Fail-safe Logic"]
-        IO_LOGIC["Bộ đếm Heartbeat Timeout<br>Chuyển mạch MUX Hardware Override"]
-        IO_TIM["Bộ định thời PWM nội bộ"]
+    subgraph PX4IO["Chip phu: STM32F100C8T6 (PX4IO - 24MHz)"]
+        IO_CPU["ARM Cortex-M3 (24MHz) - Safe Logic"]
+        IO_TIM["Timers PWM noi bo"]
     end
 
-    subgraph OUTPUT_AUX ["CỤM CỔNG AUX OUT (1 - 6)"]
-        AUX1["AUX 1: PE14 (TIM1_CH4) -> ESC 1"]
-        AUX2["AUX 2: PE13 (TIM1_CH3) -> ESC 2"]
-        AUX3["AUX 3: PE11 (TIM1_CH2) -> ESC 3"]
-        AUX4["AUX 4: PE9  (TIM1_CH1) -> ESC 4"]
-        AUX5["AUX 5: PD13 (TIM4_CH2) -> Gimbal / Servo"]
-        AUX6["AUX 6: PD14 (TIM4_CH3) -> Payload / Motor 6"]
+    subgraph OUTPUT_AUX["Cum cong AUX OUT (1-6)"]
+        AUX1["AUX 1: PE14 (TIM1_CH4) to ESC 1"]
+        AUX2["AUX 2: PE13 (TIM1_CH3) to ESC 2"]
+        AUX3["AUX 3: PE11 (TIM1_CH2) to ESC 3"]
+        AUX4["AUX 4: PE9 (TIM1_CH1) to ESC 4"]
+        AUX5["AUX 5: PD13 (TIM4_CH2) to Gimbal"]
+        AUX6["AUX 6: PD14 (TIM4_CH3) to Motor 6"]
     end
 
-    subgraph OUTPUT_MAIN ["CỤM CỔNG MAIN OUT (1 - 8)"]
-        M18["MAIN OUT 1 - 8 (Header 3x8)<br>Điều khiển bởi PX4IO Timers<br>(PWM 50Hz - 400Hz)"]
+    subgraph OUTPUT_MAIN["Cum cong MAIN OUT (1-8)"]
+        M18["MAIN OUT 1-8 (Header 3x8 - PWM 50-400Hz)"]
     end
 
-    subgraph IO_PERIPHERALS ["NGOẠI VI AN TOÀN NGOÀI"]
-        RC["Cổng RC IN (Header 3-pin)<br>SBUS (Inverter) / PPM / DSM"]
-        SAFETY["Nút An Toàn (Safety Switch)<br>+ Đèn LED báo động"]
-        BUZZ["Còi Báo Động (Buzzer)"]
-        VSERVO["Cảm biến đo áp Ray Servo (ADC)"]
+    subgraph IO_PERIPHERALS["Ngoai vi an toan ngoai"]
+        RC["Cong RC IN (SBUS / PPM / DSM)"]
+        SAFETY["Nut an toan (Safety Switch va LED)"]
+        BUZZ["Coi bao dong (Buzzer)"]
+        VSERVO["Cam bien do ap Ray Servo"]
     end
 
-    %% Connections
-    SENSORS ==> FMU
+    SENSORS --> FMU
     F_CPU --- F_ALGO
-    F_ALGO --> F_TIMERS
-    T1 --> AUX1 & AUX2 & AUX3 & AUX4
-    T4 --> AUX5 & AUX6
+    F_ALGO --> T1
+    F_ALGO --> T4
+    T1 --> AUX1
+    T1 --> AUX2
+    T1 --> AUX3
+    T1 --> AUX4
+    T4 --> AUX5
+    T4 --> AUX6
 
-    FMU <===> INTERCONNECT <===> PX4IO
-    
-    IO_LOGIC --> IO_TIM
+    FMU <--> UART_BUS
+    UART_BUS <--> PX4IO
+
+    IO_CPU --> IO_TIM
     IO_TIM --> M18
 
-    RC ==> PX4IO
-    SAFETY <==> PX4IO
-    BUZZ <== PX4IO
+    RC --> PX4IO
+    SAFETY <--> PX4IO
+    PX4IO --> BUZZ
     VSERVO --> PX4IO
 ```
 
