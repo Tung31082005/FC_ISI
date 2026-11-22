@@ -22,6 +22,7 @@
 #include "hrt.h"
 #include "px4io.h"
 #include "pwm_aux.h"
+#include "telemetry.h"
 
 /*
  * FMU B/E LED Blinker Thread (PE12, Active LOW, Open-Drain).
@@ -211,6 +212,12 @@ int main(void) {
   cli_init();
 
   /*
+   * Initialize Telemetry Ports (TELEM1 / USART2 & TELEM2 / USART3).
+   * Pure UART serial drivers for Radio Telemetry & Companion Computer.
+   */
+  bool telem_status = telemetry_init();
+
+  /*
    * Main Supervisor & Telemetry Loop (50 Hz / 20ms):
    * - At 50 Hz: Retrieves atomic snapshots from sensors and pushes 60-byte packets to Blackbox Logger.
    * - At 10 Hz (divided by 5): Streams human-readable telemetry over USB CDC.
@@ -323,7 +330,18 @@ int main(void) {
         char fram_str[32];
         char log_str[36];
         char io_str[36];
+        char telem_str[36];
         int len;
+
+        if (telem_status) {
+          telemetry_stats_t tstats;
+          telemetry_get_stats(&tstats);
+          chsnprintf(telem_str, sizeof(telem_str), "TELEM:[T1:%uK,T2:%uK]",
+                     (unsigned int)(tstats.baudrate_telem1 / 1000),
+                     (unsigned int)(tstats.baudrate_telem2 / 1000));
+        } else {
+          chsnprintf(telem_str, sizeof(telem_str), "TELEM:[N/A]");
+        }
 
         /* Retrieve PX4IO coprocessor status from autonomous 50Hz thread */
         if (io_status) {
@@ -398,7 +416,7 @@ int main(void) {
             const char *dir_str = get_heading_direction(heading_deg);
 
             len = chsnprintf(msg_buf, sizeof(msg_buf),
-                             "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[B:[%+5.2f,%+5.2f,%+5.2f]G, Yaw:%5.1f deg %s] | %s | %s | %s | %s | %s\r\n",
+                             "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[B:[%+5.2f,%+5.2f,%+5.2f]G, Yaw:%5.1f deg %s] | %s | %s | %s | %s | %s | %s\r\n",
                              (unsigned int)imu_rate_hz,
                              (unsigned int)baro_rate_hz,
                              (unsigned int)mag_rate_hz,
@@ -415,11 +433,12 @@ int main(void) {
                              sd_str,
                              fram_str,
                              log_str,
-                             io_str);
+                             io_str,
+                             telem_str);
           } else {
             const ist8310_diag_t *d = ist8310_get_diag();
             len = chsnprintf(msg_buf, sizeof(msg_buf),
-                             "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[FAULT, ID:0x%02X, St:%u, Err:%d] | %s | %s | %s | %s | %s\r\n",
+                             "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[FAULT, ID:0x%02X, St:%u, Err:%d] | %s | %s | %s | %s | %s | %s\r\n",
                              (unsigned int)imu_rate_hz,
                              (unsigned int)baro_rate_hz,
                              (unsigned int)mag_rate_hz,
@@ -434,11 +453,12 @@ int main(void) {
                              sd_str,
                              fram_str,
                              log_str,
-                             io_str);
+                             io_str,
+                             telem_str);
           }
         } else {
           len = chsnprintf(msg_buf, sizeof(msg_buf),
-                           "[1k-IMU] Acc:[%+5.2f, %+5.2f, %+5.2f] | Baro:[%s] | IST8310:[%s, ID:0x%02X] | %s | %s | %s | %s | %s\r\n",
+                           "[1k-IMU] Acc:[%+5.2f, %+5.2f, %+5.2f] | Baro:[%s] | IST8310:[%s, ID:0x%02X] | %s | %s | %s | %s | %s | %s\r\n",
                            imu.accel_m_s2[0], imu.accel_m_s2[1], imu.accel_m_s2[2],
                            (baro_status == MSG_OK) ? "ONLINE" : "FAULT",
                            (ist_status == MSG_OK) ? "ONLINE" : "FAULT",
@@ -447,10 +467,14 @@ int main(void) {
                            sd_str,
                            fram_str,
                            log_str,
-                           io_str);
+                           io_str,
+                           telem_str);
         }
         if (len > 0) {
           chnWriteTimeout(&SDU1, (const uint8_t *)msg_buf, (size_t)len, TIME_MS2I(10));
+          if (telem_status) {
+            telemetry_write(TELEM_PORT_1, (const uint8_t *)msg_buf, (size_t)len);
+          }
         }
       }
     }

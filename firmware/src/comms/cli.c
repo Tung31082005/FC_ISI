@@ -10,6 +10,7 @@
 #include "usbcfg.h"
 #include "px4io.h"
 #include "pwm_aux.h"
+#include "telemetry.h"
 #include "chprintf.h"
 #include <string.h>
 #include <ctype.h>
@@ -81,6 +82,9 @@ static void print_help(BaseSequentialStream *chp) {
   chprintf(chp, "  safety_off            : Force unlock PX4IO safety switch\r\n");
   chprintf(chp, "  aux_test <ch> <0.0-1> : Test PWM pulse on AUX OUT channel (1-6)\r\n");
   chprintf(chp, "  main_test <ch> <0-1>  : Test PWM pulse on MAIN OUT channel (1-8)\r\n");
+  chprintf(chp, "  telem_info            : Show TELEM1 (USART2) & TELEM2 (USART3) stats\r\n");
+  chprintf(chp, "  telem_test <1|2> <msg>: Send test message over TELEM port\r\n");
+  chprintf(chp, "  telem_baud <1|2> <spd>: Set baud rate for TELEM1/TELEM2\r\n");
   chprintf(chp, "  reboot                : Reboot FMU into bootloader\r\n");
   chprintf(chp, "============================================================\r\n\r\n");
 }
@@ -377,6 +381,63 @@ static void cmd_main_test(BaseSequentialStream *chp, const char *arg) {
   chprintf(chp, "[MAIN TEST] Finished! MAIN%d disarmed to 900 us.\r\n", ch);
 }
 
+static void cmd_telem_info(BaseSequentialStream *chp) {
+  telemetry_stats_t s;
+  telemetry_get_stats(&s);
+
+  chprintf(chp, "\r\n--- Telemetry UART Ports Status ---\r\n");
+  chprintf(chp, "  TELEM1 (USART2): %u bps (8N1) | TX: %u B | RX: %u B\r\n",
+           (unsigned int)s.baudrate_telem1,
+           (unsigned int)s.tx_bytes_telem1, (unsigned int)s.rx_bytes_telem1);
+  chprintf(chp, "  TELEM2 (USART3): %u bps (8N1) | TX: %u B | RX: %u B\r\n",
+           (unsigned int)s.baudrate_telem2,
+           (unsigned int)s.tx_bytes_telem2, (unsigned int)s.rx_bytes_telem2);
+  chprintf(chp, "  Mode           : Pure Hardware UART Stream (Raw Bytes / Text / Telemetry)\r\n");
+  chprintf(chp, "-----------------------------------\r\n\r\n");
+}
+
+static void cmd_telem_test(BaseSequentialStream *chp, const char *arg) {
+  if (arg == NULL || strlen(arg) == 0) {
+    chprintf(chp, "Usage: telem_test <port 1|2> <message>\r\n");
+    return;
+  }
+  int port = parse_int(arg);
+  const char *msg = strchr(arg, ' ');
+  if (port != 1 && port != 2) {
+    chprintf(chp, "[ERROR] Invalid port %d (must be 1 or 2)\r\n", port);
+    return;
+  }
+  if (msg == NULL) {
+    msg = "HELLO FROM PIXHAWK TELEMETRY PORT!";
+  } else {
+    while (*msg == ' ') msg++;
+  }
+  size_t sent = telemetry_print((uint8_t)port, msg);
+  telemetry_print((uint8_t)port, "\r\n");
+  chprintf(chp, "[TELEM%d] Transmitted %u bytes: \"%s\"\r\n", port, (unsigned int)sent, msg);
+}
+
+static void cmd_telem_baud(BaseSequentialStream *chp, const char *arg) {
+  if (arg == NULL || strlen(arg) == 0) {
+    chprintf(chp, "Usage: telem_baud <port 1|2> <baudrate>\r\n");
+    chprintf(chp, "Common bauds: 57600, 115200, 460800, 921600\r\n");
+    return;
+  }
+  int port = parse_int(arg);
+  const char *baud_str = strchr(arg, ' ');
+  if ((port != 1 && port != 2) || baud_str == NULL) {
+    chprintf(chp, "[ERROR] Usage: telem_baud <1|2> <baud>\r\n");
+    return;
+  }
+  while (*baud_str == ' ') baud_str++;
+  int baud = parse_int(baud_str);
+  if (telemetry_set_baudrate((uint8_t)port, (uint32_t)baud)) {
+    chprintf(chp, "[TELEM%d] Baud rate updated to %d bps\r\n", port, baud);
+  } else {
+    chprintf(chp, "[ERROR] Failed to set baud rate for TELEM%d\r\n", port);
+  }
+}
+
 static void cmd_reboot(BaseSequentialStream *chp) {
   chprintf(chp, "[SYSTEM] Rebooting into Bootloader...\r\n");
   chThdSleepMilliseconds(100);
@@ -427,6 +488,12 @@ static void execute_command(char *cmd) {
     cmd_main_test(chp, arg);
   } else if (strcasecmp(cmd, "reboot") == 0) {
     cmd_reboot(chp);
+  } else if (strcasecmp(cmd, "telem_info") == 0 || strcasecmp(cmd, "telem") == 0) {
+    cmd_telem_info(chp);
+  } else if (strcasecmp(cmd, "telem_test") == 0) {
+    cmd_telem_test(chp, arg);
+  } else if (strcasecmp(cmd, "telem_baud") == 0) {
+    cmd_telem_baud(chp, arg);
   } else {
     chprintf(chp, "[CLI] Unknown command: '%s'. Type 'help' for command list.\r\n", cmd);
   }

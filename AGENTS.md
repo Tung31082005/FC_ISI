@@ -63,8 +63,11 @@
 5. **Altitude & Barometer Thread (Priority: NORMALPRIO + 5):**
    - Tần số: 50Hz (SPI1 đọc MS5611 -> Kalman Filter ước lượng độ cao $z, v_z$).
 6. **Telemetry / USB CDC / MAVLink Thread (Priority: LOWPRIO):**
-   - Tần số: 10Hz - 50Hz (Gửi Heartbeat, Attitude, VFR_HUD ra USB Virtual COM Port / TELEM1).
-7. **PX4IO Coprocessor Thread (Priority: NORMALPRIO + 2):**
+   - Tần số: 10Hz - 50Hz (Gửi Heartbeat, Attitude, VFR_HUD ra USB Virtual COM Port).
+7. **Dual-UART Telemetry Subsystem (TELEM1 & TELEM2):**
+   - TELEM1 (USART2 @ 57600 bps): Cổng UART thuần `SD2`, tự động stream telemetry ASCII song song với USB CDC, hỗ trợ các modem vô tuyến 3DR/SiK Radio.
+   - TELEM2 (USART3 @ 57600 / 921600 bps): Cổng UART thuần `SD3`, hỗ trợ giao tiếp nhị phân hoặc text với Companion Computer / OSD.
+8. **PX4IO Coprocessor Thread (Priority: NORMALPRIO + 2):**
    - Tần số: 50 Hz (Chu kỳ 20ms dùng `chThdSleepUntil`, độc lập hoàn toàn với USB).
    - Giao tiếp USART6 @ 1.5 Mbps với STM32F100.
    - Xuất PWM 8 kênh MAIN OUT (`PAGE_DIRECT_PWM`) và thu nhận 16 kênh RC IN (`PAGE_RAW_RCIN`) mỗi 20ms.
@@ -114,6 +117,7 @@
 - [x] Xây dựng driver phần cứng Direct PWM cho AUX OUT 1-6 trên TIM1 & TIM4 (`pwm_aux.h/.c`) đạt độ trễ pha bằng 0, khởi động mặc định ở 900µs.
 - [x] Xây dựng driver giao tiếp nhị phân với chip phụ PX4IO STM32F100 trên USART6 @ 1.5 Mbps (`px4io.h/.c`), tích hợp luồng RTOS độc lập `PX4IO_Thread` @ 50Hz (20ms) quản lý 8 kênh MAIN OUT và 16 kênh RC IN, chạy độc lập từ lúc boot không phụ thuộc USB.
 - [x] Mở rộng bộ lệnh Mini-CLI (`io_info`, `safety_on`, `safety_off`, `aux_test`, `main_test`, `reboot`) và kiểm tra thực nghiệm thành công trên phần cứng Pixhawk 2.4.8 thật (`IO:[OK,v5.2,SAFE,0.0V,50Hz]`).
+- [x] Xây dựng driver phần cứng thuần UART cho hai cổng TELEM1 (USART2) & TELEM2 (USART3) trên ChibiOS (SD2/SD3) kèm bộ lệnh chẩn đoán CLI (telem_info, telem_test, telem_baud).
 - [ ] Xây dựng bộ ước lượng tư thế bay thời gian thực Mahony AHRS (@ 400Hz) trên nhánh `feat/mahony_ahrs`.
 - [ ] Tích hợp bộ ước lượng độ cao hợp nhất Inertial Altitude Estimator (Tầng 3 kết hợp lọc trung vị Median gạt bỏ xung gai, tích phân gia tốc kế Z MPU-6000 @ 1000Hz và Baro @ 50Hz qua EKF để ước lượng độ cao mượt mà và vận tốc leo $v_z$).
 - [ ] Tích hợp bộ điều khiển bay Cascaded PID (Angle PID -> Rate PID) và Mixer xuất PWM Timer AUX 1-4.
