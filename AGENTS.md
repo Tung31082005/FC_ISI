@@ -118,6 +118,8 @@
 - [x] Xây dựng driver giao tiếp nhị phân với chip phụ PX4IO STM32F100 trên USART6 @ 1.5 Mbps (`px4io.h/.c`), tích hợp luồng RTOS độc lập `PX4IO_Thread` @ 50Hz (20ms) quản lý 8 kênh MAIN OUT và 16 kênh RC IN, chạy độc lập từ lúc boot không phụ thuộc USB.
 - [x] Mở rộng bộ lệnh Mini-CLI (`io_info`, `safety_on`, `safety_off`, `aux_test`, `main_test`, `reboot`) và kiểm tra thực nghiệm thành công trên phần cứng Pixhawk 2.4.8 thật (`IO:[OK,v5.2,SAFE,0.0V,50Hz]`).
 - [x] Xây dựng driver phần cứng thuần UART cho hai cổng TELEM1 (USART2) & TELEM2 (USART3) trên ChibiOS (SD2/SD3) kèm bộ lệnh chẩn đoán CLI (telem_info, telem_test, telem_baud).
+- [x] Xây dựng bộ giải mã tín hiệu tay điều khiển RC IN qua chip phụ PX4IO (`rc_input.h/.c`) hỗ trợ chuẩn hóa stick [-1.0, 1.0], deadband +/-20us, switch 3 vị trí, phát hiện mất sóng failsafe timeout 500ms và lệnh CLI `rc_info`.
+- [x] Xây dựng driver giám sát pin và nguồn điện POWER qua ADC1 DMA2 (`battery.h/.c`) trên PA2 (Volt), PA3 (Current), PA4 (5V Rail), xác thực phần cứng qua chân PB5 (LTC4417 !VDD_BRICK_VALID) chống điện áp ảo khi cắm cáp USB, tự động nhận diện cell LiPo (2S-6S), tính SoC %, đếm dung lượng tiêu thụ Coulomb counter (mAh) và lệnh CLI `batt_info`.
 - [ ] Xây dựng bộ ước lượng tư thế bay thời gian thực Mahony AHRS (@ 400Hz) trên nhánh `feat/mahony_ahrs`.
 - [ ] Tích hợp bộ ước lượng độ cao hợp nhất Inertial Altitude Estimator (Tầng 3 kết hợp lọc trung vị Median gạt bỏ xung gai, tích phân gia tốc kế Z MPU-6000 @ 1000Hz và Baro @ 50Hz qua EKF để ước lượng độ cao mượt mà và vận tốc leo $v_z$).
 - [ ] Tích hợp bộ điều khiển bay Cascaded PID (Angle PID -> Rate PID) và Mixer xuất PWM Timer AUX 1-4.

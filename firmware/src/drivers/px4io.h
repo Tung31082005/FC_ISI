@@ -68,6 +68,22 @@ extern "C" {
 #define PX4IO_REBOOT_BL_MAGIC           14662U
 
 /*
+ * Raw RC Input Page Register Offsets & Flags (Page 4: PX4IO_PAGE_RAW_RCIN)
+ */
+#define PX4IO_P_RAW_RC_COUNT            0U    /* Number of valid channels */
+#define PX4IO_P_RAW_RC_FLAGS            1U    /* RC detail status flags */
+#define PX4IO_P_RAW_RC_FLAGS_FRAME_DROP (1U << 0) /* Single frame drop */
+#define PX4IO_P_RAW_RC_FLAGS_FAILSAFE   (1U << 1) /* Receiver is in failsafe mode */
+#define PX4IO_P_RAW_RC_FLAGS_RC_DSM11   (1U << 2) /* DSM decoding is 11 bit mode */
+#define PX4IO_P_RAW_RC_FLAGS_MAPPING_OK (1U << 3) /* Channel mapping is ok */
+#define PX4IO_P_RAW_RC_FLAGS_RC_OK      (1U << 4) /* RC reception ok */
+#define PX4IO_P_RAW_RC_NRSSI            2U    /* Normalized RSSI value (0-255) */
+#define PX4IO_P_RAW_RC_DATA             3U    /* Details about the RC source */
+#define PX4IO_P_RAW_FRAME_COUNT         4U    /* Total received frames counter */
+#define PX4IO_P_RAW_LOST_FRAME_COUNT    5U    /* Total dropped frames counter */
+#define PX4IO_P_RAW_RC_BASE             6U    /* RC channel values start from here */
+
+/*
  * Maximum number of channels
  */
 #define PX4IO_MAX_MAIN_CHANNELS         8U
@@ -107,8 +123,12 @@ typedef struct {
   bool      safety_off;         /* true = Safety unlocked (Armed), false = Locked */
   bool      rc_ok;              /* true if valid RC receiver detected */
   bool      rc_failsafe;        /* true if RC failsafe active */
-  uint8_t   rc_protocol;        /* 0: None, 1: PPM, 2: SBUS, etc. */
+  bool      rc_frame_drop;      /* true if frame dropped */
+  uint8_t   rc_protocol;        /* 0: None, 1: PPM, 2: DSM, 3: SBUS, etc. */
   uint8_t   rc_count;           /* Number of active RC channels */
+  uint16_t  rc_rssi;            /* Normalized RSSI (0..255) */
+  uint16_t  rc_frame_count;     /* Received frame counter */
+  uint16_t  rc_lost_frame_count;/* Lost frame counter */
   uint16_t  rc_pwm[PX4IO_MAX_RC_CHANNELS];     /* RC Pulse widths in microseconds */
   uint16_t  main_pwm[PX4IO_MAX_MAIN_CHANNELS]; /* Commanded PWM on MAIN 1-8 */
   uint32_t  rate_hz;            /* Actual IO update loop rate in Hz */

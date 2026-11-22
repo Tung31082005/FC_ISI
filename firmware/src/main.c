@@ -23,6 +23,8 @@
 #include "px4io.h"
 #include "pwm_aux.h"
 #include "telemetry.h"
+#include "rc_input.h"
+#include "battery.h"
 
 /*
  * FMU B/E LED Blinker Thread (PE12, Active LOW, Open-Drain).
@@ -218,6 +220,16 @@ int main(void) {
   bool telem_status = telemetry_init();
 
   /*
+   * Initialize RC Input subsystem (decodes SBUS/PPM/DSM via PX4IO).
+   */
+  rc_input_init();
+
+  /*
+   * Initialize Battery & Power Module Monitor (STM32 ADC1 on PA2, PA3, PA4).
+   */
+  battery_init();
+
+  /*
    * Main Supervisor & Telemetry Loop (50 Hz / 20ms):
    * - At 50 Hz: Retrieves atomic snapshots from sensors and pushes 60-byte packets to Blackbox Logger.
    * - At 10 Hz (divided by 5): Streams human-readable telemetry over USB CDC.
@@ -236,6 +248,9 @@ int main(void) {
   while (true) {
     /* Poll USB CDC for Mini-CLI commands */
     cli_poll();
+
+    /* Update RC receiver inputs from PX4IO */
+    rc_input_update();
 
     if (mpu_status == MSG_OK) {
       /* Thread-safe atomic snapshot retrieval (< 100ns) */
@@ -331,7 +346,34 @@ int main(void) {
         char log_str[36];
         char io_str[36];
         char telem_str[36];
+        char batt_str[36];
+        char rc_str[32];
         int len;
+
+        /* Battery Monitor Snapshot */
+        battery_data_t batt;
+        battery_get_data(&batt);
+        if (batt.connected && batt.cell_count > 0) {
+          chsnprintf(batt_str, sizeof(batt_str), "BATT:[%.1fV,%.1fA,%uS,%u%%]",
+                     batt.voltage_v, batt.current_a,
+                     (unsigned int)batt.cell_count,
+                     (unsigned int)batt.percentage);
+        } else {
+          chsnprintf(batt_str, sizeof(batt_str), "BATT:[USB,%.1fV]", batt.vdd_5v);
+        }
+
+        /* RC Receiver Input Snapshot */
+        rc_input_data_t rc;
+        rc_input_get_data(&rc);
+        if (rc.active) {
+          chsnprintf(rc_str, sizeof(rc_str), "RC:[%s,%uCH]",
+                     rc_input_get_protocol_name(rc.protocol),
+                     (unsigned int)rc.channel_count);
+        } else if (rc.status == RC_STATUS_FAILSAFE) {
+          chsnprintf(rc_str, sizeof(rc_str), "RC:[FAILSAFE]");
+        } else {
+          chsnprintf(rc_str, sizeof(rc_str), "RC:[NO_SIGNAL]");
+        }
 
         if (telem_status) {
           telemetry_stats_t tstats;
@@ -416,7 +458,7 @@ int main(void) {
             const char *dir_str = get_heading_direction(heading_deg);
 
             len = chsnprintf(msg_buf, sizeof(msg_buf),
-                             "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[B:[%+5.2f,%+5.2f,%+5.2f]G, Yaw:%5.1f deg %s] | %s | %s | %s | %s | %s | %s\r\n",
+                             "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[B:[%+5.2f,%+5.2f,%+5.2f]G, Yaw:%5.1f deg %s] | %s | %s | %s | %s | %s | %s | %s | %s\r\n",
                              (unsigned int)imu_rate_hz,
                              (unsigned int)baro_rate_hz,
                              (unsigned int)mag_rate_hz,
@@ -434,11 +476,13 @@ int main(void) {
                              fram_str,
                              log_str,
                              io_str,
-                             telem_str);
+                             telem_str,
+                             batt_str,
+                             rc_str);
           } else {
             const ist8310_diag_t *d = ist8310_get_diag();
             len = chsnprintf(msg_buf, sizeof(msg_buf),
-                             "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[FAULT, ID:0x%02X, St:%u, Err:%d] | %s | %s | %s | %s | %s | %s\r\n",
+                             "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[FAULT, ID:0x%02X, St:%u, Err:%d] | %s | %s | %s | %s | %s | %s | %s | %s\r\n",
                              (unsigned int)imu_rate_hz,
                              (unsigned int)baro_rate_hz,
                              (unsigned int)mag_rate_hz,
@@ -454,11 +498,13 @@ int main(void) {
                              fram_str,
                              log_str,
                              io_str,
-                             telem_str);
+                             telem_str,
+                             batt_str,
+                             rc_str);
           }
         } else {
           len = chsnprintf(msg_buf, sizeof(msg_buf),
-                           "[1k-IMU] Acc:[%+5.2f, %+5.2f, %+5.2f] | Baro:[%s] | IST8310:[%s, ID:0x%02X] | %s | %s | %s | %s | %s | %s\r\n",
+                           "[1k-IMU] Acc:[%+5.2f, %+5.2f, %+5.2f] | Baro:[%s] | IST8310:[%s, ID:0x%02X] | %s | %s | %s | %s | %s | %s | %s | %s\r\n",
                            imu.accel_m_s2[0], imu.accel_m_s2[1], imu.accel_m_s2[2],
                            (baro_status == MSG_OK) ? "ONLINE" : "FAULT",
                            (ist_status == MSG_OK) ? "ONLINE" : "FAULT",
@@ -468,7 +514,9 @@ int main(void) {
                            fram_str,
                            log_str,
                            io_str,
-                           telem_str);
+                           telem_str,
+                           batt_str,
+                           rc_str);
         }
         if (len > 0) {
           chnWriteTimeout(&SDU1, (const uint8_t *)msg_buf, (size_t)len, TIME_MS2I(10));

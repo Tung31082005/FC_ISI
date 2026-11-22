@@ -11,6 +11,8 @@
 #include "px4io.h"
 #include "pwm_aux.h"
 #include "telemetry.h"
+#include "rc_input.h"
+#include "battery.h"
 #include "chprintf.h"
 #include <string.h>
 #include <ctype.h>
@@ -86,6 +88,8 @@ static void print_help(BaseSequentialStream *chp) {
   chprintf(chp, "  telem_test <1|2> <msg>: Send test message over TELEM port\r\n");
   chprintf(chp, "  telem_baud <1|2> <spd>: Set baud rate for TELEM1/TELEM2\r\n");
   chprintf(chp, "  reboot                : Reboot FMU into bootloader\r\n");
+  chprintf(chp, "  rc_info               : Display RC receiver channels and normalized sticks\r\n");
+  chprintf(chp, "  batt_info             : Display LiPo battery voltage, current, and health\r\n");
   chprintf(chp, "============================================================\r\n\r\n");
 }
 
@@ -444,6 +448,66 @@ static void cmd_reboot(BaseSequentialStream *chp) {
   NVIC_SystemReset();
 }
 
+static void cmd_rc_info(BaseSequentialStream *chp) {
+  rc_input_data_t rc;
+  rc_input_get_data(&rc);
+
+  chprintf(chp, "\r\n--- RC Receiver Status (RC IN via PX4IO) ---\r\n");
+  chprintf(chp, "  Link Status    : %s\r\n", rc_input_get_status_name(rc.status));
+  chprintf(chp, "  Protocol       : %s (ID:%u)\r\n", rc_input_get_protocol_name(rc.protocol), (unsigned int)rc.protocol);
+  chprintf(chp, "  Valid Channels : %u\r\n", (unsigned int)rc.channel_count);
+  chprintf(chp, "  Failsafe Active: %s\r\n", rc.failsafe ? "YES (SIGNAL LOST)" : "NO");
+  chprintf(chp, "  RSSI           : %u / 255\r\n", (unsigned int)rc.rssi);
+  chprintf(chp, "  Frames (Rx/Drop): %u / %u\r\n", (unsigned int)rc.frame_count, (unsigned int)rc.lost_frame_count);
+
+  chprintf(chp, "  Normalized Sticks:\r\n");
+  chprintf(chp, "    Roll     : %+5.2f (-1.0 Left .. +1.0 Right)\r\n", rc.roll);
+  chprintf(chp, "    Pitch    : %+5.2f (-1.0 Down .. +1.0 Up)\r\n", rc.pitch);
+  chprintf(chp, "    Throttle : %5.2f (0.0 Idle .. 1.0 Full)\r\n", rc.throttle);
+  chprintf(chp, "    Yaw      : %+5.2f (-1.0 CCW .. +1.0 CW)\r\n", rc.yaw);
+
+  const char *sw_name[] = {"LOW", "MID", "HIGH"};
+  chprintf(chp, "  Decoded Switches:\r\n");
+  chprintf(chp, "    Arm Switch  (CH5): %s (%s)\r\n", sw_name[rc.arm_switch], rc.arm_switch == RC_SWITCH_HIGH ? "ARMED" : "DISARMED");
+  chprintf(chp, "    Mode Switch (CH6): %s (Pos %u)\r\n", sw_name[rc.mode_switch], (unsigned int)rc.mode_switch);
+  chprintf(chp, "    Aux 3       (CH7): %s\r\n", sw_name[rc.aux3_switch]);
+  chprintf(chp, "    Aux 4       (CH8): %s\r\n", sw_name[rc.aux4_switch]);
+
+  chprintf(chp, "  Raw Channel Pulses (us):\r\n    ");
+  for (uint8_t i = 0; i < rc.channel_count && i < 16; i++) {
+    chprintf(chp, "CH%u:%4u ", (unsigned int)(i + 1), (unsigned int)rc.raw_pwm[i]);
+    if ((i + 1) % 8 == 0 && (i + 1) < rc.channel_count) {
+      chprintf(chp, "\r\n    ");
+    }
+  }
+  chprintf(chp, "\r\n--------------------------------------------\r\n");
+}
+
+static void cmd_batt_info(BaseSequentialStream *chp) {
+  battery_data_t batt;
+  battery_get_data(&batt);
+
+  chprintf(chp, "\r\n--- Battery & Power Module Status (POWER Port) ---\r\n");
+  chprintf(chp, "  Connection     : %s\r\n", batt.connected ? "CONNECTED" : "DISCONNECTED (USB Power Only)");
+  chprintf(chp, "  Status         : %s\r\n", battery_get_status_name(batt.status));
+  chprintf(chp, "  Pack Voltage   : %5.2f V\r\n", batt.voltage_v);
+  chprintf(chp, "  Discharge Curr : %5.2f A\r\n", batt.current_a);
+  chprintf(chp, "  5V Rail (Brick): %5.2f V\r\n", batt.vdd_5v);
+  if (batt.connected && batt.cell_count > 0) {
+    chprintf(chp, "  Detected Cells : %u S\r\n", (unsigned int)batt.cell_count);
+    chprintf(chp, "  Cell Voltage   : %5.2f V / cell\r\n", batt.cell_voltage_v);
+    chprintf(chp, "  State of Charge: %u %%\r\n", (unsigned int)batt.percentage);
+  } else {
+    chprintf(chp, "  Detected Cells : N/A (Pack < 4.0V)\r\n");
+  }
+  chprintf(chp, "  Consumed Energy: %5.1f mAh\r\n", batt.mah_consumed);
+  chprintf(chp, "  Raw 12-bit ADC : Volt(PA2)=%u, Curr(PA3)=%u, 5V(PA4)=%u\r\n",
+           (unsigned int)batt.raw_adc_volt,
+           (unsigned int)batt.raw_adc_curr,
+           (unsigned int)batt.raw_adc_5v);
+  chprintf(chp, "---------------------------------------------------\r\n");
+}
+
 static void execute_command(char *cmd) {
   BaseSequentialStream *chp = (BaseSequentialStream *)&SDU1;
 
@@ -494,6 +558,10 @@ static void execute_command(char *cmd) {
     cmd_telem_test(chp, arg);
   } else if (strcasecmp(cmd, "telem_baud") == 0) {
     cmd_telem_baud(chp, arg);
+  } else if (strcasecmp(cmd, "rc_info") == 0 || strcasecmp(cmd, "rc") == 0) {
+    cmd_rc_info(chp);
+  } else if (strcasecmp(cmd, "batt_info") == 0 || strcasecmp(cmd, "batt") == 0) {
+    cmd_batt_info(chp);
   } else {
     chprintf(chp, "[CLI] Unknown command: '%s'. Type 'help' for command list.\r\n", cmd);
   }

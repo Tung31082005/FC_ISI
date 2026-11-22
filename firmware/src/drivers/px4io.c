@@ -298,20 +298,24 @@ bool px4io_update(void) {
     }
   }
 
-  /* Read PAGE_RAW_RCIN (RC Receiver values) */
-  uint16_t rc_regs[18];
-  if (px4io_read_registers(PX4IO_PAGE_RAW_RCIN, 0, 18, rc_regs)) {
-    uint8_t count = (uint8_t)(rc_regs[0] & 0xFF);
-    uint8_t flags = (uint8_t)((rc_regs[0] >> 8) & 0xFF);
+  /* Read PAGE_RAW_RCIN (RC Receiver values, 22 registers) */
+  uint16_t rc_regs[22];
+  if (px4io_read_registers(PX4IO_PAGE_RAW_RCIN, 0, 22, rc_regs)) {
+    uint16_t count = rc_regs[PX4IO_P_RAW_RC_COUNT];
+    uint16_t flags = rc_regs[PX4IO_P_RAW_RC_FLAGS];
 
     chMtxLock(&io_mutex);
-    io_status.rc_count    = (count <= PX4IO_MAX_RC_CHANNELS) ? count : PX4IO_MAX_RC_CHANNELS;
-    io_status.rc_failsafe = ((flags & 0x01) != 0);
-    io_status.rc_ok       = ((flags & 0x02) != 0);
-    io_status.rc_protocol = (uint8_t)(rc_regs[1] & 0xFF);
+    io_status.rc_count            = (count <= PX4IO_MAX_RC_CHANNELS) ? (uint8_t)count : PX4IO_MAX_RC_CHANNELS;
+    io_status.rc_frame_drop       = ((flags & PX4IO_P_RAW_RC_FLAGS_FRAME_DROP) != 0);
+    io_status.rc_failsafe         = ((flags & PX4IO_P_RAW_RC_FLAGS_FAILSAFE) != 0);
+    io_status.rc_ok               = ((flags & PX4IO_P_RAW_RC_FLAGS_RC_OK) != 0);
+    io_status.rc_rssi             = rc_regs[PX4IO_P_RAW_RC_NRSSI];
+    io_status.rc_protocol         = (uint8_t)(rc_regs[PX4IO_P_RAW_RC_DATA] & 0xFF);
+    io_status.rc_frame_count      = rc_regs[PX4IO_P_RAW_FRAME_COUNT];
+    io_status.rc_lost_frame_count = rc_regs[PX4IO_P_RAW_LOST_FRAME_COUNT];
 
     if (io_status.rc_ok && io_status.rc_count > 0) {
-      memcpy(io_status.rc_pwm, &rc_regs[2], io_status.rc_count * sizeof(uint16_t));
+      memcpy(io_status.rc_pwm, &rc_regs[PX4IO_P_RAW_RC_BASE], io_status.rc_count * sizeof(uint16_t));
     }
     chMtxUnlock(&io_mutex);
   }
@@ -368,22 +372,26 @@ static THD_FUNCTION(PX4IOThread, arg) {
       bool ok_pwm = px4io_write_registers(PX4IO_PAGE_DIRECT_PWM, 0, PX4IO_MAX_MAIN_CHANNELS, tx_pwm);
 
       /*
-       * 2. Read RC input from PAGE_RAW_RCIN (18 registers) at 50 Hz
+       * 2. Read RC input from PAGE_RAW_RCIN (22 registers) at 50 Hz
        */
-      uint16_t rc_regs[18];
-      bool ok_rc = px4io_read_registers(PX4IO_PAGE_RAW_RCIN, 0, 18, rc_regs);
+      uint16_t rc_regs[22];
+      bool ok_rc = px4io_read_registers(PX4IO_PAGE_RAW_RCIN, 0, 22, rc_regs);
       if (ok_rc) {
-        uint8_t count = (uint8_t)(rc_regs[0] & 0xFF);
-        uint8_t flags = (uint8_t)((rc_regs[0] >> 8) & 0xFF);
+        uint16_t count = rc_regs[PX4IO_P_RAW_RC_COUNT];
+        uint16_t flags = rc_regs[PX4IO_P_RAW_RC_FLAGS];
 
         chMtxLock(&io_mutex);
-        io_status.rc_count    = (count <= PX4IO_MAX_RC_CHANNELS) ? count : PX4IO_MAX_RC_CHANNELS;
-        io_status.rc_failsafe = ((flags & 0x01) != 0);
-        io_status.rc_ok       = ((flags & 0x02) != 0);
-        io_status.rc_protocol = (uint8_t)(rc_regs[1] & 0xFF);
+        io_status.rc_count            = (count <= PX4IO_MAX_RC_CHANNELS) ? (uint8_t)count : PX4IO_MAX_RC_CHANNELS;
+        io_status.rc_frame_drop       = ((flags & PX4IO_P_RAW_RC_FLAGS_FRAME_DROP) != 0);
+        io_status.rc_failsafe         = ((flags & PX4IO_P_RAW_RC_FLAGS_FAILSAFE) != 0);
+        io_status.rc_ok               = ((flags & PX4IO_P_RAW_RC_FLAGS_RC_OK) != 0);
+        io_status.rc_rssi             = rc_regs[PX4IO_P_RAW_RC_NRSSI];
+        io_status.rc_protocol         = (uint8_t)(rc_regs[PX4IO_P_RAW_RC_DATA] & 0xFF);
+        io_status.rc_frame_count      = rc_regs[PX4IO_P_RAW_FRAME_COUNT];
+        io_status.rc_lost_frame_count = rc_regs[PX4IO_P_RAW_LOST_FRAME_COUNT];
 
         if (io_status.rc_ok && io_status.rc_count > 0) {
-          memcpy(io_status.rc_pwm, &rc_regs[2], io_status.rc_count * sizeof(uint16_t));
+          memcpy(io_status.rc_pwm, &rc_regs[PX4IO_P_RAW_RC_BASE], io_status.rc_count * sizeof(uint16_t));
         }
         chMtxUnlock(&io_mutex);
       }

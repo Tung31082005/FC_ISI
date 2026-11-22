@@ -36,6 +36,9 @@
 /*
  * IO pins assignments.
  */
+#define GPIOA_BATT_VOLT_SENS        2U
+#define GPIOA_BATT_CURR_SENS        3U
+#define GPIOA_VDD_5V_SENS           4U
 #define GPIOA_SPI1_SCK              5U
 #define GPIOA_SPI1_MISO             6U
 #define GPIOA_SPI1_MOSI             7U
@@ -45,6 +48,7 @@
 #define GPIOA_SWDIO                 13U
 #define GPIOA_SWCLK                 14U
 
+#define GPIOB_VDD_BRICK_VALID       5U
 #define GPIOB_I2C2_SCL              10U
 #define GPIOB_I2C2_SDA              11U
 #define GPIOB_SPI2_SCK              13U
@@ -92,9 +96,13 @@
  */
 #define LINE_VDD_3V3_SENSORS_EN     PAL_LINE(GPIOE, GPIOE_VDD_3V3_SENSORS_EN)
 #define LINE_LED_BE                 PAL_LINE(GPIOE, GPIOE_LED_FMU_BE)
+#define LINE_BATT_VOLT_SENS         PAL_LINE(GPIOA, GPIOA_BATT_VOLT_SENS)
+#define LINE_BATT_CURR_SENS         PAL_LINE(GPIOA, GPIOA_BATT_CURR_SENS)
+#define LINE_VDD_5V_SENS            PAL_LINE(GPIOA, GPIOA_VDD_5V_SENS)
 #define LINE_OTG_FS_DM              PAL_LINE(GPIOA, GPIOA_OTG_FS_DM)
 #define LINE_OTG_FS_DP              PAL_LINE(GPIOA, GPIOA_OTG_FS_DP)
 #define LINE_OTG_FS_VBUS            PAL_LINE(GPIOA, GPIOA_OTG_FS_VBUS)
+#define LINE_VDD_BRICK_VALID        PAL_LINE(GPIOB, GPIOB_VDD_BRICK_VALID)
 #define LINE_I2C2_SCL               PAL_LINE(GPIOB, GPIOB_I2C2_SCL)
 #define LINE_I2C2_SDA               PAL_LINE(GPIOB, GPIOB_I2C2_SDA)
 
@@ -170,6 +178,9 @@
 
 /*
  * GPIOA setup:
+ * PA2  - BATT_VOLT_SENS (Analog Input)
+ * PA3  - BATT_CURR_SENS (Analog Input)
+ * PA4  - VDD_5V_SENS (Analog Input)
  * PA5  - SPI1_SCK (Alternate 5)
  * PA6  - SPI1_MISO (Alternate 5, Pull-up)
  * PA7  - SPI1_MOSI (Alternate 5)
@@ -181,9 +192,9 @@
  */
 #define VAL_GPIOA_MODER             (PIN_MODE_INPUT(0) | \
                                      PIN_MODE_INPUT(1) | \
-                                     PIN_MODE_INPUT(2) | \
-                                     PIN_MODE_INPUT(3) | \
-                                     PIN_MODE_INPUT(4) | \
+                                     PIN_MODE_ANALOG(2) | \
+                                     PIN_MODE_ANALOG(3) | \
+                                     PIN_MODE_ANALOG(4) | \
                                      PIN_MODE_ALTERNATE(5) | \
                                      PIN_MODE_ALTERNATE(6) | \
                                      PIN_MODE_ALTERNATE(7) | \
@@ -225,7 +236,8 @@
 #define VAL_GPIOB_OTYPER            (PIN_OTYPE_OPENDRAIN(10) | \
                                      PIN_OTYPE_OPENDRAIN(11))
 #define VAL_GPIOB_OSPEEDR           0xFFFFFFFF
-#define VAL_GPIOB_PUPDR             (PIN_PUPDR_PULLUP(10) | \
+#define VAL_GPIOB_PUPDR             (PIN_PUPDR_PULLUP(5) | \
+                                     PIN_PUPDR_PULLUP(10) | \
                                      PIN_PUPDR_PULLUP(11) | \
                                      PIN_PUPDR_PULLUP(14))
 #define VAL_GPIOB_ODR               0x00000000
