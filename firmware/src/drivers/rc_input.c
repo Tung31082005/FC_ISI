@@ -17,6 +17,7 @@ static float normalize_stick(uint16_t pwm, uint16_t deadband) {
 
   int32_t diff = (int32_t)pwm - (int32_t)RC_PWM_MID;
   int32_t db = (int32_t)deadband;
+  if (db >= 500) return 0.0f; /* Guard against divide by zero */
 
   if (diff > db) {
     float norm = (float)(diff - db) / (float)(500 - db);
@@ -64,7 +65,7 @@ void rc_input_update(void) {
 
   chMtxLock(&rc_mutex);
 
-  if (io.online && io.rc_ok && io.rc_count > 0) {
+  if (io.online && io.rc_ok && io.rc_count >= 4) {
     rc_data.channel_count    = io.rc_count;
     rc_data.protocol         = io.rc_protocol;
     rc_data.rssi             = io.rc_rssi;

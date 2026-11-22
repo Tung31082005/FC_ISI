@@ -358,11 +358,11 @@ int main(void) {
       last_rate_time = now;
     }
 
-    /* Telemetry streaming over USB CDC throttled to 10 Hz (every 5 cycles) */
+    /* Telemetry streaming throttled to 10 Hz (every 5 cycles) */
     if (++tele_divider >= 5) {
       tele_divider = 0;
 
-      if (!cli_is_dumping() && SDU1.config->usbp->state == USB_ACTIVE) {
+      if (!cli_is_dumping()) {
         static char msg_buf[768];
         char l3g_str[64];
         char sd_str[32];
@@ -578,7 +578,12 @@ int main(void) {
                            gps_str);
         }
         if (len > 0) {
-          chnWriteTimeout(&SDU1, (const uint8_t *)msg_buf, (size_t)len, TIME_MS2I(10));
+          /* Stream to USB CDC only if USB is actively connected and configured */
+          if (SDU1.config != NULL && SDU1.config->usbp != NULL &&
+              SDU1.config->usbp->state == USB_ACTIVE) {
+            chnWriteTimeout(&SDU1, (const uint8_t *)msg_buf, (size_t)len, TIME_MS2I(10));
+          }
+          /* Stream to wireless Telemetry 1 (3DR/SiK Radio) regardless of USB cable state */
           if (telem_status) {
             telemetry_write(TELEM_PORT_1, (const uint8_t *)msg_buf, (size_t)len);
           }

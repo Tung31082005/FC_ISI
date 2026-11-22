@@ -20,6 +20,14 @@ __pycache__/
 *.py[cod]
 *$py.class
 
+# Rust build output
+target/
+gcs/target/
+
+# Flight logs
+*.BIN
+*.bin
+
 # Temporary batch scripts
 test_*.bat
 clean_*.bat

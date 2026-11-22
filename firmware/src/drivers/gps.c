@@ -210,14 +210,26 @@ static void gps_send_ubx_cfg(void) {
   gps_send_ubx_packet(0x06, 0x01, cfg_msg_status, sizeof(cfg_msg_status));
 }
 
+static inline uint32_t unpack_u32(const uint8_t *p) {
+  return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static inline int32_t unpack_i32(const uint8_t *p) {
+  return (int32_t)unpack_u32(p);
+}
+
+static inline uint16_t unpack_u16(const uint8_t *p) {
+  return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
+
 /**
  * @brief Parses decoded UBX-NAV-PVT message (92 bytes).
  */
 static void parse_ubx_nav_pvt(const uint8_t *p) {
   chMtxLock(&gps_mutex);
 
-  gps_state.itow_ms          = (uint32_t)(p[0] | (p[1] << 8) | (p[2] << 16) | (p[3] << 24));
-  gps_state.year             = (uint16_t)(p[4] | (p[5] << 8));
+  gps_state.itow_ms          = unpack_u32(&p[0]);
+  gps_state.year             = unpack_u16(&p[4]);
   gps_state.month            = p[6];
   gps_state.day              = p[7];
   gps_state.hour             = p[8];
@@ -228,19 +240,19 @@ static void parse_ubx_nav_pvt(const uint8_t *p) {
   uint8_t flags              = p[21];
   gps_state.satellites_used  = p[23];
 
-  int32_t lon_raw            = (int32_t)(p[24] | (p[25] << 8) | (p[26] << 16) | (p[27] << 24));
-  int32_t lat_raw            = (int32_t)(p[28] | (p[29] << 8) | (p[30] << 16) | (p[31] << 24));
-  int32_t height_raw         = (int32_t)(p[32] | (p[33] << 8) | (p[34] << 16) | (p[35] << 24));
-  int32_t hmsl_raw           = (int32_t)(p[36] | (p[37] << 8) | (p[38] << 16) | (p[39] << 24));
-  uint32_t hacc_raw          = (uint32_t)(p[40] | (p[41] << 8) | (p[42] << 16) | (p[43] << 24));
-  uint32_t vacc_raw          = (uint32_t)(p[44] | (p[45] << 8) | (p[46] << 16) | (p[47] << 24));
-  int32_t veln_raw           = (int32_t)(p[48] | (p[49] << 8) | (p[50] << 16) | (p[51] << 24));
-  int32_t vele_raw           = (int32_t)(p[52] | (p[53] << 8) | (p[54] << 16) | (p[55] << 24));
-  int32_t veld_raw           = (int32_t)(p[56] | (p[57] << 8) | (p[58] << 16) | (p[59] << 24));
-  int32_t gspeed_raw         = (int32_t)(p[60] | (p[61] << 8) | (p[62] << 16) | (p[63] << 24));
-  int32_t headmot_raw        = (int32_t)(p[64] | (p[65] << 8) | (p[66] << 16) | (p[67] << 24));
-  uint32_t sacc_raw          = (uint32_t)(p[68] | (p[69] << 8) | (p[70] << 16) | (p[71] << 24));
-  uint16_t pdop_raw          = (uint16_t)(p[76] | (p[77] << 8));
+  int32_t lon_raw            = unpack_i32(&p[24]);
+  int32_t lat_raw            = unpack_i32(&p[28]);
+  int32_t height_raw         = unpack_i32(&p[32]);
+  int32_t hmsl_raw           = unpack_i32(&p[36]);
+  uint32_t hacc_raw          = unpack_u32(&p[40]);
+  uint32_t vacc_raw          = unpack_u32(&p[44]);
+  int32_t veln_raw           = unpack_i32(&p[48]);
+  int32_t vele_raw           = unpack_i32(&p[52]);
+  int32_t veld_raw           = unpack_i32(&p[56]);
+  int32_t gspeed_raw         = unpack_i32(&p[60]);
+  int32_t headmot_raw        = unpack_i32(&p[64]);
+  uint32_t sacc_raw          = unpack_u32(&p[68]);
+  uint16_t pdop_raw          = unpack_u16(&p[76]);
 
   gps_state.lat_raw_1e7      = lat_raw;
   gps_state.lon_raw_1e7      = lon_raw;
@@ -297,13 +309,13 @@ static void parse_ubx_nav_pvt(const uint8_t *p) {
 static void parse_ubx_nav_posllh(const uint8_t *p) {
   chMtxLock(&gps_mutex);
 
-  gps_state.itow_ms          = (uint32_t)(p[0] | (p[1] << 8) | (p[2] << 16) | (p[3] << 24));
-  int32_t lon_raw            = (int32_t)(p[4] | (p[5] << 8) | (p[6] << 16) | (p[7] << 24));
-  int32_t lat_raw            = (int32_t)(p[8] | (p[9] << 8) | (p[10] << 16) | (p[11] << 24));
-  int32_t height_raw         = (int32_t)(p[12] | (p[13] << 8) | (p[14] << 16) | (p[15] << 24));
-  int32_t hmsl_raw           = (int32_t)(p[16] | (p[17] << 8) | (p[18] << 16) | (p[19] << 24));
-  uint32_t hacc_raw          = (uint32_t)(p[20] | (p[21] << 8) | (p[22] << 16) | (p[23] << 24));
-  uint32_t vacc_raw          = (uint32_t)(p[24] | (p[25] << 8) | (p[26] << 16) | (p[27] << 24));
+  gps_state.itow_ms          = unpack_u32(&p[0]);
+  int32_t lon_raw            = unpack_i32(&p[4]);
+  int32_t lat_raw            = unpack_i32(&p[8]);
+  int32_t height_raw         = unpack_i32(&p[12]);
+  int32_t hmsl_raw           = unpack_i32(&p[16]);
+  uint32_t hacc_raw          = unpack_u32(&p[20]);
+  uint32_t vacc_raw          = unpack_u32(&p[24]);
 
   gps_state.lat_raw_1e7      = lat_raw;
   gps_state.lon_raw_1e7      = lon_raw;

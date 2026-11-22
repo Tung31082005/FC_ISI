@@ -134,6 +134,9 @@ static THD_FUNCTION(LoggerThread, arg) {
         stats.bytes_written += bw;
       } else if (fr != FR_OK) {
         stats.write_errors++;
+        if (stats.write_errors >= 10) {
+          ring_tail = ring_head; /* Purge ring buffer to prevent unbounded stalls on failing card */
+        }
       }
     } else {
       /* Wrap-around: two sequential writes */

@@ -1,0 +1,24 @@
+[package]
+name = "aero-rust-gcs"
+version = "0.1.0"
+edition = "2021"
+authors = ["Flight Controller Team"]
+description = "Minimalist Aerospace Ground Control Station for Pixhawk 2.4.8 in pure Rust"
+
+[dependencies]
+# GUI Framework
+eframe = { version = "0.28", default-features = false, features = ["default_fonts", "glow"] }
+egui = "0.28"
+
+# Serial Communication
+serialport = "4.5"
+
+# Mathematics & Aerospace Angles
+glam = "0.28"
+
+# Utilities & Logging
+log = "0.4"
+env_logger = "0.11"
+crossbeam-channel = "0.5"
+chrono = "0.4"
+regex = "1.10"

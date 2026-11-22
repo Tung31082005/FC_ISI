@@ -166,7 +166,9 @@ static THD_FUNCTION(BatteryThread, arg) {
 
       /* Latch cell count upon initial connection so mid-flight discharge doesn't change it */
       if (latched_cell_count == 0) {
-        if (filt_volt < 13.05f) {
+        if (filt_volt < 8.70f) {
+          latched_cell_count = 2U; /* 2S (Nominal 7.4V, Max 8.4V) */
+        } else if (filt_volt < 13.05f) {
           latched_cell_count = 3U; /* 3S (Nominal 11.1V, Max 12.6V) */
         } else if (filt_volt < 17.40f) {
           latched_cell_count = 4U; /* 4S (Nominal 14.8V, Max 16.8V) */

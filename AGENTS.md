@@ -44,7 +44,11 @@
 - `tools/`: Các công cụ nạp và đóng gói:
   - `make_px4.py`: Đóng gói file `.bin` thành file `.px4` (JSON + zlib compression, Board ID 9).
   - `px4_uploader.py`: Công cụ tự động quét cổng COM và giao tiếp với Bootloader Pixhawk để flash firmware.
+  - `download_log.py`: Tiện ích 1-click tải log MicroSD trực tiếp qua cáp USB.
+  - `parse_blackbox.py`: Giải mã file log nhị phân .BIN thành bảng dữ liệu .CSV.
   - `test_serial_bidirectional.py`: Script kiểm tra đọc/ghi cổng COM ảo.
+  - `test_safety_buzzer_adversarial.py`: Script kiểm tra chéo (Adversarial Test) an toàn logic.
+  - `test_concurrency_simulation.py`: Bộ kiểm thử mô phỏng đa luồng tải cao, xung đột bus SPI/I2C, DMA và Deadlock.
 - `docs/`: Tài liệu báo cáo nghiên cứu và 22 nguồn học liệu từ NotebookLM.
 - `scripts/`: Các script mô phỏng thuật toán không gian (Quaternion, Dynamics, Mahony AHRS, Cascaded PID).
 
@@ -132,6 +136,7 @@
 - [x] Xây dựng driver định vị vệ tinh GPS/GNSS trên UART4 (SD4 @ PA0/PA1) trên nhánh `feat/gps_driver` hỗ trợ đồng thời giải mã UBX binary (NAV-PVT, POSLLH, STATUS) & NMEA-0183 ASCII (GGA, RMC), tự động dò baud rate (38400/9600/115200) và lệnh CLI `gps_info`.
 - [x] Xây dựng driver còi báo hiệu Piezo Buzzer / Alarm trên `PA15` (`TIM2_CH1` PWM @ 1MHz) kết hợp luồng nền bất đồng bộ `BuzzerThread` (`src/drivers/buzzer.h/.c`) và giải phóng `TIM2` bằng cách chuyển System Timer ChibiOS sang `TIM5`.
 - [x] Xây dựng module Giám sát An toàn & Arming Supervisor (`src/safety/safety.h/.c` - Tầng 5) tích hợp công tắc an toàn vật lý PX4IO PB5/PB13 qua USART6, cần gạt RC CH5, 5 chốt chặn Pre-Arm checks (Safety Switch, IMU health, RC link, Throttle min, Battery), cơ chế tự động Failsafe khi mất sóng RC và đồng bộ trạng thái trực quan với RGB LED & Còi Buzzer.
+- [x] Rà soát an toàn tĩnh 21 file mã nguồn (`firmware_safety_audit.md`) và kiểm định xung đột đa luồng 100% không deadlock (`test_concurrency_simulation.py`). Sửa 7 lỗi rủi ro (giải phóng mutex bus SPI1 MPU6000, kiểm tra reply code PX4IO, telemetry độc lập USB, ngưỡng 2S LiPo, phòng vệ UB unpack UBX, timeout ghi Blackbox chống nghẽn ring buffer).
 - [ ] Xây dựng bộ ước lượng tư thế bay thời gian thực Mahony AHRS (@ 400Hz) trên nhánh `feat/mahony_ahrs`.
 - [ ] Tích hợp bộ ước lượng độ cao hợp nhất Inertial Altitude Estimator (Tầng 3 kết hợp lọc trung vị Median gạt bỏ xung gai, tích phân gia tốc kế Z MPU-6000 @ 1000Hz và Baro @ 50Hz qua EKF để ước lượng độ cao mượt mà và vận tốc leo $v_z$).
 - [ ] Tích hợp bộ điều khiển bay Cascaded PID (Angle PID -> Rate PID) và Mixer xuất PWM Timer AUX 1-4.

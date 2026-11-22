@@ -1,0 +1,88 @@
+use std::time::Instant;
+
+/// Central flight state structure updated by telemetry and consumed by UI
+#[derive(Debug, Clone)]
+pub struct FlightState {
+    // Connection
+    pub connected: bool,
+    pub port_name: String,
+    pub baud_rate: u32,
+
+    // Sensor Rates
+    pub imu_rate_hz: u32,
+    pub baro_rate_hz: u32,
+    pub mag_rate_hz: u32,
+
+    // Inertial / Attitude
+    pub accel_m_s2: [f32; 3],
+    pub roll_deg: f32,
+    pub pitch_deg: f32,
+    pub yaw_deg: f32,
+    pub heading_cardinal: String,
+
+    // Barometer / Altitude
+    pub baro_type: String,
+    pub pressure_hpa: f32,
+    pub altitude_m: f32,
+    pub climb_rate_mps: f32,
+
+    // Magnetometer
+    pub mag_gauss: [f32; 3],
+
+    // Safety & System
+    pub is_armed: bool,
+    pub safety_desc: String,
+    pub battery_volt: f32,
+    pub battery_soc: u8,
+    pub battery_curr_a: f32,
+    pub sd_card_info: String,
+    pub io_coprocessor: String,
+
+    // GPS Navigation
+    pub gps_has_fix: bool,
+    pub gps_satellites: u8,
+    pub gps_lat: f64,
+    pub gps_lon: f64,
+    pub ground_speed_mps: f32,
+
+    // Timestamp
+    pub flight_time_secs: u32,
+    pub last_packet_time: Instant,
+}
+
+impl Default for FlightState {
+    fn default() -> Self {
+        Self {
+            connected: false,
+            port_name: "NONE".to_string(),
+            baud_rate: 57600,
+            imu_rate_hz: 0,
+            baro_rate_hz: 0,
+            mag_rate_hz: 0,
+            accel_m_s2: [0.0, 0.0, 9.81],
+            roll_deg: 0.0,
+            pitch_deg: 0.0,
+            yaw_deg: 0.0,
+            heading_cardinal: "N".to_string(),
+            baro_type: "MS5611".to_string(),
+            pressure_hpa: 1013.25,
+            altitude_m: 0.0,
+            climb_rate_mps: 0.0,
+            mag_gauss: [0.0, 0.0, 0.0],
+            is_armed: false,
+            safety_desc: "DISARMED".to_string(),
+            battery_volt: 0.0,
+            battery_soc: 0,
+            battery_curr_a: 0.0,
+            sd_card_info: "NO_SD".to_string(),
+            io_coprocessor: "UNKNOWN".to_string(),
+            gps_has_fix: false,
+            gps_satellites: 0,
+            gps_lat: 0.0,
+            gps_lon: 0.0,
+            ground_speed_mps: 0.0,
+            flight_time_secs: 0,
+            last_packet_time: Instant::now(),
+        }
+    }
+}

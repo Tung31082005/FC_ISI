@@ -290,14 +290,15 @@ static void mpu6000_recover_bus(void) {
   /* Step 1: Force de-assert chip select (Active LOW -> Set HIGH) */
   palSetLine(LINE_SPI1_CS_MPU);
 
-  /* Step 2: Reset SPI peripheral driver state */
+  /* Step 2: Acquire bus to ensure no other thread is in-flight on SPI1 */
+  spiAcquireBus(&SPID1);
   spiUnselect(&SPID1);
-  spiReleaseBus(&SPID1);
   spiStop(&SPID1);
   chThdSleepMilliseconds(2);
 
-  /* Step 3: Re-start SPI1 with safe initial clock */
+  /* Step 3: Re-start SPI1 with safe initial clock and release bus */
   spiStart(&SPID1, &mpu6000_spicfg_lowspeed);
+  spiReleaseBus(&SPID1);
 
   /* Step 4: Issue software reset to MPU-6000 */
   mpu6000_write_reg(MPU6000_REG_PWR_MGMT_1, 0x80U);

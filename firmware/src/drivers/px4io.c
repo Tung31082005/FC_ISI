@@ -78,8 +78,10 @@ static thread_t *px4io_thd = NULL;
  * Low-level transaction: Drain RX queue
  */
 static void drain_rx(void) {
-  while (!iqIsEmptyI(&SD6.iqueue)) {
-    (void)chnGetTimeout(&SD6, TIME_IMMEDIATE);
+  for (uint8_t i = 0; i < 64; i++) {
+    if (chnGetTimeout(&SD6, TIME_IMMEDIATE) < Q_OK) {
+      break;
+    }
   }
 }
 
@@ -136,9 +138,8 @@ static bool px4io_transaction(uint8_t code, uint8_t page, uint8_t offset,
   uint8_t reply_count = rx_buf[0] & 0x3F;
   uint8_t reply_code  = (rx_buf[0] >> 6) & 0x03;
   uint8_t reply_crc   = rx_buf[1];
-  (void)reply_code;
 
-  if (reply_count > PX4IO_PKT_MAX_REGS) {
+  if (reply_code != PX4IO_CODE_SUCCESS || reply_count > PX4IO_PKT_MAX_REGS) {
     chMtxUnlock(&io_mutex);
     return false;
   }
