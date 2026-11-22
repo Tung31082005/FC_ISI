@@ -23,6 +23,7 @@
 
 ## 2. Bản Đồ Mã Nguồn & Thư Mục (Repo Map)
 - `AGENTS.md`: Tệp trí nhớ dự án cốt lõi (Context Map) cho Antigravity AI Agent.
+- `HARDWARE.md`: Đặc tả toàn bộ linh kiện phần cứng Pixhawk 2.4.8 (Dual-MCU) và hệ thống UAV Quad-X.
 - `build.bat`: Script 1-click biên dịch ChibiOS và tự động đóng gói binary sang file `.px4`.
 - `upload.bat`: Script 1-click nạp firmware vào Pixhawk 2.4.8 qua USB Bootloader.
 - `chibios/`: Mã nguồn nhân RTOS ChibiOS 21.11.x (Kernel, HAL, Port STM32F4xx).

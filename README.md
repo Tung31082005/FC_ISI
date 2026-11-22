@@ -48,6 +48,8 @@ Hệ thống được thiết kế theo mô hình phân tầng chặt chẽ, t�
 
 ## ⚙️ Khai Báo Chi Tiết Phần Cứng Mục Tiêu: Pixhawk 2.4.8 (FMUv3)
 
+> 📘 **Tài liệu đặc tả phần cứng toàn diện:** Xem chi tiết kiến trúc Dual-MCU, hệ thống nguồn LTC4417 và danh mục vật tư UAV tại [HARDWARE.md](file:///d:/Project/UAV/Flight-Controller/HARDWARE.md).
+
 Dưới đây là bảng phân bổ phần cứng toàn diện trên bo mạch Pixhawk 2.4.8 (chuẩn phần cứng mã nguồn mở FMUv2/v3). Mọi ngoại vi đều được quản lý theo mô hình phân tầng chặt chẽ:
 
 | STT | Thành phần phần cứng | Chip / Giao tiếp | Chân STM32F427 & Bus | Trạng thái triển khai | Chức năng trong hệ thống bay |
