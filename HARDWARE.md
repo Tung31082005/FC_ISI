@@ -61,7 +61,7 @@ Bo mạch Pixhawk 2.4.8 là hệ thống điều khiển bay kiến trúc kép (
 | **16** | **Cổng động cơ MAIN OUT 1-8** | Chân cắm Servo (Header 3x8) | Điều khiển bởi **STM32F100C8T6** qua bus nội bộ USART6 @ 1.5 Mbps | **PX4IO PWM** (50Hz) | ✅ **HOÀN THÀNH** | 8 cổng xuất xung qua chip IO phụ có mạch an toàn cơ học Fail-safe, luồng độc lập `PX4IO_Thread` @ 50Hz. |
 | **17** | **Cổng truyền thông TELEM1** | JST-GH 6-pin | `PD5` (TX), `PD6` (RX), `PD3` (CTS), `PD4` (RTS) | **USART2** (Baud 57600) | ✅ **HOÀN THÀNH** | Cổng UART thuần ChibiOS SD2 truyền nhận dữ liệu với module Radio 3DR/SiK hoặc thiết bị ngoài. |
 | **18** | **Cổng truyền thông TELEM2** | JST-GH 6-pin | `PD8` (TX), `PD9` (RX), `PD11` (CTS), `PD12` (RTS) | **USART3** (Baud 57600 / 921600) | ✅ **HOÀN THÀNH** | Cổng UART thuần ChibiOS SD3 kết nối máy tính nhúng đồng hành hoặc màn hình OSD. |
-| **19** | **Cổng định vị vệ tinh GPS** | JST-GH 6-pin (UART4 + I2C1) | `PA0` (TX), `PA1` (RX) + `PB8` (SCL), `PB9` (SDA) | **UART4** (38400) & **I2C1** | ⏳ *Sắp triển khai* | Đọc dữ liệu tọa độ vệ tinh GPS/GNSS và la bàn số gắn ngoài module GPS. |
+| **19** | **Cổng định vị vệ tinh GPS** | JST-GH 6-pin (UART4 + I2C1) | `PA0` (TX), `PA1` (RX) + `PB8` (SCL), `PB9` (SDA) | **UART4** (SD4 @ 38400) | ✅ **HOÀN THÀNH** | Đọc dữ liệu tọa độ vệ tinh GPS/GNSS hỗ trợ đồng thời nhị phân UBX (NAV-PVT, POSLLH, STATUS) & NMEA (GGA, RMC), tự động dò baud rate, lệnh CLI `gps_info`. |
 | **20** | **Cổng thu sóng tay cầm RC IN** | Header 3-pin | Kết nối chip phụ STM32F100 (PX4IO) qua bus USART6 @ 1.5 Mbps | **PX4IO RCIN** | ✅ **HOÀN THÀNH** | Giải mã tín hiệu SBUS, PPM, DSM từ tay cầm qua chip IO, chuẩn hóa stick [-1.0, 1.0], deadband +/-20us, failsafe timeout 500ms, lệnh CLI `rc_info`. |
 | **21** | **Cảm biến nguồn pin POWER** | Molex / JST-GH 6-pin | `PA2` (ADC1_IN2 - Áp), `PA3` (ADC1_IN3 - Dòng), `PA4` (5V Sens), `PB5` (Brick Valid) | **ADC1** (DMA2 Stream 4 @ 20Hz) | ✅ **HOÀN THÀNH** | Giám sát điện áp/dòng điện pin LiPo (2S-6S), tự động nhận diện cell count, đếm mAh, chống đọc ảo qua chân LTC4417 PB5, lệnh CLI `batt_info`. |
 | **22** | **Còi báo hiệu (Buzzer)** | Header 2-pin | `PA15` (TIM2_CH1) | **TIM2** (PWM Tone Alarm) | ⏳ *Sắp triển khai* | Phát âm thanh bíp cảnh báo cất cánh, pin yếu, mất tín hiệu sóng. |
@@ -128,7 +128,12 @@ TẦNG 2: DRIVER NGOẠI VI & CẢM BIẾN (Hardware Drivers)    ── [100% HO
   ├── MPU-6000 IMU (SPI1 DMA 10.5MHz @ 1000Hz EXTI15)  ── [OK]
   ├── MS5607 / MS5611 Baro (SPI1 52Hz Bất đồng bộ)     ── [OK]
   ├── IST8310 Mag (I2C2 10Hz, Bù ROTATION_YAW_180)     ── [OK]
-  └── TCA62724FMG RGB LED (I2C2 50Hz Thông báo bay)    ── [OK]
+  ├── TCA62724FMG RGB LED (I2C2 50Hz Thông báo bay)    ── [OK]
+  ├── FM25V02A FRAM & MicroSD FatFS Logger (SPI2/SDIO) ── [OK]
+  ├── PX4IO STM32F100 8CH MAIN & 16CH RC IN (USART6)   ── [OK]
+  ├── Dual Telemetry Ports TELEM1 & TELEM2 (UART2/3)   ── [OK]
+  ├── Battery & Power Module Monitor (ADC1 DMA PA2-4)  ── [OK]
+  └── GPS / GNSS Receiver Decoder (UART4 UBX/NMEA 5Hz) ── [OK]
 
 TẦNG 3: LỌC SỐ & ƯỚC LƯỢNG TRẠNG THÁI (AHRS & Fusion)   ── [ĐANG BẮT ĐẦU]
   ├── Mahony AHRS Quaternion 4D (@ 400Hz)              ── [⏳ BƯỚC TIẾP THEO]

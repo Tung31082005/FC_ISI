@@ -25,6 +25,7 @@
 #include "telemetry.h"
 #include "rc_input.h"
 #include "battery.h"
+#include "gps.h"
 
 /*
  * FMU B/E LED Blinker Thread (PE12, Active LOW, Open-Drain).
@@ -230,6 +231,12 @@ int main(void) {
   battery_init();
 
   /*
+   * Initialize GPS / GNSS Receiver Driver on UART4 (PA0 TX / PA1 RX).
+   * Background decoder thread parses UBX binary & NMEA ASCII @ 5Hz.
+   */
+  gps_init();
+
+  /*
    * Main Supervisor & Telemetry Loop (50 Hz / 20ms):
    * - At 50 Hz: Retrieves atomic snapshots from sensors and pushes 60-byte packets to Blackbox Logger.
    * - At 10 Hz (divided by 5): Streams human-readable telemetry over USB CDC.
@@ -339,7 +346,7 @@ int main(void) {
       tele_divider = 0;
 
       if (!cli_is_dumping() && SDU1.config->usbp->state == USB_ACTIVE) {
-        static char msg_buf[512];
+        static char msg_buf[640];
         char l3g_str[64];
         char sd_str[32];
         char fram_str[32];
@@ -348,7 +355,25 @@ int main(void) {
         char telem_str[36];
         char batt_str[36];
         char rc_str[32];
+        char gps_str[36];
         int len;
+
+        /* GPS Receiver Snapshot */
+        gps_data_t gps;
+        gps_get_data(&gps);
+        if (gps.connected) {
+          if (gps.fix_ok) {
+            chsnprintf(gps_str, sizeof(gps_str), "GPS:[%s,%usat,%.0fm]",
+                       gps_get_fix_name(gps.fix_type),
+                       (unsigned int)gps.satellites_used,
+                       gps.altitude_msl_m);
+          } else {
+            chsnprintf(gps_str, sizeof(gps_str), "GPS:[NO_FIX,%usat]",
+                       (unsigned int)gps.satellites_used);
+          }
+        } else {
+          chsnprintf(gps_str, sizeof(gps_str), "GPS:[NO_SIGNAL]");
+        }
 
         /* Battery Monitor Snapshot */
         battery_data_t batt;
@@ -458,7 +483,7 @@ int main(void) {
             const char *dir_str = get_heading_direction(heading_deg);
 
             len = chsnprintf(msg_buf, sizeof(msg_buf),
-                             "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[B:[%+5.2f,%+5.2f,%+5.2f]G, Yaw:%5.1f deg %s] | %s | %s | %s | %s | %s | %s | %s | %s\r\n",
+                             "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[B:[%+5.2f,%+5.2f,%+5.2f]G, Yaw:%5.1f deg %s] | %s | %s | %s | %s | %s | %s | %s | %s | %s\r\n",
                              (unsigned int)imu_rate_hz,
                              (unsigned int)baro_rate_hz,
                              (unsigned int)mag_rate_hz,
@@ -478,11 +503,12 @@ int main(void) {
                              io_str,
                              telem_str,
                              batt_str,
-                             rc_str);
+                             rc_str,
+                             gps_str);
           } else {
             const ist8310_diag_t *d = ist8310_get_diag();
             len = chsnprintf(msg_buf, sizeof(msg_buf),
-                             "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[FAULT, ID:0x%02X, St:%u, Err:%d] | %s | %s | %s | %s | %s | %s | %s | %s\r\n",
+                             "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[FAULT, ID:0x%02X, St:%u, Err:%d] | %s | %s | %s | %s | %s | %s | %s | %s | %s\r\n",
                              (unsigned int)imu_rate_hz,
                              (unsigned int)baro_rate_hz,
                              (unsigned int)mag_rate_hz,
@@ -500,11 +526,12 @@ int main(void) {
                              io_str,
                              telem_str,
                              batt_str,
-                             rc_str);
+                             rc_str,
+                             gps_str);
           }
         } else {
           len = chsnprintf(msg_buf, sizeof(msg_buf),
-                           "[1k-IMU] Acc:[%+5.2f, %+5.2f, %+5.2f] | Baro:[%s] | IST8310:[%s, ID:0x%02X] | %s | %s | %s | %s | %s | %s | %s | %s\r\n",
+                           "[1k-IMU] Acc:[%+5.2f, %+5.2f, %+5.2f] | Baro:[%s] | IST8310:[%s, ID:0x%02X] | %s | %s | %s | %s | %s | %s | %s | %s | %s\r\n",
                            imu.accel_m_s2[0], imu.accel_m_s2[1], imu.accel_m_s2[2],
                            (baro_status == MSG_OK) ? "ONLINE" : "FAULT",
                            (ist_status == MSG_OK) ? "ONLINE" : "FAULT",
@@ -516,7 +543,8 @@ int main(void) {
                            io_str,
                            telem_str,
                            batt_str,
-                           rc_str);
+                           rc_str,
+                           gps_str);
         }
         if (len > 0) {
           chnWriteTimeout(&SDU1, (const uint8_t *)msg_buf, (size_t)len, TIME_MS2I(10));

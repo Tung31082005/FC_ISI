@@ -36,6 +36,8 @@
 /*
  * IO pins assignments.
  */
+#define GPIOA_UART4_TX              0U
+#define GPIOA_UART4_RX              1U
 #define GPIOA_BATT_VOLT_SENS        2U
 #define GPIOA_BATT_CURR_SENS        3U
 #define GPIOA_VDD_5V_SENS           4U
@@ -96,6 +98,8 @@
  */
 #define LINE_VDD_3V3_SENSORS_EN     PAL_LINE(GPIOE, GPIOE_VDD_3V3_SENSORS_EN)
 #define LINE_LED_BE                 PAL_LINE(GPIOE, GPIOE_LED_FMU_BE)
+#define LINE_UART4_TX               PAL_LINE(GPIOA, GPIOA_UART4_TX)
+#define LINE_UART4_RX               PAL_LINE(GPIOA, GPIOA_UART4_RX)
 #define LINE_BATT_VOLT_SENS         PAL_LINE(GPIOA, GPIOA_BATT_VOLT_SENS)
 #define LINE_BATT_CURR_SENS         PAL_LINE(GPIOA, GPIOA_BATT_CURR_SENS)
 #define LINE_VDD_5V_SENS            PAL_LINE(GPIOA, GPIOA_VDD_5V_SENS)
@@ -178,6 +182,8 @@
 
 /*
  * GPIOA setup:
+ * PA0  - UART4_TX (Alternate 8) - GPS
+ * PA1  - UART4_RX (Alternate 8, Pull-up) - GPS
  * PA2  - BATT_VOLT_SENS (Analog Input)
  * PA3  - BATT_CURR_SENS (Analog Input)
  * PA4  - VDD_5V_SENS (Analog Input)
@@ -190,8 +196,8 @@
  * PA13 - SWDIO (Alternate 0)
  * PA14 - SWCLK (Alternate 0)
  */
-#define VAL_GPIOA_MODER             (PIN_MODE_INPUT(0) | \
-                                     PIN_MODE_INPUT(1) | \
+#define VAL_GPIOA_MODER             (PIN_MODE_ALTERNATE(0) | \
+                                     PIN_MODE_ALTERNATE(1) | \
                                      PIN_MODE_ANALOG(2) | \
                                      PIN_MODE_ANALOG(3) | \
                                      PIN_MODE_ANALOG(4) | \
@@ -208,11 +214,14 @@
                                      PIN_MODE_INPUT(15))
 #define VAL_GPIOA_OTYPER            0x00000000
 #define VAL_GPIOA_OSPEEDR           0xFFFFFFFF
-#define VAL_GPIOA_PUPDR             (PIN_PUPDR_PULLUP(6) | \
+#define VAL_GPIOA_PUPDR             (PIN_PUPDR_PULLUP(1) | \
+                                     PIN_PUPDR_PULLUP(6) | \
                                      PIN_PUPDR_PULLUP(13) | \
                                      PIN_PUPDR_PULLDOWN(14))
 #define VAL_GPIOA_ODR               0x00000000
-#define VAL_GPIOA_AFRL              (PIN_AFIO_AF(5, 5) | \
+#define VAL_GPIOA_AFRL              (PIN_AFIO_AF(0, 8) | \
+                                     PIN_AFIO_AF(1, 8) | \
+                                     PIN_AFIO_AF(5, 5) | \
                                      PIN_AFIO_AF(6, 5) | \
                                      PIN_AFIO_AF(7, 5))
 #define VAL_GPIOA_AFRH              (PIN_AFIO_AF(11, 10) | \

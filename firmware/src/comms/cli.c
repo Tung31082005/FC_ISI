@@ -13,6 +13,7 @@
 #include "telemetry.h"
 #include "rc_input.h"
 #include "battery.h"
+#include "gps.h"
 #include "chprintf.h"
 #include <string.h>
 #include <ctype.h>
@@ -90,6 +91,8 @@ static void print_help(BaseSequentialStream *chp) {
   chprintf(chp, "  reboot                : Reboot FMU into bootloader\r\n");
   chprintf(chp, "  rc_info               : Display RC receiver channels and normalized sticks\r\n");
   chprintf(chp, "  batt_info             : Display LiPo battery voltage, current, and health\r\n");
+  chprintf(chp, "  gps_info              : Display GPS navigation fix, coordinates, and stats\r\n");
+  chprintf(chp, "  gps_baud <spd>        : Set baud rate for GPS UART4 port\r\n");
   chprintf(chp, "============================================================\r\n\r\n");
 }
 
@@ -508,6 +511,64 @@ static void cmd_batt_info(BaseSequentialStream *chp) {
   chprintf(chp, "---------------------------------------------------\r\n");
 }
 
+static void cmd_gps_info(BaseSequentialStream *chp) {
+  gps_data_t gps;
+  gps_get_data(&gps);
+
+  chprintf(chp, "\r\n--- GPS / GNSS Receiver Status (UART4 @ %u bps) ---\r\n", (unsigned int)gps.baudrate);
+  chprintf(chp, "  Link Status    : %s\r\n", gps.connected ? "CONNECTED (Receiving Data)" : "DISCONNECTED / NO SIGNAL");
+  chprintf(chp, "  Protocol       : %s\r\n", gps_get_proto_name(gps.protocol));
+  chprintf(chp, "  Fix Status     : %s (%s)\r\n", gps_get_fix_name(gps.fix_type), gps.fix_ok ? "FIX OK" : "NO FIX");
+  chprintf(chp, "  Satellites     : %u in solution\r\n", (unsigned int)gps.satellites_used);
+
+  if (gps.fix_ok) {
+    chprintf(chp, "  Latitude       : %11.7f deg\r\n", gps.latitude_deg);
+    chprintf(chp, "  Longitude      : %11.7f deg\r\n", gps.longitude_deg);
+    chprintf(chp, "  Altitude (MSL) : %6.2f m\r\n", gps.altitude_msl_m);
+    chprintf(chp, "  Altitude (Ell) : %6.2f m\r\n", gps.altitude_ellip_m);
+    chprintf(chp, "  Ground Speed   : %5.2f m/s (%.1f km/h)\r\n", gps.ground_speed_m_s, gps.ground_speed_m_s * 3.6f);
+    chprintf(chp, "  Heading (2D)   : %5.1f deg\r\n", gps.heading_deg);
+    chprintf(chp, "  NED Velocity   : [%+5.2f, %+5.2f, %+5.2f] m/s\r\n",
+             gps.vel_ned[0], gps.vel_ned[1], gps.vel_ned[2]);
+    chprintf(chp, "  Accuracy Est.  : Horiz=%.2fm, Vert=%.2fm, Speed=%.2fm/s\r\n",
+             gps.hacc_m, gps.vacc_m, gps.sacc_m_s);
+    chprintf(chp, "  Dilution (DOP) : pDOP=%.2f, hDOP=%.2f\r\n", gps.pdop, gps.hdop);
+  } else {
+    chprintf(chp, "  Position       : Waiting for 3D satellite lock...\r\n");
+  }
+
+  if (gps.year > 2000) {
+    chprintf(chp, "  UTC Date & Time: %04u-%02u-%02u %02u:%02u:%02u (iTOW: %u ms)\r\n",
+             (unsigned int)gps.year, (unsigned int)gps.month, (unsigned int)gps.day,
+             (unsigned int)gps.hour, (unsigned int)gps.min, (unsigned int)gps.sec,
+             (unsigned int)gps.itow_ms);
+  }
+
+  chprintf(chp, "  Statistics     : Rate=%u Hz | Packets=%u | Checksum Errs=%u\r\n",
+           (unsigned int)gps.rate_hz,
+           (unsigned int)gps.packets_received,
+           (unsigned int)gps.checksum_errors);
+  chprintf(chp, "-------------------------------------------------------\r\n");
+}
+
+static void cmd_gps_baud(BaseSequentialStream *chp, char *arg) {
+  if (arg == NULL || *arg == '\0') {
+    chprintf(chp, "[GPS] Usage: gps_baud <speed> (e.g. 9600, 38400, 57600, 115200)\r\n");
+    return;
+  }
+  uint32_t baud = 0;
+  const char *p = arg;
+  while (*p >= '0' && *p <= '9') {
+    baud = baud * 10U + (uint32_t)(*p - '0');
+    p++;
+  }
+  if (gps_set_baudrate(baud)) {
+    chprintf(chp, "[GPS] UART4 baud rate switched to %u bps.\r\n", (unsigned int)baud);
+  } else {
+    chprintf(chp, "[GPS] Invalid baud rate: %u. Supported: 4800 .. 921600.\r\n", (unsigned int)baud);
+  }
+}
+
 static void execute_command(char *cmd) {
   BaseSequentialStream *chp = (BaseSequentialStream *)&SDU1;
 
@@ -562,6 +623,10 @@ static void execute_command(char *cmd) {
     cmd_rc_info(chp);
   } else if (strcasecmp(cmd, "batt_info") == 0 || strcasecmp(cmd, "batt") == 0) {
     cmd_batt_info(chp);
+  } else if (strcasecmp(cmd, "gps_info") == 0 || strcasecmp(cmd, "gps") == 0) {
+    cmd_gps_info(chp);
+  } else if (strcasecmp(cmd, "gps_baud") == 0) {
+    cmd_gps_baud(chp, arg);
   } else {
     chprintf(chp, "[CLI] Unknown command: '%s'. Type 'help' for command list.\r\n", cmd);
   }
