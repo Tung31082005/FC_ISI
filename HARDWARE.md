@@ -17,7 +17,7 @@ Bo mạch Pixhawk 2.4.8 là hệ thống điều khiển bay kiến trúc kép (
 │  │  - IMU 1: MPU-6000 (SPI1 @ 1000Hz)          - Barometer: MS5607/MS5611 (SPI1)   │  │
 │  │  - Mag 1: IST8310 (I2C2 @ 10Hz)             - LED RGB: TCA62724 (I2C2)          │  │
 │  │  - Gyro 2: L3GD20H (SPI1)                   - Mag/Acc 2: LSM303D (SPI1)         │  │
-│  │  - FRAM: FM25V02A 256Kb (SPI4)              - MicroSD: SDIO 4-bit DMA           │  │
+│  │  - FRAM: FM25V02A 256Kb (SPI2)              - MicroSD: SDIO 4-bit DMA           │  │
 │  │  - Cổng AUX 1-6 (TIM1/TIM4 PWM/DShot)       - Power Switch: PE3 (Sensor 3.3V)   │  │
 │  └──────────────────────────────────────────────────────────────────────────────────┘  │
 │                                           │  UART8 (Bus nội bộ FMU <-> IO)             │
@@ -54,7 +54,7 @@ Bo mạch Pixhawk 2.4.8 là hệ thống điều khiển bay kiến trúc kép (
 | **9** | **Nguồn cấp cảm biến 3.3V** | MOSFET Power Switch | `PE3` (`LINE_VDD_3V3_SENSORS_EN`) | GPIO Output | ✅ **HOÀN THÀNH** | Đóng/ngắt nguồn 3.3V cảm biến, tự động Power-cycle reset chống treo bus. |
 | **10** | **Cảm biến Accel/Mag phụ** | STMicroelectronics **LSM303D** | `PC15` (CS), `PE5` (Mag DRDY), `PE4` (Acc DRDY) | **SPI1** (10.5 MHz) | ⚠️ **DNP (Không hàn)** | Đã xác thực thực nghiệm: Bo mạch clone không hàn linh kiện (C15 trả về 0xFF). Chức năng Mag đã có IST8310 đảm nhiệm. |
 | **11** | **Con quay hồi chuyển phụ** | STMicroelectronics **L3GD20H** | `PC13` (CS), `PD14` (DRDY), `PA5-7` (SPI1) | **SPI1** (10.5 MHz Mode 3) | ⚠️ **DNP (Không hàn)** | Đã hoàn thành driver chuẩn PX4/ST (hỗ trợ Plug & Play). Thực nghiệm xác nhận clone không hàn chip (C13 trả về 0xFF, pin toggle OK). Hệ thống chuẩn hóa Single-IMU (MPU-6000 @ 1000Hz). |
-| **12** | **Bộ nhớ tham số FRAM** | Ramtron **FM25V02A** | `PD10` (CS), `PE2` (SCK), `PE5` (MISO), `PE6` (MOSI) | **SPI4** (20 MHz) | ⏳ *Sắp triển khai* | Lưu trữ 256Kbit tham số Calib, PID gains không bị mất khi tắt nguồn. |
+| **12** | **Bộ nhớ tham số FRAM** | Ramtron **FM25V02A** | `PD10` (CS), `PB13` (SCK), `PB14` (MISO), `PB15` (MOSI) | **SPI2** (10.5 MHz Mode 3) | ✅ **HOÀN THÀNH** | Đã xác thực thực nghiệm: Nhận diện thành công chip Cypress FM25V02A (32KB), test ghi/đọc chữ ký non-volatile OK. |
 | **13** | **Khe cắm thẻ nhớ** | MicroSD Card Slot | `PC8` (D0), `PC9` (D1), `PC10` (D2), `PC11` (D3), `PC12` (CLK), `PD2` (CMD) | **SDIO** (4-bit DMA @ 24MHz) | ✅ **HOÀN THÀNH** | Đã xác thực thực nghiệm: SDIO DMA2 Stream 6, mount FatFS FAT32 thành công (nhận diện thẻ 4GB/32GB), tự động ghi nhật ký boot /LOGS/BOOT.TXT. |
 | **14** | **Cổng động cơ AUX OUT 1-4** | Chân cắm Servo (Header 3x6) | `PE9` (CH1), `PE11` (CH2), `PE13` (CH3), `PE14` (CH4) | **TIM1** (PWM 400Hz / DShot) | ⏳ *Sắp triển khai* | Xuất xung điều khiển 4 động cơ chính (Motor 1-4) trực tiếp từ FMU. |
 | **15** | **Cổng động cơ AUX OUT 5-6** | Chân cắm Servo | `PD13` (CH5), `PD14` (CH6) | **TIM4** (PWM 400Hz) | ⏳ *Sắp triển khai* | Kênh mở rộng cho Gimbal camera, Servo cánh tà hoặc Motor 5-6. |
@@ -64,7 +64,7 @@ Bo mạch Pixhawk 2.4.8 là hệ thống điều khiển bay kiến trúc kép (
 | **19** | **Cổng định vị vệ tinh GPS** | JST-GH 6-pin (UART4 + I2C1) | `PA0` (TX), `PA1` (RX) + `PB8` (SCL), `PB9` (SDA) | **UART4** (38400) & **I2C1** | ⏳ *Sắp triển khai* | Đọc dữ liệu tọa độ vệ tinh GPS/GNSS và la bàn số gắn ngoài module GPS. |
 | **20** | **Cổng thu sóng tay cầm RC IN** | Header 3-pin | `PA10` (USART1_RX / TIM1_CH4) kèm mạch đảo cổng Inverter | **USART1 / TIM1** | ⏳ *Sắp triển khai* | Nhận tín hiệu điều khiển SBUS, PPM, DSM hoặc ExpressLRS (CRSF). |
 | **21** | **Cảm biến nguồn pin POWER** | Molex / JST-GH 6-pin | `PA2` (ADC123_IN2 - Áp), `PA3` (ADC123_IN3 - Dòng) | **ADC123** (DMA) | ⏳ *Sắp triển khai* | Đo điện áp (V) và dòng tiêu thụ (A) của khối pin LiPo từ mạch Power Module. |
-| **22** | **Còi báo hiệu (Buzzer)** | Header 2-pin | `PB14` (TIM12_CH1) hoặc `PB15` (TIM12_CH2) | **TIM12** (PWM Audio) | ⏳ *Sắp triển khai* | Phát âm thanh bíp cảnh báo cất cánh, pin yếu, mất tín hiệu sóng. |
+| **22** | **Còi báo hiệu (Buzzer)** | Header 2-pin | `PA15` (TIM2_CH1) | **TIM2** (PWM Tone Alarm) | ⏳ *Sắp triển khai* | Phát âm thanh bíp cảnh báo cất cánh, pin yếu, mất tín hiệu sóng. |
 | **23** | **Nút an toàn (Safety Switch)** | Header 2-pin (kèm đèn LED) | `PE10` (Nút bấm Input Pull-up), `PE12` (Đèn LED) | GPIO Input / Output | ⏳ *Sắp triển khai* | Nút bấm an toàn cơ học bắt buộc phải giữ 1 giây trước khi Arm động cơ. |
 | **24** | **Cổng Bus CAN** | JST-GH 4-pin | `PB8` (CAN1_RX), `PB9` (CAN1_TX) qua chip TCAN334 | **CAN1** (1 Mbps DroneCAN) | ⏳ *Chưa kích hoạt* | Kết nối cảm biến chuẩn hàng không DroneCAN / UAVCAN (ESC, GPS, Lidar). |
 

@@ -15,6 +15,7 @@
 #include "ist8310.h"
 #include "l3gd20.h"
 #include "sdcard.h"
+#include "fram.h"
 #include "hrt.h"
 
 /*
@@ -162,6 +163,12 @@ int main(void) {
   }
 
   /*
+   * Probe and initialize Ramtron/Cypress FM25V02A FRAM on SPI4.
+   * Used for non-volatile parameter and calibration storage.
+   */
+  bool fram_status = fram_init();
+
+  /*
    * Main Telemetry & Supervisor Loop (10 Hz / 100ms):
    * Retrieves atomic snapshots from the 1000 Hz FastSensorThread and 50 Hz AltitudeThread
    * and streams physical SI data + actual sampling rates over USB CDC.
@@ -236,9 +243,10 @@ int main(void) {
     }
 
     if (SDU1.config->usbp->state == USB_ACTIVE) {
-      char msg_buf[384];
+      char msg_buf[416];
       char l3g_str[64];
       char sd_str[32];
+      char fram_str[32];
       int len;
 
       if (l3g_status == MSG_OK && l3g_data.healthy) {
@@ -256,6 +264,20 @@ int main(void) {
         chsnprintf(sd_str, sizeof(sd_str), "SD:[NO_CARD]");
       }
 
+      if (fram_status) {
+        chsnprintf(fram_str, sizeof(fram_str), "FRAM:[OK,%s]", fram_get_name());
+      } else {
+        uint8_t fid[9];
+        fram_get_id_raw(fid);
+        if (fid[0] == 0xFF && fid[1] == 0xFF) {
+          chsnprintf(fram_str, sizeof(fram_str), "FRAM:[0xFF,DNP]");
+        } else if (fid[0] == 0x00 && fid[1] == 0x00) {
+          chsnprintf(fram_str, sizeof(fram_str), "FRAM:[0x00,ERR]");
+        } else {
+          chsnprintf(fram_str, sizeof(fram_str), "FRAM:[ID:%02X%02X%02X,ERR]", fid[6], fid[7], fid[8]);
+        }
+      }
+
       if (baro_status == MSG_OK && baro_data.healthy) {
         if (ist_status == MSG_OK && mag_data.healthy) {
           float heading_rad = atan2f(-mag_data.mag_gauss[1], mag_data.mag_gauss[0]);
@@ -266,7 +288,7 @@ int main(void) {
           const char *dir_str = get_heading_direction(heading_deg);
 
           len = chsnprintf(msg_buf, sizeof(msg_buf),
-                           "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[B:[%+5.2f,%+5.2f,%+5.2f]G, Yaw:%5.1f° %s] | %s | %s\r\n",
+                           "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[B:[%+5.2f,%+5.2f,%+5.2f]G, Yaw:%5.1f° %s] | %s | %s | %s\r\n",
                            (unsigned int)imu_rate_hz,
                            (unsigned int)baro_rate_hz,
                            (unsigned int)mag_rate_hz,
@@ -280,11 +302,12 @@ int main(void) {
                            heading_deg,
                            dir_str,
                            l3g_str,
-                           sd_str);
+                           sd_str,
+                           fram_str);
         } else {
           const ist8310_diag_t *d = ist8310_get_diag();
           len = chsnprintf(msg_buf, sizeof(msg_buf),
-                           "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[FAULT, ID:0x%02X, St:%u, Err:%d] | %s | %s\r\n",
+                           "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[FAULT, ID:0x%02X, St:%u, Err:%d] | %s | %s | %s\r\n",
                            (unsigned int)imu_rate_hz,
                            (unsigned int)baro_rate_hz,
                            (unsigned int)mag_rate_hz,
@@ -296,17 +319,19 @@ int main(void) {
                            (unsigned int)d->stage,
                            (int)d->err,
                            l3g_str,
-                           sd_str);
+                           sd_str,
+                           fram_str);
         }
       } else {
         len = chsnprintf(msg_buf, sizeof(msg_buf),
-                         "[1k-IMU] Acc:[%+5.2f, %+5.2f, %+5.2f] | Baro:[%s] | IST8310:[%s, ID:0x%02X] | %s | %s\r\n",
+                         "[1k-IMU] Acc:[%+5.2f, %+5.2f, %+5.2f] | Baro:[%s] | IST8310:[%s, ID:0x%02X] | %s | %s | %s\r\n",
                          imu.accel_m_s2[0], imu.accel_m_s2[1], imu.accel_m_s2[2],
                          (baro_status == MSG_OK) ? "ONLINE" : "FAULT",
                          (ist_status == MSG_OK) ? "ONLINE" : "FAULT",
                          (unsigned int)ist_id,
                          l3g_str,
-                         sd_str);
+                         sd_str,
+                         fram_str);
       }
       if (len > 0) {
         chnWriteTimeout(&SDU1, (const uint8_t *)msg_buf, (size_t)len, TIME_IMMEDIATE);

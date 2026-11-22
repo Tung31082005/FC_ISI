@@ -32,7 +32,7 @@
   - `cfg/`: Cấu hình hệ thống (`chconf.h`, `halconf.h`, `mcuconf.h` - Clock 168MHz, OTG1 FS, tắt Prefetch Buffer chống Silicon Errata ES0206; `ffconf.h`, `bouncebuffer.h` cho FatFS & SDIO DMA).
   - `ld/`: Linker script `pixhawk_fmuv3.ld` (Offset Flash `0x08004000`, 2032KB).
   - `src/`:
-    - `drivers/`: Driver ngoại vi (`usbcfg.h/.c` USB CDC-ACM; `mpu6000.h/.c`, `ms5611.h/.c`, `ist8310.h/.c`, `l3gd20.h/.c` Plug & Play; `rgbled.h/.c`; `sdcard.h/.c` SDIO FatFS).
+    - `drivers/`: Driver ngoại vi (`usbcfg.h/.c` USB CDC-ACM; `mpu6000.h/.c`, `ms5611.h/.c`, `ist8310.h/.c`, `l3gd20.h/.c` Plug & Play; `rgbled.h/.c`; `sdcard.h/.c` SDIO FatFS; `fram.h/.c` SPI2 FRAM).
     - `estimation/`: Thuật toán ước lượng tư thế & lọc số (`mahony_ahrs`, `filters`).
     - `control/`: Bộ điều khiển bay (`pid`, `cascaded_pid`, `mixer`).
     - `comms/`: Truyền thông telemetry & MAVLink (`telemetry`, `mavlink_handler`).
@@ -98,6 +98,9 @@
 - [x] Xây dựng driver I2C2 cho la bàn số iSentek IST8310 trên nhánh `feat/lsm303d_mag` (Địa chỉ 0x0E, xác thực WAI 0x10, lọc 16x AVGCNTL, chuyển đổi đơn vị SI Gauss/µT, bù trục xoay ROTATION_YAW_180, thiết kế chuẩn Layer 2 Hardware Driver thuần khiết, cung cấp API set/get hard-iron offset để Tầng 3 quản lý).
 - [x] Xây dựng driver SPI1 cho con quay hồi chuyển phụ ST L3GD20 / L3GD20H trên nhánh `feat/l3gd20_gyro` (Hỗ trợ SPI Mode 3 10.5MHz, burst read 6-byte, chuẩn hóa SI rad/s & dps, bù góc xoay ROTATION_YAW_180, hiệu chuẩn bias tĩnh. Cơ chế Plug & Play tự động phát hiện: thực nghiệm xác nhận bo mạch clone 2.4.8 không hàn IC L3GD20/LSM303D (DNP), hệ thống bay chuẩn hóa kiến trúc Single-IMU với MPU-6000 @ 1000Hz).
 - [x] Xây dựng driver SDIO 4-bit DMA cho khe thẻ nhớ MicroSD kết hợp FatFS R0.13c trên nhánh `feat/microsd_sdio` (Chạy DMA2 Stream 6 không xung đột SPI1, hỗ trợ ghi log chuyến bay Blackbox tốc độ cao 24MHz, thực nghiệm nhận diện thành công thẻ nhớ 4GB `SD:[OK,3833MB]`).
+- [x] Xây dựng driver SPI2 DMA cho bộ nhớ tham số FRAM Cypress FM25V02A 32KB trên nhánh `feat/fram_fm25v02a` (PB13 SCK, PB14 MISO, PB15 MOSI, PD10 CS @ 10.5MHz Mode 3 trên DMA1, thực nghiệm xác thực thành công chip thật `FRAM:[OK,FM25V02A (32KB)]`).
+- [ ] Xây dựng hệ thống quản lý tham số bay và dữ liệu Calib có mã hóa CRC32 trên FRAM (`param_mgr`).
+- [ ] Xây dựng hệ thống Blackbox Logger ghi dữ liệu bay tốc độ cao vào thẻ nhớ MicroSD qua Ring Buffer FIFO phi đồng bộ.
 - [ ] Xây dựng bộ ước lượng tư thế bay thời gian thực Mahony AHRS (@ 400Hz) trên nhánh `feat/mahony_ahrs`.
 - [ ] Tích hợp bộ ước lượng độ cao hợp nhất Inertial Altitude Estimator (Tầng 3 kết hợp lọc trung vị Median gạt bỏ xung gai, tích phân gia tốc kế Z MPU-6000 @ 1000Hz và Baro @ 50Hz qua EKF để ước lượng độ cao mượt mà và vận tốc leo $v_z$).
 - [ ] Tích hợp bộ điều khiển bay Cascaded PID (Angle PID -> Rate PID) và Mixer xuất PWM Timer AUX 1-4.

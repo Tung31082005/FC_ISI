@@ -160,14 +160,28 @@
 
 /*
  * SPI driver system settings.
+ * SPI1: Sensors (MPU-6000 @ 1000Hz, MS5611 @ 50Hz)
+ *   Uses DMA2 Stream 0 (RX) and Stream 3 (TX).
+ * SPI2: Onboard FRAM (FM25V02A 32KB on PB13 SCK, PB14 MISO, PB15 MOSI, PD10 CS)
+ *   Uses DMA1 Stream 3 (RX) and Stream 4 (TX).
+ * SDIO: MicroSD FatFS
+ *   Uses DMA2 Stream 6.
+ * Completely separate DMA controllers (SPI2 on DMA1, SPI1 & SDIO on DMA2)!
  */
 #define STM32_SPI_USE_SPI1                  TRUE
-#define STM32_SPI_USE_SPI2                  FALSE
+#define STM32_SPI_USE_SPI2                  TRUE
 #define STM32_SPI_USE_SPI3                  FALSE
+#define STM32_SPI_USE_SPI4                  FALSE
+
 #define STM32_SPI_SPI1_RX_DMA_STREAM        STM32_DMA_STREAM_ID(2, 0)
 #define STM32_SPI_SPI1_TX_DMA_STREAM        STM32_DMA_STREAM_ID(2, 3)
 #define STM32_SPI_SPI1_DMA_PRIORITY         1
 #define STM32_SPI_SPI1_IRQ_PRIORITY         10
+
+#define STM32_SPI_SPI2_RX_DMA_STREAM        STM32_DMA_STREAM_ID(1, 3)
+#define STM32_SPI_SPI2_TX_DMA_STREAM        STM32_DMA_STREAM_ID(1, 4)
+#define STM32_SPI_SPI2_DMA_PRIORITY         1
+#define STM32_SPI_SPI2_IRQ_PRIORITY         10
 
 /*
  * ST (System Timer) driver system settings.
