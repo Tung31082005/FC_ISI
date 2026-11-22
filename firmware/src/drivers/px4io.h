@@ -53,6 +53,27 @@ extern "C" {
 #define PX4IO_PAGE_FAILSAFE_PWM         55U   /* Failsafe PWM output */
 
 /*
+ * Dynamic Status Page Register Offsets & Flags (Page 1: PX4IO_PAGE_STATUS)
+ */
+#define PX4IO_P_STATUS_FREECPU          0U
+#define PX4IO_P_STATUS_FREEMEM          1U
+#define PX4IO_P_STATUS_FLAGS            2U
+#define PX4IO_P_STATUS_ALARMS           3U
+#define PX4IO_P_STATUS_VBATT            4U
+#define PX4IO_P_STATUS_IBATT            5U
+#define PX4IO_P_STATUS_VSERVO           6U
+#define PX4IO_P_STATUS_VRSSI            7U
+#define PX4IO_P_STATUS_PRXERR           8U
+
+#define PX4IO_P_STATUS_FLAGS_OUTPUTS_ARMED (1U << 0)
+#define PX4IO_P_STATUS_FLAGS_OVERRIDE      (1U << 1)
+#define PX4IO_P_STATUS_FLAGS_RC_OK         (1U << 2)
+#define PX4IO_P_STATUS_FLAGS_ARM_SYNC      (1U << 3)
+#define PX4IO_P_STATUS_FLAGS_INIT_OK       (1U << 10)
+#define PX4IO_P_STATUS_FLAGS_FAILSAFE      (1U << 11)
+#define PX4IO_P_STATUS_FLAGS_SAFETY_OFF    (1U << 12)
+
+/*
  * Setup Page Register Offsets & Constants
  */
 #define PX4IO_P_SETUP_ARMING            1U

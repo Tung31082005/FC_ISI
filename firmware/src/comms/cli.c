@@ -14,6 +14,8 @@
 #include "rc_input.h"
 #include "battery.h"
 #include "gps.h"
+#include "buzzer.h"
+#include "safety.h"
 #include "chprintf.h"
 #include <string.h>
 #include <ctype.h>
@@ -22,6 +24,7 @@ static int parse_int(const char *s) {
   int val = 0;
   while (*s == ' ' || *s == '\t') s++;
   while (*s >= '0' && *s <= '9') {
+    if (val > 100000) break; /* Guard against 32-bit integer overflow */
     val = val * 10 + (*s - '0');
     s++;
   }
@@ -93,6 +96,11 @@ static void print_help(BaseSequentialStream *chp) {
   chprintf(chp, "  batt_info             : Display LiPo battery voltage, current, and health\r\n");
   chprintf(chp, "  gps_info              : Display GPS navigation fix, coordinates, and stats\r\n");
   chprintf(chp, "  gps_baud <spd>        : Set baud rate for GPS UART4 port\r\n");
+  chprintf(chp, "  buzzer <freq> <dur>   : Play tone on piezo buzzer (PA15)\r\n");
+  chprintf(chp, "  tone <tune_name>      : Play UAV tune (startup|armed|disarmed|ready|error|battery|beep)\r\n");
+  chprintf(chp, "  safety                : Display safety supervisor, arming & pre-arm status\r\n");
+  chprintf(chp, "  arm [force]           : Arm system (enables motor PWM outputs)\r\n");
+  chprintf(chp, "  disarm                : Disarm system (clamps outputs to 900 us)\r\n");
   chprintf(chp, "============================================================\r\n\r\n");
 }
 
@@ -569,6 +577,101 @@ static void cmd_gps_baud(BaseSequentialStream *chp, char *arg) {
   }
 }
 
+static void cmd_buzzer(BaseSequentialStream *chp, char *arg) {
+  if (arg == NULL || *arg == '\0') {
+    chprintf(chp, "[BUZZER] Usage: buzzer <freq_hz> <duration_ms> (e.g. buzzer 2000 200)\r\n");
+    return;
+  }
+  int freq = parse_int(arg);
+  char *p = strchr(arg, ' ');
+  int dur = 200;
+  if (p != NULL) {
+    dur = parse_int(p + 1);
+  }
+  if (freq < 50 || freq > 10000 || dur <= 0 || dur > 5000) {
+    chprintf(chp, "[BUZZER] Invalid parameters. Freq: 50..10000 Hz, Duration: 1..5000 ms\r\n");
+    return;
+  }
+  chprintf(chp, "[BUZZER] Playing %d Hz for %d ms on PA15...\r\n", freq, dur);
+  buzzer_play_tone((uint16_t)freq, (uint16_t)dur);
+}
+
+static void cmd_tone(BaseSequentialStream *chp, char *arg) {
+  if (arg == NULL || *arg == '\0') {
+    chprintf(chp, "[TONE] Usage: tone <startup|armed|disarmed|ready|error|battery|beep>\r\n");
+    return;
+  }
+  if (strcasecmp(arg, "startup") == 0) {
+    buzzer_play_tune(BUZZER_TUNE_STARTUP);
+  } else if (strcasecmp(arg, "armed") == 0) {
+    buzzer_play_tune(BUZZER_TUNE_ARMED);
+  } else if (strcasecmp(arg, "disarmed") == 0) {
+    buzzer_play_tune(BUZZER_TUNE_DISARMED);
+  } else if (strcasecmp(arg, "ready") == 0) {
+    buzzer_play_tune(BUZZER_TUNE_READY);
+  } else if (strcasecmp(arg, "error") == 0) {
+    buzzer_play_tune(BUZZER_TUNE_ERROR);
+  } else if (strcasecmp(arg, "battery") == 0) {
+    buzzer_play_tune(BUZZER_TUNE_BATTERY_LOW);
+  } else if (strcasecmp(arg, "beep") == 0) {
+    buzzer_play_tune(BUZZER_TUNE_BEEP);
+  } else {
+    chprintf(chp, "[TONE] Unknown tune '%s'. Options: startup, armed, disarmed, ready, error, battery, beep\r\n", arg);
+    return;
+  }
+  chprintf(chp, "[TONE] Queued tune: %s\r\n", arg);
+}
+
+static void cmd_safety(BaseSequentialStream *chp) {
+  safety_status_t s;
+  safety_get_status(&s);
+
+  px4io_status_t io;
+  px4io_get_status(&io);
+
+  rc_input_data_t rc;
+  rc_input_get_data(&rc);
+
+  chprintf(chp, "\r\n----------- Pixhawk 2.4.8 Flight Safety Status -----------\r\n");
+  chprintf(chp, "  System State   : %s (%s)\r\n",
+           safety_get_state_name(s.state),
+           s.is_armed ? "ARMED - MOTORS LIVE" : "DISARMED - SAFE");
+  chprintf(chp, "  Physical Switch: %s (PX4IO Status: %s)\r\n",
+           s.safety_switch_off ? "SAFETY OFF (UNLOCKED)" : "SAFETY ON (LOCKED)",
+           io.online ? (io.safety_off ? "UNLOCKED" : "LOCKED") : "OFFLINE");
+  chprintf(chp, "  RC Arm Switch  : Ch5=%s (Throttle=%.1f%%)\r\n",
+           rc.arm_switch == RC_SWITCH_HIGH ? "HIGH (ARM)" : (rc.arm_switch == RC_SWITCH_MID ? "MID" : "LOW (DISARM)"),
+           rc.throttle * 100.0f);
+  chprintf(chp, "  Pre-arm Status : Last Check = %s\r\n",
+           safety_get_prearm_error_name(s.last_prearm_error));
+  if (s.is_armed) {
+    chprintf(chp, "  Armed Duration : %u.%u s\r\n",
+             (unsigned int)(s.armed_time_ms / 1000U),
+             (unsigned int)((s.armed_time_ms % 1000U) / 100U));
+  }
+  chprintf(chp, "----------------------------------------------------------\r\n");
+}
+
+static void cmd_arm(BaseSequentialStream *chp, char *arg) {
+  if (arg != NULL && strncasecmp(arg, "force", 5) == 0) {
+    safety_force_arm();
+    chprintf(chp, "[ARM] System FORCE ARMED! (Pre-arm checks bypassed).\r\n");
+    return;
+  }
+
+  safety_prearm_error_t err = PREARM_OK;
+  if (safety_arm(&err)) {
+    chprintf(chp, "[ARM] System ARMED successfully! Motors live.\r\n");
+  } else {
+    chprintf(chp, "[ARM] Arming REJECTED! Reason: %s\r\n", safety_get_prearm_error_name(err));
+  }
+}
+
+static void cmd_disarm(BaseSequentialStream *chp) {
+  safety_disarm();
+  chprintf(chp, "[DISARM] System DISARMED. Outputs clamped to 900 us.\r\n");
+}
+
 static void execute_command(char *cmd) {
   BaseSequentialStream *chp = (BaseSequentialStream *)&SDU1;
 
@@ -627,6 +730,16 @@ static void execute_command(char *cmd) {
     cmd_gps_info(chp);
   } else if (strcasecmp(cmd, "gps_baud") == 0) {
     cmd_gps_baud(chp, arg);
+  } else if (strcasecmp(cmd, "buzzer") == 0) {
+    cmd_buzzer(chp, arg);
+  } else if (strcasecmp(cmd, "tone") == 0) {
+    cmd_tone(chp, arg);
+  } else if (strcasecmp(cmd, "safety") == 0) {
+    cmd_safety(chp);
+  } else if (strcasecmp(cmd, "arm") == 0) {
+    cmd_arm(chp, arg);
+  } else if (strcasecmp(cmd, "disarm") == 0) {
+    cmd_disarm(chp);
   } else {
     chprintf(chp, "[CLI] Unknown command: '%s'. Type 'help' for command list.\r\n", cmd);
   }

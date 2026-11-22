@@ -110,6 +110,7 @@ CSRC = $(ALLCSRC) \
        $(wildcard src/drivers/*.c) \
        $(wildcard src/estimation/*.c) \
        $(wildcard src/control/*.c) \
+       $(wildcard src/safety/*.c) \
        $(wildcard src/comms/*.c)
 
 # C++ sources
@@ -118,6 +119,7 @@ CPPSRC = $(ALLCPPSRC) \
          $(wildcard src/drivers/*.cpp) \
          $(wildcard src/estimation/*.cpp) \
          $(wildcard src/control/*.cpp) \
+         $(wildcard src/safety/*.cpp) \
          $(wildcard src/comms/*.cpp)
 
 # List ASM source files here.
@@ -132,6 +134,7 @@ INCDIR = $(CONFDIR) $(ALLINC) \
          ./src/drivers \
          ./src/estimation \
          ./src/control \
+         ./src/safety \
          ./src/comms
 
 # Define C warning options here.

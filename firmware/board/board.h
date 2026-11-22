@@ -49,6 +49,7 @@
 #define GPIOA_OTG_FS_DP             12U
 #define GPIOA_SWDIO                 13U
 #define GPIOA_SWCLK                 14U
+#define GPIOA_ALARM                 15U
 
 #define GPIOB_VDD_BRICK_VALID       5U
 #define GPIOB_I2C2_SCL              10U
@@ -106,6 +107,7 @@
 #define LINE_OTG_FS_DM              PAL_LINE(GPIOA, GPIOA_OTG_FS_DM)
 #define LINE_OTG_FS_DP              PAL_LINE(GPIOA, GPIOA_OTG_FS_DP)
 #define LINE_OTG_FS_VBUS            PAL_LINE(GPIOA, GPIOA_OTG_FS_VBUS)
+#define LINE_ALARM                  PAL_LINE(GPIOA, GPIOA_ALARM)
 #define LINE_VDD_BRICK_VALID        PAL_LINE(GPIOB, GPIOB_VDD_BRICK_VALID)
 #define LINE_I2C2_SCL               PAL_LINE(GPIOB, GPIOB_I2C2_SCL)
 #define LINE_I2C2_SDA               PAL_LINE(GPIOB, GPIOB_I2C2_SDA)
@@ -211,13 +213,14 @@
                                      PIN_MODE_ALTERNATE(12) | \
                                      PIN_MODE_ALTERNATE(13) | \
                                      PIN_MODE_ALTERNATE(14) | \
-                                     PIN_MODE_INPUT(15))
+                                     PIN_MODE_ALTERNATE(15))
 #define VAL_GPIOA_OTYPER            0x00000000
 #define VAL_GPIOA_OSPEEDR           0xFFFFFFFF
 #define VAL_GPIOA_PUPDR             (PIN_PUPDR_PULLUP(1) | \
                                      PIN_PUPDR_PULLUP(6) | \
                                      PIN_PUPDR_PULLUP(13) | \
-                                     PIN_PUPDR_PULLDOWN(14))
+                                     PIN_PUPDR_PULLDOWN(14) | \
+                                     PIN_PUPDR_PULLDOWN(15))
 #define VAL_GPIOA_ODR               0x00000000
 #define VAL_GPIOA_AFRL              (PIN_AFIO_AF(0, 8) | \
                                      PIN_AFIO_AF(1, 8) | \
@@ -227,7 +230,8 @@
 #define VAL_GPIOA_AFRH              (PIN_AFIO_AF(11, 10) | \
                                      PIN_AFIO_AF(12, 10) | \
                                      PIN_AFIO_AF(13, 0) | \
-                                     PIN_AFIO_AF(14, 0))
+                                     PIN_AFIO_AF(14, 0) | \
+                                     PIN_AFIO_AF(15, 1))
 
 /*
  * GPIOB setup:

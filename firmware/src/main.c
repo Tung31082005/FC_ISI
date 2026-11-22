@@ -26,6 +26,8 @@
 #include "rc_input.h"
 #include "battery.h"
 #include "gps.h"
+#include "buzzer.h"
+#include "safety.h"
 
 /*
  * FMU B/E LED Blinker Thread (PE12, Active LOW, Open-Drain).
@@ -86,6 +88,18 @@ int main(void) {
    * Initialize ARM Cortex-M4 DWT High-Resolution Hardware Timer (1 µs resolution).
    */
   hrt_init();
+
+  /*
+   * Initialize Piezo Buzzer / Alarm Driver on PA15 (TIM2_CH1).
+   * Spawns background thread and plays ascending startup tune (C5-E5-G5-C6).
+   */
+  buzzer_init();
+  buzzer_play_tune(BUZZER_TUNE_STARTUP);
+
+  /*
+   * Initialize Flight Safety & Arming Supervisor.
+   */
+  safety_init();
 
   /*
    * Start FMU B/E LED blinker thread (PE12, Active LOW, 1 Hz heartbeat).
@@ -259,6 +273,9 @@ int main(void) {
     /* Update RC receiver inputs from PX4IO */
     rc_input_update();
 
+    /* Update Flight Safety Supervisor & Arming State Machine */
+    safety_update();
+
     if (mpu_status == MSG_OK) {
       /* Thread-safe atomic snapshot retrieval (< 100ns) */
       mpu6000_get_data(&imu);
@@ -346,7 +363,7 @@ int main(void) {
       tele_divider = 0;
 
       if (!cli_is_dumping() && SDU1.config->usbp->state == USB_ACTIVE) {
-        static char msg_buf[640];
+        static char msg_buf[768];
         char l3g_str[64];
         char sd_str[32];
         char fram_str[32];
@@ -356,7 +373,19 @@ int main(void) {
         char batt_str[36];
         char rc_str[32];
         char gps_str[36];
+        char safety_str[32];
         int len;
+
+        /* Flight Safety Status Snapshot */
+        safety_status_t safety;
+        safety_get_status(&safety);
+        if (safety.is_armed) {
+          chsnprintf(safety_str, sizeof(safety_str), "SAFETY:[ARMED,%us]",
+                     (unsigned int)(safety.armed_time_ms / 1000U));
+        } else {
+          chsnprintf(safety_str, sizeof(safety_str), "SAFETY:[%s]",
+                     safety_get_state_name(safety.state));
+        }
 
         /* GPS Receiver Snapshot */
         gps_data_t gps;
@@ -483,7 +512,7 @@ int main(void) {
             const char *dir_str = get_heading_direction(heading_deg);
 
             len = chsnprintf(msg_buf, sizeof(msg_buf),
-                             "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[B:[%+5.2f,%+5.2f,%+5.2f]G, Yaw:%5.1f deg %s] | %s | %s | %s | %s | %s | %s | %s | %s | %s\r\n",
+                             "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[B:[%+5.2f,%+5.2f,%+5.2f]G, Yaw:%5.1f deg %s] | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s\r\n",
                              (unsigned int)imu_rate_hz,
                              (unsigned int)baro_rate_hz,
                              (unsigned int)mag_rate_hz,
@@ -496,6 +525,7 @@ int main(void) {
                              mag_data.mag_gauss[2],
                              heading_deg,
                              dir_str,
+                             safety_str,
                              l3g_str,
                              sd_str,
                              fram_str,
@@ -508,7 +538,7 @@ int main(void) {
           } else {
             const ist8310_diag_t *d = ist8310_get_diag();
             len = chsnprintf(msg_buf, sizeof(msg_buf),
-                             "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[FAULT, ID:0x%02X, St:%u, Err:%d] | %s | %s | %s | %s | %s | %s | %s | %s | %s\r\n",
+                             "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[FAULT, ID:0x%02X, St:%u, Err:%d] | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s\r\n",
                              (unsigned int)imu_rate_hz,
                              (unsigned int)baro_rate_hz,
                              (unsigned int)mag_rate_hz,
@@ -519,6 +549,7 @@ int main(void) {
                              (unsigned int)ist_id,
                              (unsigned int)d->stage,
                              (int)d->err,
+                             safety_str,
                              l3g_str,
                              sd_str,
                              fram_str,

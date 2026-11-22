@@ -279,23 +279,16 @@ bool px4io_update(void) {
     return false;
   }
 
-  /* Read PAGE_STATUS (registers 0..10) */
+  /* Read PAGE_STATUS (11 registers: offset 0..10) */
   uint16_t status_regs[12];
-  if (px4io_read_registers(PX4IO_PAGE_STATUS, 0, 10, status_regs)) {
+  if (px4io_read_registers(PX4IO_PAGE_STATUS, 0, 11, status_regs)) {
     chMtxLock(&io_mutex);
-    io_status.vservo_mv  = status_regs[5];
-    io_status.vrssi      = status_regs[6];
+    io_status.vservo_mv  = status_regs[PX4IO_P_STATUS_VSERVO];
+    io_status.vrssi      = status_regs[PX4IO_P_STATUS_VRSSI];
     io_status.num_errors = ((uint32_t)status_regs[8] << 16) | status_regs[7];
     io_status.total_pkts = ((uint32_t)status_regs[10] << 16) | status_regs[9];
+    io_status.safety_off = ((status_regs[PX4IO_P_STATUS_FLAGS] & PX4IO_P_STATUS_FLAGS_SAFETY_OFF) != 0);
     chMtxUnlock(&io_mutex);
-
-    /* Read safety flag register */
-    uint16_t flags = 0;
-    if (px4io_read_registers(PX4IO_PAGE_STATUS, 10, 1, &flags)) {
-      chMtxLock(&io_mutex);
-      io_status.safety_off = ((flags & 0xFF) != 0);
-      chMtxUnlock(&io_mutex);
-    }
   }
 
   /* Read PAGE_RAW_RCIN (RC Receiver values, 22 registers) */
@@ -403,21 +396,15 @@ static THD_FUNCTION(PX4IOThread, arg) {
       if (++status_divider >= 5) {
         status_divider = 0;
         uint16_t status_regs[12];
-        ok_stat = px4io_read_registers(PX4IO_PAGE_STATUS, 0, 10, status_regs);
+        ok_stat = px4io_read_registers(PX4IO_PAGE_STATUS, 0, 11, status_regs);
         if (ok_stat) {
           chMtxLock(&io_mutex);
-          io_status.vservo_mv  = status_regs[5];
-          io_status.vrssi      = status_regs[6];
+          io_status.vservo_mv  = status_regs[PX4IO_P_STATUS_VSERVO];
+          io_status.vrssi      = status_regs[PX4IO_P_STATUS_VRSSI];
           io_status.num_errors = ((uint32_t)status_regs[8] << 16) | status_regs[7];
           io_status.total_pkts = ((uint32_t)status_regs[10] << 16) | status_regs[9];
+          io_status.safety_off = ((status_regs[PX4IO_P_STATUS_FLAGS] & PX4IO_P_STATUS_FLAGS_SAFETY_OFF) != 0);
           chMtxUnlock(&io_mutex);
-
-          uint16_t flags = 0;
-          if (px4io_read_registers(PX4IO_PAGE_STATUS, 10, 1, &flags)) {
-            chMtxLock(&io_mutex);
-            io_status.safety_off = ((flags & 0xFF) != 0);
-            chMtxUnlock(&io_mutex);
-          }
         }
       }
 

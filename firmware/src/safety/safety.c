@@ -1,0 +1,298 @@
+/**
+ * @file    safety.c
+ * @brief   Flight Safety Supervisor & Arming State Machine implementation.
+ *          Layer 5 (System Supervisor / Commander Subsystem).
+ */
+
+#include "safety.h"
+#include "px4io.h"
+#include "pwm_aux.h"
+#include "rc_input.h"
+#include "mpu6000.h"
+#include "battery.h"
+#include "rgbled.h"
+#include "buzzer.h"
+#include "logger.h"
+#include "hrt.h"
+#include <string.h>
+
+static safety_status_t safety_status;
+static bool prev_safety_off = false;
+static rc_switch_state_t prev_arm_switch = RC_SWITCH_LOW;
+static uint32_t arm_start_ms = 0;
+static mutex_t safety_mutex;
+
+static bool safety_check_prearm(safety_prearm_error_t *error_out) {
+  /* 1. Check physical safety switch */
+  px4io_status_t io;
+  px4io_get_status(&io);
+  if (!io.safety_off) {
+    if (error_out != NULL) *error_out = PREARM_ERR_SAFETY_LOCKED;
+    return false;
+  }
+
+  /* 2. Check IMU ready and healthy */
+  mpu6000_health_t health;
+  mpu6000_get_health(&health);
+  if (!health.is_healthy || mpu6000_get_sample_count() == 0) {
+    if (error_out != NULL) *error_out = PREARM_ERR_IMU_NOT_READY;
+    return false;
+  }
+
+  /* 3. Check RC receiver link */
+  rc_input_data_t rc;
+  rc_input_get_data(&rc);
+  if (!rc.active || rc.status != RC_STATUS_OK || rc.failsafe) {
+    if (error_out != NULL) *error_out = PREARM_ERR_RC_LOST;
+    return false;
+  }
+
+  /* 4. Check throttle stick is down (<= 10%) */
+  if (rc.throttle > 0.10f) {
+    if (error_out != NULL) *error_out = PREARM_ERR_THROTTLE_HIGH;
+    return false;
+  }
+
+  /* 5. Check battery voltage */
+  if (battery_is_critical()) {
+    if (error_out != NULL) *error_out = PREARM_ERR_BATTERY_CRITICAL;
+    return false;
+  }
+
+  if (error_out != NULL) {
+    *error_out = PREARM_OK;
+  }
+  return true;
+}
+
+/*
+ * Internal unlocked helper functions (Must be called with safety_mutex held)
+ */
+static bool safety_arm_internal(safety_prearm_error_t *error_out) {
+  if (safety_status.is_armed) {
+    if (error_out != NULL) *error_out = PREARM_OK;
+    return true;
+  }
+
+  safety_prearm_error_t err = PREARM_OK;
+  if (!safety_check_prearm(&err)) {
+    safety_status.last_prearm_error = err;
+    buzzer_play_tune(BUZZER_TUNE_ERROR);
+    if (error_out != NULL) *error_out = err;
+    return false;
+  }
+
+  safety_status.is_armed = true;
+  safety_status.state = SAFETY_STATE_ARMED;
+  safety_status.last_prearm_error = PREARM_OK;
+  arm_start_ms = (uint32_t)(hrt_micros() / 1000ULL);
+
+  /* Arm hardware outputs */
+  px4io_arm();
+
+  /* Visual and acoustic feedback */
+  buzzer_play_tune(BUZZER_TUNE_ARMED);
+  rgbled_set_status(RGBLED_STATUS_ARMED);
+
+  logger_log_event("SYSTEM_ARMED");
+
+  if (error_out != NULL) *error_out = PREARM_OK;
+  return true;
+}
+
+static void safety_disarm_internal(void) {
+  if (!safety_status.is_armed) {
+    return;
+  }
+
+  safety_status.is_armed = false;
+
+  /* Disarm hardware outputs to safe 900 us */
+  px4io_disarm();
+  pwm_aux_disarm_all();
+
+  /* Return to READY or SAFE depending on safety button state */
+  if (safety_status.safety_switch_off) {
+    safety_status.state = SAFETY_STATE_READY;
+  } else {
+    safety_status.state = SAFETY_STATE_SAFE;
+  }
+
+  /* Visual and acoustic feedback */
+  buzzer_play_tune(BUZZER_TUNE_DISARMED);
+  rgbled_set_status(RGBLED_STATUS_DISARMED);
+
+  logger_log_event("SYSTEM_DISARMED");
+}
+
+void safety_init(void) {
+  chMtxObjectInit(&safety_mutex);
+
+  memset(&safety_status, 0, sizeof(safety_status));
+  safety_status.state = SAFETY_STATE_SAFE;
+  safety_status.is_armed = false;
+  safety_status.safety_switch_off = false;
+  safety_status.last_prearm_error = PREARM_OK;
+
+  prev_safety_off = false;
+  prev_arm_switch = RC_SWITCH_LOW;
+  arm_start_ms = 0;
+}
+
+bool safety_arm(safety_prearm_error_t *error_out) {
+  chMtxLock(&safety_mutex);
+  bool ret = safety_arm_internal(error_out);
+  chMtxUnlock(&safety_mutex);
+  return ret;
+}
+
+void safety_disarm(void) {
+  chMtxLock(&safety_mutex);
+  safety_disarm_internal();
+  chMtxUnlock(&safety_mutex);
+}
+
+bool safety_force_arm(void) {
+  chMtxLock(&safety_mutex);
+
+  safety_status.is_armed = true;
+  safety_status.state = SAFETY_STATE_ARMED;
+  safety_status.last_prearm_error = PREARM_OK;
+  arm_start_ms = (uint32_t)(hrt_micros() / 1000ULL);
+
+  px4io_arm();
+  buzzer_play_tune(BUZZER_TUNE_ARMED);
+  rgbled_set_status(RGBLED_STATUS_ARMED);
+  logger_log_event("SYSTEM_FORCE_ARMED");
+
+  chMtxUnlock(&safety_mutex);
+  return true;
+}
+
+void safety_update(void) {
+  /*
+   * 1. Check physical safety switch state from PX4IO
+   */
+  px4io_status_t io;
+  px4io_get_status(&io);
+
+  /*
+   * 2. Check RC receiver and Arm switch (CH5)
+   */
+  rc_input_data_t rc;
+  rc_input_get_data(&rc);
+
+  chMtxLock(&safety_mutex);
+
+  if (io.online) {
+    bool cur_safety_off = io.safety_off;
+    if (cur_safety_off != prev_safety_off) {
+      prev_safety_off = cur_safety_off;
+      safety_status.safety_switch_off = cur_safety_off;
+
+      if (cur_safety_off) {
+        /* Physical safety button was pressed and unlocked */
+        if (!safety_status.is_armed) {
+          safety_status.state = SAFETY_STATE_READY;
+          buzzer_play_tune(BUZZER_TUNE_READY);
+          rgbled_set_status(RGBLED_STATUS_DISARMED);
+          logger_log_event("SAFETY_SWITCH_UNLOCKED");
+        }
+      } else {
+        /* Physical safety button was pressed and locked */
+        if (safety_status.is_armed) {
+          safety_disarm_internal();
+        }
+        safety_status.state = SAFETY_STATE_SAFE;
+        logger_log_event("SAFETY_SWITCH_LOCKED");
+      }
+    }
+  }
+
+  /* In-flight failsafe check: if armed and RC signal is lost, trigger failsafe disarm */
+  if (safety_status.is_armed) {
+    if (rc.status == RC_STATUS_FAILSAFE || rc.status == RC_STATUS_TIMEOUT) {
+      safety_disarm_internal();
+      safety_status.state = SAFETY_STATE_FAILSAFE;
+      rgbled_set_status(RGBLED_STATUS_FAILSAFE);
+      buzzer_play_tune(BUZZER_TUNE_ERROR);
+      logger_log_event("FAILSAFE_RC_LOST");
+      chMtxUnlock(&safety_mutex);
+      return;
+    }
+  }
+
+  /* Handle pilot arm switch transitions */
+  if (rc.active && rc.status == RC_STATUS_OK) {
+    rc_switch_state_t cur_arm = rc.arm_switch;
+    if (cur_arm != prev_arm_switch) {
+      if (cur_arm == RC_SWITCH_HIGH && prev_arm_switch != RC_SWITCH_HIGH) {
+        /* Pilot switched ARM ON */
+        safety_prearm_error_t err;
+        safety_arm_internal(&err);
+      } else if (cur_arm != RC_SWITCH_HIGH && prev_arm_switch == RC_SWITCH_HIGH) {
+        /* Pilot switched DISARM */
+        safety_disarm_internal();
+      }
+      prev_arm_switch = cur_arm;
+    }
+  }
+
+  /*
+   * 3. Track armed flight time
+   */
+  if (safety_status.is_armed) {
+    uint32_t now_ms = (uint32_t)(hrt_micros() / 1000ULL);
+    safety_status.armed_time_ms = now_ms - arm_start_ms;
+  } else {
+    safety_status.armed_time_ms = 0;
+  }
+
+  chMtxUnlock(&safety_mutex);
+}
+
+bool safety_is_armed(void) {
+  chMtxLock(&safety_mutex);
+  bool armed = safety_status.is_armed;
+  chMtxUnlock(&safety_mutex);
+  return armed;
+}
+
+safety_state_t safety_get_state(void) {
+  chMtxLock(&safety_mutex);
+  safety_state_t st = safety_status.state;
+  chMtxUnlock(&safety_mutex);
+  return st;
+}
+
+void safety_get_status(safety_status_t *out) {
+  if (out != NULL) {
+    chMtxLock(&safety_mutex);
+    memcpy(out, &safety_status, sizeof(safety_status_t));
+    chMtxUnlock(&safety_mutex);
+  }
+}
+
+const char *safety_get_state_name(safety_state_t state) {
+  switch (state) {
+    case SAFETY_STATE_INIT:     return "INIT";
+    case SAFETY_STATE_SAFE:     return "SAFE";
+    case SAFETY_STATE_READY:    return "READY";
+    case SAFETY_STATE_ARMED:    return "ARMED";
+    case SAFETY_STATE_FAILSAFE: return "FAILSAFE";
+    default:                    return "UNKNOWN";
+  }
+}
+
+const char *safety_get_prearm_error_name(safety_prearm_error_t err) {
+  switch (err) {
+    case PREARM_OK:                   return "OK";
+    case PREARM_ERR_SAFETY_LOCKED:    return "SAFETY_SWITCH_LOCKED";
+    case PREARM_ERR_IMU_NOT_READY:    return "IMU_NOT_READY";
+    case PREARM_ERR_RC_LOST:          return "RC_SIGNAL_LOST";
+    case PREARM_ERR_THROTTLE_HIGH:    return "THROTTLE_NOT_DOWN";
+    case PREARM_ERR_BATTERY_CRITICAL: return "BATTERY_CRITICAL";
+    case PREARM_ERR_SENSOR_FAULT:     return "SENSOR_FAULT";
+    default:                          return "UNKNOWN_ERROR";
+  }
+}
