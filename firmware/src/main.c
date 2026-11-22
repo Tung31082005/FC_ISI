@@ -17,6 +17,8 @@
 #include "sdcard.h"
 #include "fram.h"
 #include "param_mgr.h"
+#include "logger.h"
+#include "cli.h"
 #include "hrt.h"
 
 /*
@@ -174,9 +176,27 @@ int main(void) {
   }
 
   /*
-   * Main Telemetry & Supervisor Loop (10 Hz / 100ms):
-   * Retrieves atomic snapshots from the 1000 Hz FastSensorThread and 50 Hz AltitudeThread
-   * and streams physical SI data + actual sampling rates over USB CDC.
+   * Probe and initialize High-Speed Blackbox Logger on MicroSD.
+   * Uses a 16KB Lock-free Ring Buffer FIFO and an autonomous 50Hz consumer thread.
+   */
+  bool logger_status = false;
+  if (sd_status == MSG_OK && sdcard_is_mounted()) {
+    logger_status = logger_init();
+    if (logger_status) {
+      logger_start_thread();
+      logger_log_event("SYSTEM_BOOT_COMPLETE");
+    }
+  }
+
+  /*
+   * Initialize Mini-CLI Command Parser over USB CDC.
+   */
+  cli_init();
+
+  /*
+   * Main Supervisor & Telemetry Loop (50 Hz / 20ms):
+   * - At 50 Hz: Retrieves atomic snapshots from sensors and pushes 60-byte packets to Blackbox Logger.
+   * - At 10 Hz (divided by 5): Streams human-readable telemetry over USB CDC.
    */
   uint32_t last_sample_count = 0;
   uint32_t last_baro_count = 0;
@@ -185,10 +205,14 @@ int main(void) {
   uint32_t imu_rate_hz = 0;
   uint32_t baro_rate_hz = 0;
   uint32_t mag_rate_hz = 0;
+  uint8_t  tele_divider = 0;
   mpu6000_data_t imu;
   mpu6000_health_t health;
 
   while (true) {
+    /* Poll USB CDC for Mini-CLI commands */
+    cli_poll();
+
     if (mpu_status == MSG_OK) {
       /* Thread-safe atomic snapshot retrieval (< 100ns) */
       mpu6000_get_data(&imu);
@@ -209,9 +233,9 @@ int main(void) {
     if (ist_status == MSG_OK) {
       ist8310_read(&mag_data);
     } else {
-      /* Retry initialization every 1.0s (10 cycles) if failed */
+      /* Retry initialization every 1.0s (50 cycles @ 50Hz) if failed */
       static uint8_t ist_retry = 0;
-      if (++ist_retry >= 10) {
+      if (++ist_retry >= 50) {
         ist_retry = 0;
         ist_status = ist8310_init();
         ist_id = ist8310_get_device_id();
@@ -221,6 +245,30 @@ int main(void) {
     /* Read ST L3GD20 / L3GD20H Auxiliary Gyroscope on SPI1 if populated */
     if (l3g_status == MSG_OK) {
       l3gd20_read(&l3g_data);
+    }
+
+    /*
+     * High-Speed Blackbox Logging (50 Hz):
+     * Push 60-byte binary packet into 16KB Ring Buffer. Non-blocking (< 0.5 µs).
+     */
+    if (logger_status && logger_is_active()) {
+      log_sensor_packet_t pkt;
+      memset(&pkt, 0, sizeof(pkt));
+      pkt.timestamp_us = (uint32_t)hrt_micros();
+      pkt.accel[0] = imu.accel_m_s2[0];
+      pkt.accel[1] = imu.accel_m_s2[1];
+      pkt.accel[2] = imu.accel_m_s2[2];
+      pkt.gyro[0] = imu.gyro_rad_s[0];
+      pkt.gyro[1] = imu.gyro_rad_s[1];
+      pkt.gyro[2] = imu.gyro_rad_s[2];
+      pkt.mag[0] = mag_data.mag_gauss[0];
+      pkt.mag[1] = mag_data.mag_gauss[1];
+      pkt.mag[2] = mag_data.mag_gauss[2];
+      pkt.pressure = baro_data.pressure_hpa;
+      pkt.altitude = baro_data.altitude_m;
+      pkt.temperature = baro_data.temperature_c;
+      pkt.loop_rate_hz = (uint16_t)imu_rate_hz;
+      logger_log_sensor(&pkt);
     }
 
     /* Measure actual thread rates once per second */
@@ -247,106 +295,128 @@ int main(void) {
       last_rate_time = now;
     }
 
-    if (SDU1.config->usbp->state == USB_ACTIVE) {
-      char msg_buf[416];
-      char l3g_str[64];
-      char sd_str[32];
-      char fram_str[32];
-      int len;
+    /* Telemetry streaming over USB CDC throttled to 10 Hz (every 5 cycles) */
+    if (++tele_divider >= 5) {
+      tele_divider = 0;
 
-      if (l3g_status == MSG_OK && l3g_data.healthy) {
-        chsnprintf(l3g_str, sizeof(l3g_str), "%s:[%+5.1f,%+5.1f,%+5.1f]dps",
-                   l3gd20_get_name(),
-                   l3g_data.gyro_dps[0], l3g_data.gyro_dps[1], l3g_data.gyro_dps[2]);
-      } else {
-        chsnprintf(l3g_str, sizeof(l3g_str), "L3G:N/A");
-      }
+      if (!cli_is_dumping() && SDU1.config->usbp->state == USB_ACTIVE) {
+        static char msg_buf[512];
+        char l3g_str[64];
+        char sd_str[32];
+        char fram_str[32];
+        char log_str[36];
+        int len;
 
-      if (sd_status == MSG_OK && sdcard_is_mounted()) {
-        const sdcard_info_t *sd = sdcard_get_info();
-        chsnprintf(sd_str, sizeof(sd_str), "SD:[OK,%uMB]", (unsigned int)sd->total_mb);
-      } else {
-        chsnprintf(sd_str, sizeof(sd_str), "SD:[NO_CARD]");
-      }
-
-      if (fram_status && param_status) {
-        chsnprintf(fram_str, sizeof(fram_str), "FRAM:[OK,Boot:%u]",
-                   (unsigned int)param_mgr_get_boot_count());
-      } else if (fram_status) {
-        chsnprintf(fram_str, sizeof(fram_str), "FRAM:[OK,%s]", fram_get_name());
-      } else {
-        uint8_t fid[9];
-        fram_get_id_raw(fid);
-        if (fid[0] == 0xFF && fid[1] == 0xFF) {
-          chsnprintf(fram_str, sizeof(fram_str), "FRAM:[0xFF,DNP]");
-        } else if (fid[0] == 0x00 && fid[1] == 0x00) {
-          chsnprintf(fram_str, sizeof(fram_str), "FRAM:[0x00,ERR]");
+        if (l3g_status == MSG_OK && l3g_data.healthy) {
+          chsnprintf(l3g_str, sizeof(l3g_str), "%s:[%+5.1f,%+5.1f,%+5.1f]dps",
+                     l3gd20_get_name(),
+                     l3g_data.gyro_dps[0], l3g_data.gyro_dps[1], l3g_data.gyro_dps[2]);
         } else {
-          chsnprintf(fram_str, sizeof(fram_str), "FRAM:[ID:%02X%02X%02X,ERR]", fid[6], fid[7], fid[8]);
+          chsnprintf(l3g_str, sizeof(l3g_str), "L3G:N/A");
         }
-      }
 
-      if (baro_status == MSG_OK && baro_data.healthy) {
-        if (ist_status == MSG_OK && mag_data.healthy) {
-          float heading_rad = atan2f(-mag_data.mag_gauss[1], mag_data.mag_gauss[0]);
-          float heading_deg = heading_rad * (180.0f / 3.1415926535f);
-          if (heading_deg < 0.0f) {
-            heading_deg += 360.0f;
+        if (sd_status == MSG_OK && sdcard_is_mounted()) {
+          const sdcard_info_t *sd = sdcard_get_info();
+          chsnprintf(sd_str, sizeof(sd_str), "SD:[OK,%uMB]", (unsigned int)sd->total_mb);
+        } else {
+          chsnprintf(sd_str, sizeof(sd_str), "SD:[NO_CARD]");
+        }
+
+        if (fram_status && param_status) {
+          chsnprintf(fram_str, sizeof(fram_str), "FRAM:[OK,Boot:%u]",
+                     (unsigned int)param_mgr_get_boot_count());
+        } else if (fram_status) {
+          chsnprintf(fram_str, sizeof(fram_str), "FRAM:[OK,%s]", fram_get_name());
+        } else {
+          uint8_t fid[9];
+          fram_get_id_raw(fid);
+          if (fid[0] == 0xFF && fid[1] == 0xFF) {
+            chsnprintf(fram_str, sizeof(fram_str), "FRAM:[0xFF,DNP]");
+          } else if (fid[0] == 0x00 && fid[1] == 0x00) {
+            chsnprintf(fram_str, sizeof(fram_str), "FRAM:[0x00,ERR]");
+          } else {
+            chsnprintf(fram_str, sizeof(fram_str), "FRAM:[ID:%02X%02X%02X,ERR]", fid[6], fid[7], fid[8]);
           }
-          const char *dir_str = get_heading_direction(heading_deg);
-
-          len = chsnprintf(msg_buf, sizeof(msg_buf),
-                           "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[B:[%+5.2f,%+5.2f,%+5.2f]G, Yaw:%5.1f° %s] | %s | %s | %s\r\n",
-                           (unsigned int)imu_rate_hz,
-                           (unsigned int)baro_rate_hz,
-                           (unsigned int)mag_rate_hz,
-                           imu.accel_m_s2[0], imu.accel_m_s2[1], imu.accel_m_s2[2],
-                           ms5611_get_type_name(),
-                           baro_data.pressure_hpa,
-                           baro_data.altitude_m,
-                           mag_data.mag_gauss[0],
-                           mag_data.mag_gauss[1],
-                           mag_data.mag_gauss[2],
-                           heading_deg,
-                           dir_str,
-                           l3g_str,
-                           sd_str,
-                           fram_str);
-        } else {
-          const ist8310_diag_t *d = ist8310_get_diag();
-          len = chsnprintf(msg_buf, sizeof(msg_buf),
-                           "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[FAULT, ID:0x%02X, St:%u, Err:%d] | %s | %s | %s\r\n",
-                           (unsigned int)imu_rate_hz,
-                           (unsigned int)baro_rate_hz,
-                           (unsigned int)mag_rate_hz,
-                           imu.accel_m_s2[0], imu.accel_m_s2[1], imu.accel_m_s2[2],
-                           ms5611_get_type_name(),
-                           baro_data.pressure_hpa,
-                           baro_data.altitude_m,
-                           (unsigned int)ist_id,
-                           (unsigned int)d->stage,
-                           (int)d->err,
-                           l3g_str,
-                           sd_str,
-                           fram_str);
         }
-      } else {
-        len = chsnprintf(msg_buf, sizeof(msg_buf),
-                         "[1k-IMU] Acc:[%+5.2f, %+5.2f, %+5.2f] | Baro:[%s] | IST8310:[%s, ID:0x%02X] | %s | %s | %s\r\n",
-                         imu.accel_m_s2[0], imu.accel_m_s2[1], imu.accel_m_s2[2],
-                         (baro_status == MSG_OK) ? "ONLINE" : "FAULT",
-                         (ist_status == MSG_OK) ? "ONLINE" : "FAULT",
-                         (unsigned int)ist_id,
-                         l3g_str,
-                         sd_str,
-                         fram_str);
-      }
-      if (len > 0) {
-        chnWriteTimeout(&SDU1, (const uint8_t *)msg_buf, (size_t)len, TIME_IMMEDIATE);
+
+        if (logger_status && logger_is_active()) {
+          logger_stats_t lstats;
+          logger_get_stats(&lstats);
+          chsnprintf(log_str, sizeof(log_str), "LOG:[OK,LOG%04u,%uKB,%udrp]",
+                     (unsigned int)lstats.file_number,
+                     (unsigned int)(lstats.bytes_written / 1024),
+                     (unsigned int)lstats.dropped_packets);
+        } else if (sd_status == MSG_OK) {
+          chsnprintf(log_str, sizeof(log_str), "LOG:[STANDBY]");
+        } else {
+          chsnprintf(log_str, sizeof(log_str), "LOG:[NO_SD]");
+        }
+
+        if (baro_status == MSG_OK && baro_data.healthy) {
+          if (ist_status == MSG_OK && mag_data.healthy) {
+            float heading_rad = atan2f(-mag_data.mag_gauss[1], mag_data.mag_gauss[0]);
+            float heading_deg = heading_rad * (180.0f / 3.1415926535f);
+            if (heading_deg < 0.0f) {
+              heading_deg += 360.0f;
+            }
+            const char *dir_str = get_heading_direction(heading_deg);
+
+            len = chsnprintf(msg_buf, sizeof(msg_buf),
+                             "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[B:[%+5.2f,%+5.2f,%+5.2f]G, Yaw:%5.1f° %s] | %s | %s | %s | %s\r\n",
+                             (unsigned int)imu_rate_hz,
+                             (unsigned int)baro_rate_hz,
+                             (unsigned int)mag_rate_hz,
+                             imu.accel_m_s2[0], imu.accel_m_s2[1], imu.accel_m_s2[2],
+                             ms5611_get_type_name(),
+                             baro_data.pressure_hpa,
+                             baro_data.altitude_m,
+                             mag_data.mag_gauss[0],
+                             mag_data.mag_gauss[1],
+                             mag_data.mag_gauss[2],
+                             heading_deg,
+                             dir_str,
+                             l3g_str,
+                             sd_str,
+                             fram_str,
+                             log_str);
+          } else {
+            const ist8310_diag_t *d = ist8310_get_diag();
+            len = chsnprintf(msg_buf, sizeof(msg_buf),
+                             "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[FAULT, ID:0x%02X, St:%u, Err:%d] | %s | %s | %s | %s\r\n",
+                             (unsigned int)imu_rate_hz,
+                             (unsigned int)baro_rate_hz,
+                             (unsigned int)mag_rate_hz,
+                             imu.accel_m_s2[0], imu.accel_m_s2[1], imu.accel_m_s2[2],
+                             ms5611_get_type_name(),
+                             baro_data.pressure_hpa,
+                             baro_data.altitude_m,
+                             (unsigned int)ist_id,
+                             (unsigned int)d->stage,
+                             (int)d->err,
+                             l3g_str,
+                             sd_str,
+                             fram_str,
+                             log_str);
+          }
+        } else {
+          len = chsnprintf(msg_buf, sizeof(msg_buf),
+                           "[1k-IMU] Acc:[%+5.2f, %+5.2f, %+5.2f] | Baro:[%s] | IST8310:[%s, ID:0x%02X] | %s | %s | %s | %s\r\n",
+                           imu.accel_m_s2[0], imu.accel_m_s2[1], imu.accel_m_s2[2],
+                           (baro_status == MSG_OK) ? "ONLINE" : "FAULT",
+                           (ist_status == MSG_OK) ? "ONLINE" : "FAULT",
+                           (unsigned int)ist_id,
+                           l3g_str,
+                           sd_str,
+                           fram_str,
+                           log_str);
+        }
+        if (len > 0) {
+          chnWriteTimeout(&SDU1, (const uint8_t *)msg_buf, (size_t)len, TIME_MS2I(10));
+        }
       }
     }
 
-    chThdSleepMilliseconds(100); /* 10 Hz telemetry display refresh */
+    chThdSleepMilliseconds(20); /* 50 Hz loop cycle */
   }
 
   return 0;

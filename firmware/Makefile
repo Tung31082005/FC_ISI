@@ -47,14 +47,14 @@ endif
 # Architecture or project specific options
 #
 
-# Stack size to be allocated to the Cortex-M process stack.
+# Stack size to be allocated to the Cortex-M process stack (8 KB for FatFS).
 ifeq ($(USE_PROCESS_STACKSIZE),)
-  USE_PROCESS_STACKSIZE = 0x800
+  USE_PROCESS_STACKSIZE = 0x2000
 endif
 
-# Stack size to the allocated to the Cortex-M main/exceptions stack.
+# Stack size to the allocated to the Cortex-M main/exceptions stack (4 KB).
 ifeq ($(USE_EXCEPTIONS_STACKSIZE),)
-  USE_EXCEPTIONS_STACKSIZE = 0x800
+  USE_EXCEPTIONS_STACKSIZE = 0x1000
 endif
 
 # Enables the use of FPU (no, softfp, hard).

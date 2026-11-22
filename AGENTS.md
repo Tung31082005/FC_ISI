@@ -100,7 +100,8 @@
 - [x] Xây dựng driver SDIO 4-bit DMA cho khe thẻ nhớ MicroSD kết hợp FatFS R0.13c trên nhánh `feat/microsd_sdio` (Chạy DMA2 Stream 6 không xung đột SPI1, hỗ trợ ghi log chuyến bay Blackbox tốc độ cao 24MHz, thực nghiệm nhận diện thành công thẻ nhớ 4GB `SD:[OK,3833MB]`).
 - [x] Xây dựng driver SPI2 DMA cho bộ nhớ tham số FRAM Cypress FM25V02A 32KB trên nhánh `feat/fram_fm25v02a` (PB13 SCK, PB14 MISO, PB15 MOSI, PD10 CS @ 10.5MHz Mode 3 trên DMA1, thực nghiệm xác thực thành công chip thật `FRAM:[OK,FM25V02A (32KB)]`).
 - [x] Xây dựng hệ thống quản lý tham số bay và dữ liệu Calib có mã hóa CRC32 trên FRAM (`param_mgr`).
-- [ ] Xây dựng hệ thống Blackbox Logger ghi dữ liệu bay tốc độ cao vào thẻ nhớ MicroSD qua Ring Buffer FIFO phi đồng bộ.
+- [x] Xây dựng hệ thống Blackbox Logger ghi dữ liệu bay tốc độ cao vào thẻ nhớ MicroSD qua Lock-free Ring Buffer FIFO 16KB và luồng `LoggerThread` 50Hz (`logger.h/.c`) kèm công cụ giải mã `tools/parse_blackbox.py`.
+- [x] Tích hợp bộ lệnh Mini-CLI shell qua USB CDC (`cli.h/.c`) hỗ trợ `sd_info`, `log_list`, `log_dump`, `log_delete`, `param_list` và tiện ích 1-click `tools/download_log.py` tải log trực tiếp qua cáp USB.
 - [ ] Xây dựng bộ ước lượng tư thế bay thời gian thực Mahony AHRS (@ 400Hz) trên nhánh `feat/mahony_ahrs`.
 - [ ] Tích hợp bộ ước lượng độ cao hợp nhất Inertial Altitude Estimator (Tầng 3 kết hợp lọc trung vị Median gạt bỏ xung gai, tích phân gia tốc kế Z MPU-6000 @ 1000Hz và Baro @ 50Hz qua EKF để ước lượng độ cao mượt mà và vận tốc leo $v_z$).
 - [ ] Tích hợp bộ điều khiển bay Cascaded PID (Angle PID -> Rate PID) và Mixer xuất PWM Timer AUX 1-4.
