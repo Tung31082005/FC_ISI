@@ -10,9 +10,11 @@
   - Đèn chẩn đoán FMU B/E: **PE12** (Open-Drain, Active LOW).
   - Cổng USB CDC-ACM ảo: STM32 OTG_FS (PA11 DM, PA12 DP, PA9 VBUS).
   - Cảm biến tích hợp:
-    - IMU chính: **MPU-6000** (SPI1, CS: PC2).
-    - Cảm biến phụ: LSM303D (Accel/Mag SPI1) + L3GD20H (Gyro SPI1).
-    - Barometer: **MS5611-01BA03** (SPI1, CS: PD7).
+    - IMU chính: **MPU-6000** (SPI1, CS: PC2, DRDY: PD15 @ 1000Hz).
+    - La bàn số chính: **iSentek IST8310** (I2C2, Địa chỉ 0x0E @ 10Hz) / Cảm biến phụ: LSM303D (SPI1).
+    - Barometer: **MEAS MS5607 / MS5611** (SPI1, CS: PD7, tự động nhận diện @ 50Hz).
+    - Con quay hồi chuyển phụ: ST L3GD20H (Gyro SPI1, CS: PC13).
+    - Điều khiển nguồn cảm biến: **PE3** (`LINE_VDD_3V3_SENSORS_EN`, Power-cycle reset).
   - Cổng động cơ: AUX OUT 1-6 (TIM1/TIM4 STM32F427 xuất PWM/DShot trực tiếp).
   - Cổng truyền thông: TELEM1 (USART2), TELEM2 (USART3), GPS (UART4), RC IN (USART1/TIM).
 - **Toolchain biên dịch:** GNU Arm Embedded Toolchain 9-2020-q2-update (GCC 9.3.1 tại `C:\Users\TungNguyen\px4-toolchain\bin`) + GNU Make.
