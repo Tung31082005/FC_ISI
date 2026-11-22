@@ -107,20 +107,32 @@ LDSCRIPT = ./ld/pixhawk_fmuv3.ld
 # C sources
 CSRC = $(ALLCSRC) \
        $(wildcard src/*.c) \
+       $(wildcard src/math/*.c) \
+       $(wildcard src/math/*/*.c) \
+       $(wildcard src/filters/*.c) \
        $(wildcard src/drivers/*.c) \
        $(wildcard src/estimation/*.c) \
+       $(wildcard src/estimation/*/*.c) \
        $(wildcard src/control/*.c) \
+       $(wildcard src/control/*/*.c) \
        $(wildcard src/safety/*.c) \
-       $(wildcard src/comms/*.c)
+       $(wildcard src/comms/*.c) \
+       $(wildcard src/comms/*/*.c)
 
 # C++ sources
 CPPSRC = $(ALLCPPSRC) \
          $(wildcard src/*.cpp) \
+         $(wildcard src/math/*.cpp) \
+         $(wildcard src/math/*/*.cpp) \
+         $(wildcard src/filters/*.cpp) \
          $(wildcard src/drivers/*.cpp) \
          $(wildcard src/estimation/*.cpp) \
+         $(wildcard src/estimation/*/*.cpp) \
          $(wildcard src/control/*.cpp) \
+         $(wildcard src/control/*/*.cpp) \
          $(wildcard src/safety/*.cpp) \
-         $(wildcard src/comms/*.cpp)
+         $(wildcard src/comms/*.cpp) \
+         $(wildcard src/comms/*/*.cpp)
 
 # List ASM source files here.
 ASMSRC = $(ALLASMSRC)
@@ -131,11 +143,22 @@ ASMXSRC = $(ALLXASMSRC)
 # Inclusion directories.
 INCDIR = $(CONFDIR) $(ALLINC) \
          ./src \
+         ./src/math \
+         ./src/filters \
          ./src/drivers \
          ./src/estimation \
+         ./src/estimation/ahrs \
+         ./src/estimation/altitude \
+         ./src/estimation/position \
          ./src/control \
+         ./src/control/attitude \
+         ./src/control/altitude \
+         ./src/control/position \
+         ./src/control/mixer \
+         ./src/control/navigation \
          ./src/safety \
-         ./src/comms
+         ./src/comms \
+         ./src/comms/mavlink
 
 # Define C warning options here.
 CWARN = -Wall -Wextra -Wundef -Wstrict-prototypes

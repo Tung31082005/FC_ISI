@@ -32,10 +32,13 @@
   - `cfg/`: Cấu hình hệ thống (`chconf.h`, `halconf.h`, `mcuconf.h` - Clock 168MHz, OTG1 FS, tắt Prefetch Buffer chống Silicon Errata ES0206; `ffconf.h`, `bouncebuffer.h` cho FatFS & SDIO DMA).
   - `ld/`: Linker script `pixhawk_fmuv3.ld` (Offset Flash `0x08004000`, 2032KB).
   - `src/`:
-    - `drivers/`: Driver ngoại vi (`usbcfg.h/.c` USB CDC-ACM; `mpu6000.h/.c`, `ms5611.h/.c`, `ist8310.h/.c`, `l3gd20.h/.c` Plug & Play; `rgbled.h/.c`; `sdcard.h/.c` SDIO FatFS; `fram.h/.c` SPI2 FRAM; `param_mgr.h/.c` Non-volatile Param & Calib Storage).
-    - `estimation/`: Thuật toán ước lượng tư thế & lọc số (`mahony_ahrs`, `filters`).
-    - `control/`: Bộ điều khiển bay (`pid`, `cascaded_pid`, `mixer`).
-    - `comms/`: Truyền thông telemetry & MAVLink (`telemetry`, `mavlink_handler`).
+    - `math/`: Thư viện toán học UAV (vector, matrix, quaternion, fast math, geo WGS84/NED).
+    - `filters/`: Thư viện lọc số (lowpass PT1, biquad butterworth, notch, median).
+    - `drivers/`: Toàn bộ driver ngoại vi phần cứng (MPU6000, MS5611, IST8310, L3GD20, GPS, Battery, RC IN, Buzzer, RGB LED, PWM AUX, PX4IO, SD Card, FRAM, Param Mgr, USB CDC).
+    - `estimation/`: Thuật toán ước lượng tư thế & trạng thái bay (`ahrs/`, `altitude/`, `position/`).
+    - `control/`: Bộ điều khiển bay & ma trận động cơ (`attitude/`, `altitude/`, `position/`, `mixer/`, `navigation/`).
+    - `safety/`: Giám sát an toàn & Arming supervisor (`safety.h/.c`).
+    - `comms/`: Truyền thông telemetry, CLI shell & MAVLink (`cli`, `telemetry`, `mavlink/`).
     - `main.c`: Điểm khởi chạy ứng dụng, khởi tạo RTOS và các luồng thread.
   - `Makefile`: Makefile chuẩn ChibiOS tự động quét mã nguồn qua wildcard và tối ưu hóa GCC 9.3 LTO.
 - `tools/`: Các công cụ nạp và đóng gói:
