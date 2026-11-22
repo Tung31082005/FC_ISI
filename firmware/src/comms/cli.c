@@ -8,9 +8,44 @@
 #include "logger.h"
 #include "param_mgr.h"
 #include "usbcfg.h"
+#include "px4io.h"
+#include "pwm_aux.h"
 #include "chprintf.h"
 #include <string.h>
 #include <ctype.h>
+
+static int parse_int(const char *s) {
+  int val = 0;
+  while (*s == ' ' || *s == '\t') s++;
+  while (*s >= '0' && *s <= '9') {
+    val = val * 10 + (*s - '0');
+    s++;
+  }
+  return val;
+}
+
+static float parse_float(const char *s) {
+  float val = 0.0f;
+  float factor = 1.0f;
+  bool decimal = false;
+  while (*s == ' ' || *s == '\t') s++;
+  while (*s) {
+    if (*s >= '0' && *s <= '9') {
+      if (!decimal) {
+        val = val * 10.0f + (float)(*s - '0');
+      } else {
+        factor *= 0.1f;
+        val += (float)(*s - '0') * factor;
+      }
+    } else if (*s == '.') {
+      decimal = true;
+    } else {
+      break;
+    }
+    s++;
+  }
+  return val;
+}
 
 #define CLI_BUFFER_SIZE     64
 
@@ -41,6 +76,12 @@ static void print_help(BaseSequentialStream *chp) {
   chprintf(chp, "  log_delete <filename> : Delete a log file from MicroSD\r\n");
   chprintf(chp, "  boot_info             : Show persistent boot count from FRAM\r\n");
   chprintf(chp, "  param_list            : Display all flight parameters\r\n");
+  chprintf(chp, "  io_info               : Display PX4IO coprocessor status (USART6)\r\n");
+  chprintf(chp, "  safety_on             : Lock PX4IO safety switch\r\n");
+  chprintf(chp, "  safety_off            : Force unlock PX4IO safety switch\r\n");
+  chprintf(chp, "  aux_test <ch> <0.0-1> : Test PWM pulse on AUX OUT channel (1-6)\r\n");
+  chprintf(chp, "  main_test <ch> <0-1>  : Test PWM pulse on MAIN OUT channel (1-8)\r\n");
+  chprintf(chp, "  reboot                : Reboot FMU into bootloader\r\n");
   chprintf(chp, "============================================================\r\n\r\n");
 }
 
@@ -207,6 +248,141 @@ static void cmd_param_list(BaseSequentialStream *chp) {
   chprintf(chp, "-----------------------------------------\r\n\r\n");
 }
 
+static void cmd_io_info(BaseSequentialStream *chp) {
+  px4io_status_t io;
+  px4io_get_status(&io);
+
+  chprintf(chp, "\r\n--- PX4IO Coprocessor Status (USART6 @ 1.5 Mbps) ---\r\n");
+  if (!io.online) {
+    chprintf(chp, "  Status          : OFFLINE / DISCONNECTED\r\n");
+    chprintf(chp, "  Note            : No response from STM32F100 on PC6/PC7\r\n");
+  } else {
+    chprintf(chp, "  Status          : ONLINE (Connected)\r\n");
+    chprintf(chp, "  Protocol Version: v%u.%u\r\n", (unsigned int)io.protocol_version, (unsigned int)io.protocol_version2);
+    chprintf(chp, "  Safety Switch   : %s\r\n", io.safety_off ? "UNLOCKED (ARMED)" : "LOCKED (SAFE)");
+    chprintf(chp, "  Update Thread   : %u Hz (Period: 20 ms)\r\n", (unsigned int)io.rate_hz);
+    chprintf(chp, "  Servo Rail VDD  : %u.%03u V\r\n", (unsigned int)(io.vservo_mv / 1000), (unsigned int)(io.vservo_mv % 1000));
+    chprintf(chp, "  Comm Packets    : %u (Errors: %u)\r\n", (unsigned int)io.total_pkts, (unsigned int)io.num_errors);
+    chprintf(chp, "  RC Receiver     : %s (Proto: %u, Chans: %u, Failsafe: %s)\r\n",
+             io.rc_ok ? "OK" : "NO_SIGNAL",
+             (unsigned int)io.rc_protocol,
+             (unsigned int)io.rc_count,
+             io.rc_failsafe ? "YES" : "NO");
+    if (io.rc_ok && io.rc_count > 0) {
+      chprintf(chp, "  RC Channels PWM : ");
+      for (uint8_t i = 0; i < io.rc_count && i < 8; i++) {
+        chprintf(chp, "CH%u:%4u ", i + 1, (unsigned int)io.rc_pwm[i]);
+      }
+      chprintf(chp, "\r\n");
+    }
+    chprintf(chp, "  MAIN Outputs PWM: ");
+    for (uint8_t i = 0; i < 8; i++) {
+      chprintf(chp, "M%u:%4u ", i + 1, (unsigned int)io.main_pwm[i]);
+    }
+    chprintf(chp, "\r\n");
+  }
+  chprintf(chp, "----------------------------------------------------\r\n\r\n");
+}
+
+static void cmd_safety_on(BaseSequentialStream *chp) {
+  if (px4io_force_safety_on()) {
+    chprintf(chp, "[IO] Safety forced ON (Outputs LOCKED)\r\n");
+  } else {
+    chprintf(chp, "[ERROR] Failed to send safety_on to PX4IO\r\n");
+  }
+}
+
+static void cmd_safety_off(BaseSequentialStream *chp) {
+  if (px4io_force_safety_off()) {
+    chprintf(chp, "[IO] Safety forced OFF (Outputs UNLOCKED / ARMED)\r\n");
+  } else {
+    chprintf(chp, "[ERROR] Failed to send safety_off to PX4IO\r\n");
+  }
+}
+
+static void cmd_aux_test(BaseSequentialStream *chp, const char *arg) {
+  if (arg == NULL || strlen(arg) == 0) {
+    chprintf(chp, "Usage: aux_test <channel 1-6> <throttle 0.0 - 1.0>\r\n");
+    chprintf(chp, "Example: aux_test 1 0.1   (Sets AUX1 to 1100us for 3 seconds)\r\n");
+    return;
+  }
+
+  int ch = parse_int(arg);
+  const char *throttle_str = strchr(arg, ' ');
+  float throttle = 0.0f;
+  if (throttle_str != NULL) {
+    throttle = parse_float(throttle_str + 1);
+  }
+
+  if (ch < 1 || ch > 6) {
+    chprintf(chp, "[ERROR] Invalid AUX channel %d (must be 1-6)\r\n", ch);
+    return;
+  }
+  if (throttle < 0.0f || throttle > 0.3f) {
+    chprintf(chp, "[SAFETY LIMIT] For bench testing, throttle must be between 0.0 and 0.3 (30%%)!\r\n");
+    return;
+  }
+
+  uint16_t pulse = (uint16_t)(1000 + throttle * 1000.0f);
+  chprintf(chp, "[AUX TEST] Setting AUX%d to %u us (%.1f%% throttle) for 3 seconds...\r\n",
+           ch, (unsigned int)pulse, throttle * 100.0f);
+  pwm_aux_set_pulse((uint8_t)ch, pulse);
+  chThdSleepMilliseconds(3000);
+  pwm_aux_set_pulse((uint8_t)ch, 900);
+  chprintf(chp, "[AUX TEST] Finished! AUX%d disarmed to 900 us.\r\n", ch);
+}
+
+static void cmd_main_test(BaseSequentialStream *chp, const char *arg) {
+  px4io_status_t io;
+  px4io_get_status(&io);
+  if (!io.online) {
+    chprintf(chp, "[ERROR] PX4IO is offline. Cannot output to MAIN OUT!\r\n");
+    return;
+  }
+
+  if (arg == NULL || strlen(arg) == 0) {
+    chprintf(chp, "Usage: main_test <channel 1-8> <throttle 0.0 - 1.0>\r\n");
+    chprintf(chp, "Example: main_test 1 0.1   (Sets MAIN1 to 1100us for 3 seconds)\r\n");
+    return;
+  }
+
+  int ch = parse_int(arg);
+  const char *throttle_str = strchr(arg, ' ');
+  float throttle = 0.0f;
+  if (throttle_str != NULL) {
+    throttle = parse_float(throttle_str + 1);
+  }
+
+  if (ch < 1 || ch > 8) {
+    chprintf(chp, "[ERROR] Invalid MAIN channel %d (must be 1-8)\r\n", ch);
+    return;
+  }
+  if (throttle < 0.0f || throttle > 0.3f) {
+    chprintf(chp, "[SAFETY LIMIT] For bench testing, throttle must be between 0.0 and 0.3 (30%%)!\r\n");
+    return;
+  }
+
+  /* Force safety off if locked */
+  if (!io.safety_off) {
+    chprintf(chp, "[IO] Safety switch was locked. Forcing Safety OFF...\r\n");
+    px4io_force_safety_off();
+    chThdSleepMilliseconds(50);
+  }
+
+  uint16_t pulse = (uint16_t)(1000 + throttle * 1000.0f);
+  chprintf(chp, "[MAIN TEST] Outputting %u us on MAIN%d for 3 seconds...\r\n", (unsigned int)pulse, ch);
+  px4io_set_channel((uint8_t)ch, pulse);
+  chThdSleepMilliseconds(3000);
+  px4io_set_channel((uint8_t)ch, 900);
+  chprintf(chp, "[MAIN TEST] Finished! MAIN%d disarmed to 900 us.\r\n", ch);
+}
+
+static void cmd_reboot(BaseSequentialStream *chp) {
+  chprintf(chp, "[SYSTEM] Rebooting into Bootloader...\r\n");
+  chThdSleepMilliseconds(100);
+  NVIC_SystemReset();
+}
+
 static void execute_command(char *cmd) {
   BaseSequentialStream *chp = (BaseSequentialStream *)&SDU1;
 
@@ -239,6 +415,18 @@ static void execute_command(char *cmd) {
     cmd_boot_info(chp);
   } else if (strcasecmp(cmd, "param_list") == 0) {
     cmd_param_list(chp);
+  } else if (strcasecmp(cmd, "io_info") == 0 || strcasecmp(cmd, "io") == 0) {
+    cmd_io_info(chp);
+  } else if (strcasecmp(cmd, "safety_on") == 0) {
+    cmd_safety_on(chp);
+  } else if (strcasecmp(cmd, "safety_off") == 0) {
+    cmd_safety_off(chp);
+  } else if (strcasecmp(cmd, "aux_test") == 0) {
+    cmd_aux_test(chp, arg);
+  } else if (strcasecmp(cmd, "main_test") == 0) {
+    cmd_main_test(chp, arg);
+  } else if (strcasecmp(cmd, "reboot") == 0) {
+    cmd_reboot(chp);
   } else {
     chprintf(chp, "[CLI] Unknown command: '%s'. Type 'help' for command list.\r\n", cmd);
   }

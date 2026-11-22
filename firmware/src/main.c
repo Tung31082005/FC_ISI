@@ -20,6 +20,8 @@
 #include "logger.h"
 #include "cli.h"
 #include "hrt.h"
+#include "px4io.h"
+#include "pwm_aux.h"
 
 /*
  * FMU B/E LED Blinker Thread (PE12, Active LOW, Open-Drain).
@@ -189,6 +191,21 @@ int main(void) {
   }
 
   /*
+   * Initialize Direct Hardware PWM Driver on AUX OUT 1-6 (TIM1 & TIM4).
+   * Starts with all channels disarmed at 900 us.
+   */
+  pwm_aux_init();
+
+  /*
+   * Probe and initialize PX4IO Coprocessor (STM32F100) over USART6 at 1.5 Mbps.
+   * Starts autonomous 50Hz PX4IO_Thread for non-blocking MAIN OUT and RC input handling.
+   */
+  bool io_status = px4io_init();
+  if (io_status) {
+    px4io_start_thread();
+  }
+
+  /*
    * Initialize Mini-CLI Command Parser over USB CDC.
    */
   cli_init();
@@ -305,7 +322,26 @@ int main(void) {
         char sd_str[32];
         char fram_str[32];
         char log_str[36];
+        char io_str[36];
         int len;
+
+        /* Retrieve PX4IO coprocessor status from autonomous 50Hz thread */
+        if (io_status) {
+          px4io_status_t io;
+          px4io_get_status(&io);
+          if (io.online) {
+            chsnprintf(io_str, sizeof(io_str), "IO:[OK,v%u.%u,%s,%.1fV,%uHz]",
+                       (unsigned int)io.protocol_version,
+                       (unsigned int)io.protocol_version2,
+                       io.safety_off ? "ARM" : "SAFE",
+                       (float)io.vservo_mv / 1000.0f,
+                       (unsigned int)io.rate_hz);
+          } else {
+            chsnprintf(io_str, sizeof(io_str), "IO:[LOST]");
+          }
+        } else {
+          chsnprintf(io_str, sizeof(io_str), "IO:[N/A]");
+        }
 
         if (l3g_status == MSG_OK && l3g_data.healthy) {
           chsnprintf(l3g_str, sizeof(l3g_str), "%s:[%+5.1f,%+5.1f,%+5.1f]dps",
@@ -362,7 +398,7 @@ int main(void) {
             const char *dir_str = get_heading_direction(heading_deg);
 
             len = chsnprintf(msg_buf, sizeof(msg_buf),
-                             "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[B:[%+5.2f,%+5.2f,%+5.2f]G, Yaw:%5.1f° %s] | %s | %s | %s | %s\r\n",
+                             "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[B:[%+5.2f,%+5.2f,%+5.2f]G, Yaw:%5.1f deg %s] | %s | %s | %s | %s | %s\r\n",
                              (unsigned int)imu_rate_hz,
                              (unsigned int)baro_rate_hz,
                              (unsigned int)mag_rate_hz,
@@ -378,11 +414,12 @@ int main(void) {
                              l3g_str,
                              sd_str,
                              fram_str,
-                             log_str);
+                             log_str,
+                             io_str);
           } else {
             const ist8310_diag_t *d = ist8310_get_diag();
             len = chsnprintf(msg_buf, sizeof(msg_buf),
-                             "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[FAULT, ID:0x%02X, St:%u, Err:%d] | %s | %s | %s | %s\r\n",
+                             "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[FAULT, ID:0x%02X, St:%u, Err:%d] | %s | %s | %s | %s | %s\r\n",
                              (unsigned int)imu_rate_hz,
                              (unsigned int)baro_rate_hz,
                              (unsigned int)mag_rate_hz,
@@ -396,11 +433,12 @@ int main(void) {
                              l3g_str,
                              sd_str,
                              fram_str,
-                             log_str);
+                             log_str,
+                             io_str);
           }
         } else {
           len = chsnprintf(msg_buf, sizeof(msg_buf),
-                           "[1k-IMU] Acc:[%+5.2f, %+5.2f, %+5.2f] | Baro:[%s] | IST8310:[%s, ID:0x%02X] | %s | %s | %s | %s\r\n",
+                           "[1k-IMU] Acc:[%+5.2f, %+5.2f, %+5.2f] | Baro:[%s] | IST8310:[%s, ID:0x%02X] | %s | %s | %s | %s | %s\r\n",
                            imu.accel_m_s2[0], imu.accel_m_s2[1], imu.accel_m_s2[2],
                            (baro_status == MSG_OK) ? "ONLINE" : "FAULT",
                            (ist_status == MSG_OK) ? "ONLINE" : "FAULT",
@@ -408,7 +446,8 @@ int main(void) {
                            l3g_str,
                            sd_str,
                            fram_str,
-                           log_str);
+                           log_str,
+                           io_str);
         }
         if (len > 0) {
           chnWriteTimeout(&SDU1, (const uint8_t *)msg_buf, (size_t)len, TIME_MS2I(10));
