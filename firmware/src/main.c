@@ -8,9 +8,11 @@
 #include "chprintf.h"
 #include "usbcfg.h"
 #include <string.h>
+#include <math.h>
 #include "rgbled.h"
 #include "mpu6000.h"
 #include "ms5611.h"
+#include "ist8310.h"
 #include "hrt.h"
 
 /*
@@ -31,6 +33,20 @@ static THD_FUNCTION(BlinkerThread, arg) {
 }
 
 /*
+ * Converts heading in degrees (0..360) to 8 cardinal/intercardinal direction names.
+ */
+static const char *get_heading_direction(float yaw_deg) {
+  if (yaw_deg >= 337.5f || yaw_deg < 22.5f)  return "N ";
+  if (yaw_deg >= 22.5f  && yaw_deg < 67.5f)  return "NE";
+  if (yaw_deg >= 67.5f  && yaw_deg < 112.5f) return "E ";
+  if (yaw_deg >= 112.5f && yaw_deg < 157.5f) return "SE";
+  if (yaw_deg >= 157.5f && yaw_deg < 202.5f) return "S ";
+  if (yaw_deg >= 202.5f && yaw_deg < 247.5f) return "SW";
+  if (yaw_deg >= 247.5f && yaw_deg < 292.5f) return "W ";
+  return "NW";
+}
+
+/*
  * Application entry point.
  * Acts as the master system supervisor and telemetry monitor.
  */
@@ -43,6 +59,16 @@ int main(void) {
    */
   halInit();
   chSysInit();
+
+  /*
+   * PX4 board_spi_reset hardware power-cycle sequence:
+   * Power-cycle the 3.3V sensor rail via PE3 (LINE_VDD_3V3_SENSORS_EN)
+   * to eliminate any latched-up sensor states, brownouts, or bus lockups.
+   */
+  palClearLine(LINE_VDD_3V3_SENSORS_EN); /* Cut 3.3V power to sensors */
+  chThdSleepMilliseconds(50);            /* Wait for rail capacitance discharge */
+  palSetLine(LINE_VDD_3V3_SENSORS_EN);   /* Re-enable 3.3V power to sensors */
+  chThdSleepMilliseconds(50);            /* Wait for internal sensor oscillator stabilization */
 
   /*
    * Initialize ARM Cortex-M4 DWT High-Resolution Hardware Timer (1 µs resolution).
@@ -98,7 +124,6 @@ int main(void) {
    * If online, calibrate ground reference pressure P0 from 10 initial samples.
    */
   msg_t baro_status = ms5611_init();
-  const ms5611_prom_t *baro_prom = ms5611_get_prom();
   ms5611_data_t baro_data;
   memset(&baro_data, 0, sizeof(baro_data));
 
@@ -108,17 +133,26 @@ int main(void) {
   }
 
   /*
+   * Probe and initialize iSentek IST8310 3-Axis Magnetometer on I2C2 (Address 0x0E).
+   * Verifies hardware existence via WAI register (expected 0x10).
+   */
+  msg_t ist_status = ist8310_init();
+  uint8_t ist_id = ist8310_get_device_id();
+  ist8310_data_t mag_data;
+  memset(&mag_data, 0, sizeof(mag_data));
+
+  /*
    * Main Telemetry & Supervisor Loop (10 Hz / 100ms):
    * Retrieves atomic snapshots from the 1000 Hz FastSensorThread and 50 Hz AltitudeThread
    * and streams physical SI data + actual sampling rates over USB CDC.
    */
   uint32_t last_sample_count = 0;
-  uint32_t last_drdy_count = 0;
   uint32_t last_baro_count = 0;
+  uint32_t last_mag_count = 0;
   systime_t last_rate_time = chVTGetSystemTime();
   uint32_t imu_rate_hz = 0;
-  uint32_t drdy_rate_hz = 0;
   uint32_t baro_rate_hz = 0;
+  uint32_t mag_rate_hz = 0;
   mpu6000_data_t imu;
   mpu6000_health_t health;
 
@@ -139,22 +173,38 @@ int main(void) {
       ms5611_get_data(&baro_data);
     }
 
+    /* Read IST8310 3-Axis Magnetometer on I2C2 */
+    if (ist_status == MSG_OK) {
+      ist8310_read(&mag_data);
+    } else {
+      /* Retry initialization every 1.0s (10 cycles) if failed */
+      static uint8_t ist_retry = 0;
+      if (++ist_retry >= 10) {
+        ist_retry = 0;
+        ist_status = ist8310_init();
+        ist_id = ist8310_get_device_id();
+      }
+    }
+
     /* Measure actual thread rates once per second */
     systime_t now = chVTGetSystemTime();
     if (chTimeDiffX(last_rate_time, now) >= TIME_MS2I(1000)) {
       if (mpu_status == MSG_OK) {
         uint32_t cur_sample_count = mpu6000_get_sample_count();
-        uint32_t cur_drdy_count = mpu6000_get_drdy_count();
         imu_rate_hz = cur_sample_count - last_sample_count;
-        drdy_rate_hz = cur_drdy_count - last_drdy_count;
         last_sample_count = cur_sample_count;
-        last_drdy_count = cur_drdy_count;
       }
 
       if (baro_status == MSG_OK) {
         uint32_t cur_baro_count = ms5611_get_sample_count();
         baro_rate_hz = cur_baro_count - last_baro_count;
         last_baro_count = cur_baro_count;
+      }
+
+      if (ist_status == MSG_OK) {
+        uint32_t cur_mag_count = ist8310_get_sample_count();
+        mag_rate_hz = cur_mag_count - last_mag_count;
+        last_mag_count = cur_mag_count;
       }
 
       last_rate_time = now;
@@ -164,26 +214,58 @@ int main(void) {
       char msg_buf[256];
       int len;
       if (baro_status == MSG_OK && baro_data.healthy) {
-        len = chsnprintf(msg_buf, sizeof(msg_buf),
-                         "[1kHz-IMU] EXTI:%4uHz | THD:%4uHz | Acc:[%+6.2f, %+6.2f, %+6.2f] | %s@%2uHz:[P:%6.1fhPa, Alt:%+5.2fm, Raw:%+5.2fm, T:%4.1fC]\r\n",
-                         (unsigned int)drdy_rate_hz,
-                         (unsigned int)imu_rate_hz,
-                         imu.accel_m_s2[0], imu.accel_m_s2[1], imu.accel_m_s2[2],
-                         ms5611_get_type_name(),
-                         (unsigned int)baro_rate_hz,
-                         baro_data.pressure_hpa,
-                         baro_data.altitude_m,
-                         baro_data.raw_altitude_m,
-                         baro_data.temperature_c);
+        if (ist_status == MSG_OK && mag_data.healthy) {
+          float heading_rad = atan2f(-mag_data.mag_gauss[1], mag_data.mag_gauss[0]);
+          float heading_deg = heading_rad * (180.0f / 3.1415926535f);
+          if (heading_deg < 0.0f) {
+            heading_deg += 360.0f;
+          }
+          const char *dir_str = get_heading_direction(heading_deg);
+
+          len = chsnprintf(msg_buf, sizeof(msg_buf),
+                           "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[B:[%+5.2f,%+5.2f,%+5.2f]G, |B|:%4.2fG, Yaw:%5.1f° %s]\r\n",
+                           (unsigned int)imu_rate_hz,
+                           (unsigned int)baro_rate_hz,
+                           (unsigned int)mag_rate_hz,
+                           imu.accel_m_s2[0], imu.accel_m_s2[1], imu.accel_m_s2[2],
+                           ms5611_get_type_name(),
+                           baro_data.pressure_hpa,
+                           baro_data.altitude_m,
+                           mag_data.mag_gauss[0],
+                           mag_data.mag_gauss[1],
+                           mag_data.mag_gauss[2],
+                           mag_data.field_norm,
+                           heading_deg,
+                           dir_str);
+        } else {
+          const ist8310_diag_t *d = ist8310_get_diag();
+          len = chsnprintf(msg_buf, sizeof(msg_buf),
+                           "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[FAULT, ID:0x%02X, St:%u, Err:%d, R:%02X%02X%02X%02X%02X%02X, E:%u]\r\n",
+                           (unsigned int)imu_rate_hz,
+                           (unsigned int)baro_rate_hz,
+                           (unsigned int)mag_rate_hz,
+                           imu.accel_m_s2[0], imu.accel_m_s2[1], imu.accel_m_s2[2],
+                           ms5611_get_type_name(),
+                           baro_data.pressure_hpa,
+                           baro_data.altitude_m,
+                           (unsigned int)ist_id,
+                           (unsigned int)d->stage,
+                           (int)d->err,
+                           (unsigned int)mag_data.raw_bytes[0],
+                           (unsigned int)mag_data.raw_bytes[1],
+                           (unsigned int)mag_data.raw_bytes[2],
+                           (unsigned int)mag_data.raw_bytes[3],
+                           (unsigned int)mag_data.raw_bytes[4],
+                           (unsigned int)mag_data.raw_bytes[5],
+                           (unsigned int)mag_data.err_stage);
+        }
       } else {
         len = chsnprintf(msg_buf, sizeof(msg_buf),
-                         "[1kHz-IMU] EXTI:%4uHz | THD:%4uHz | Acc:[%+6.2f, %+6.2f, %+6.2f] | Baro:[%s, CRC:%u/%u]\r\n",
-                         (unsigned int)drdy_rate_hz,
-                         (unsigned int)imu_rate_hz,
+                         "[1k-IMU] Acc:[%+5.2f, %+5.2f, %+5.2f] | Baro:[%s] | IST8310:[%s, ID:0x%02X]\r\n",
                          imu.accel_m_s2[0], imu.accel_m_s2[1], imu.accel_m_s2[2],
                          (baro_status == MSG_OK) ? "ONLINE" : "FAULT",
-                         (unsigned int)baro_prom->crc_read,
-                         (unsigned int)baro_prom->crc_calc);
+                         (ist_status == MSG_OK) ? "ONLINE" : "FAULT",
+                         (unsigned int)ist_id);
       }
       if (len > 0) {
         chnWriteTimeout(&SDU1, (const uint8_t *)msg_buf, (size_t)len, TIME_IMMEDIATE);

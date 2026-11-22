@@ -175,6 +175,14 @@ const char* rgbled_get_status_string(rgbled_status_t status);
  */
 const rgbled_state_t* rgbled_get_state(void);
 
+/**
+ * @brief  Scans the I2C2 bus for responding slave addresses (0x08 - 0x77).
+ * @param  addrs Array to store found 7-bit addresses.
+ * @param  max_count Maximum number of addresses to store.
+ * @return Number of responding devices found.
+ */
+uint8_t rgbled_scan_bus(uint8_t *addrs, uint8_t max_count);
+
 #ifdef __cplusplus
 }
 #endif

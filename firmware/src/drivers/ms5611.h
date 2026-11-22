@@ -68,15 +68,14 @@ typedef enum {
 } ms56xx_type_t;
 
 /**
- * @brief  MS5611 / MS5607 Physical Output Data Structure (Layer 2 Driver Output).
+ * @brief  MS5611 / MS5607 Physical Output Data Structure (Pure Layer 2 Driver Output).
  */
 typedef struct {
   ms56xx_type_t model;          /* Detected sensor hardware type (MS5611 vs MS5607) */
   float         pressure_pa;    /* Pressure in Pascals (e.g. 101325.0 Pa) */
   float         pressure_hpa;   /* Pressure in hPa / mbar (e.g. 1013.25 hPa) */
   float         temperature_c;  /* Temperature in degrees Celsius (e.g. 28.5 °C) */
-  float         raw_altitude_m; /* Raw uncompensated altitude (Zero-lag, for EKF Layer 3) */
-  float         altitude_m;     /* Spike-free median filtered altitude (m) */
+  float         altitude_m;     /* Raw barometric altitude in meters (Hypsometric physical SI conversion, unfiltered) */
   uint32_t      raw_d1;         /* Raw 24-bit uncompensated pressure ADC */
   uint32_t      raw_d2;         /* Raw 24-bit uncompensated temperature ADC */
   uint32_t      timestamp_us;   /* Hardware microsecond timestamp */

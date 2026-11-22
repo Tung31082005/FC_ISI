@@ -55,11 +55,13 @@
 #define GPIOD_SPI1_CS_BARO          7U
 #define GPIOD_MPU6000_DRDY          15U
 
+#define GPIOE_VDD_3V3_SENSORS_EN    3U
 #define GPIOE_LED_FMU_BE            12U
 
 /*
  * IO lines assignments.
  */
+#define LINE_VDD_3V3_SENSORS_EN     PAL_LINE(GPIOE, GPIOE_VDD_3V3_SENSORS_EN)
 #define LINE_LED_BE                 PAL_LINE(GPIOE, GPIOE_LED_FMU_BE)
 #define LINE_OTG_FS_DM              PAL_LINE(GPIOA, GPIOA_OTG_FS_DM)
 #define LINE_OTG_FS_DP              PAL_LINE(GPIOA, GPIOA_OTG_FS_DP)
@@ -197,13 +199,17 @@
 
 /*
  * GPIOE setup:
+ * PE3  - VDD_3V3_SENSORS_EN (Output Push-Pull, starts HIGH / Enabled)
  * PE12 - FMU B/E LED (Output Open-Drain, Active LOW -> starts HIGH / OFF)
  */
-#define VAL_GPIOE_MODER             (PIN_MODE_OUTPUT(12))
-#define VAL_GPIOE_OTYPER            (PIN_OTYPE_OPENDRAIN(12))
+#define VAL_GPIOE_MODER             (PIN_MODE_OUTPUT(3) | \
+                                     PIN_MODE_OUTPUT(12))
+#define VAL_GPIOE_OTYPER            (PIN_OTYPE_PUSHPULL(3) | \
+                                     PIN_OTYPE_OPENDRAIN(12))
 #define VAL_GPIOE_OSPEEDR           0xFFFFFFFF
 #define VAL_GPIOE_PUPDR             0x00000000
-#define VAL_GPIOE_ODR               (PIN_ODR_HIGH(12))
+#define VAL_GPIOE_ODR               (PIN_ODR_HIGH(3) | \
+                                     PIN_ODR_HIGH(12))
 #define VAL_GPIOE_AFRL              0x00000000
 #define VAL_GPIOE_AFRH              0x00000000
 

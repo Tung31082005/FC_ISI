@@ -445,3 +445,25 @@ void rgbled_start_thread(void) {
 const rgbled_state_t* rgbled_get_state(void) {
   return &led_state;
 }
+
+/*
+ * Scans the I2C2 bus for responding slave addresses (0x08 - 0x77).
+ */
+uint8_t rgbled_scan_bus(uint8_t *addrs, uint8_t max_count) {
+  uint8_t count = 0;
+  for (uint8_t a = 0x08; a <= 0x77; a++) {
+    uint8_t rx = 0;
+    i2cAcquireBus(&I2CD2);
+    msg_t st = i2cMasterReceiveTimeout(&I2CD2, a, &rx, 1, TIME_MS2I(3));
+    i2cReleaseBus(&I2CD2);
+    if (st == MSG_OK) {
+      if (count < max_count) {
+        addrs[count++] = a;
+      }
+    } else {
+      i2cStop(&I2CD2);
+      i2cStart(&I2CD2, &i2c2_cfg);
+    }
+  }
+  return count;
+}

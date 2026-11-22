@@ -151,4 +151,9 @@ void boardInit(void) {
   palSetLine(LINE_SPI1_CS_BARO);
   palSetLine(LINE_SPI1_CS_L3GD20);
   palSetLine(LINE_SPI1_CS_LSM303);
+
+  /*
+   * Enable 3.3V Sensor Power Rail (PE3) by default.
+   */
+  palSetLine(LINE_VDD_3V3_SENSORS_EN);
 }

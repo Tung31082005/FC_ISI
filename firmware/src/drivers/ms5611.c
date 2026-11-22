@@ -352,7 +352,6 @@ void ms5611_calculate(uint32_t d1, uint32_t d2, ms5611_data_t *out) {
     out->altitude_m = 0.0f;
     out->healthy = false;
   }
-  out->raw_altitude_m = out->altitude_m;
   out->sample_count   = 0;
 }
 
@@ -467,7 +466,7 @@ msg_t ms5611_calibrate_ground(uint8_t samples) {
 }
 
 /* =========================================================================
- * STEP 3: 50 Hz Autonomous AltitudeThread & DSP Filters (Layer 2)
+ * STEP 3: 50 Hz Autonomous AltitudeThread (Pure Layer 2)
  * ========================================================================= */
 
 /*
@@ -477,48 +476,10 @@ static ms5611_data_t latest_baro_data;
 static uint32_t baro_sample_counter = 0;
 
 /*
- * 5-tap Moving Median Filter for spike/outlier rejection
- */
-typedef struct {
-  float history[5];
-  uint8_t index;
-  uint8_t count;
-} median_filter5_t;
-
-static void median5_reset(median_filter5_t *f) {
-  memset(f, 0, sizeof(*f));
-}
-
-static float median5_apply(median_filter5_t *f, float sample) {
-  f->history[f->index] = sample;
-  f->index = (f->index + 1) % 5;
-  if (f->count < 5) {
-    f->count++;
-  }
-
-  float s[5];
-  uint8_t n = f->count;
-  for (uint8_t i = 0; i < n; i++) {
-    s[i] = f->history[i];
-  }
-
-  /* Insertion sort */
-  for (uint8_t i = 1; i < n; i++) {
-    float key = s[i];
-    int8_t j = (int8_t)i - 1;
-    while (j >= 0 && s[j] > key) {
-      s[j + 1] = s[j];
-      j--;
-    }
-    s[j + 1] = key;
-  }
-
-  return s[n / 2];
-}
-
-/*
  * Dedicated Altitude & Barometer Thread running at 50 Hz (Priority: NORMALPRIO + 5).
- * Uses non-blocking 2-phase state machine (10ms D1 -> 10ms D2 -> 20ms full cycle).
+ * Uses non-blocking 3-phase state machine (10ms D1 -> 10ms D2 -> 20ms full cycle).
+ * Pure Layer 2: Produces raw physical barometric data (Pressure, Temperature, Altitude)
+ * without any software low-pass or median filtering.
  */
 static THD_WORKING_AREA(waAltitudeThread, 1024);
 static THD_FUNCTION(AltitudeThread, arg) {
@@ -533,9 +494,6 @@ static THD_FUNCTION(AltitudeThread, arg) {
 
   uint32_t d1 = 0;
   uint32_t d2 = 0;
-
-  median_filter5_t med_alt;
-  median5_reset(&med_alt);
 
   while (true) {
     switch (state) {
@@ -565,12 +523,6 @@ static THD_FUNCTION(AltitudeThread, arg) {
           ms5611_calculate(d1, d2, &sample);
 
           if (sample.healthy) {
-            /* 1. Raw altitude (Zero-lag, direct hypsometric) */
-            sample.raw_altitude_m = sample.altitude_m;
-
-            /* 2. 5-tap Median Filter: Gạt bỏ xung spike/glitch phần cứng không làm trễ pha */
-            sample.altitude_m = median5_apply(&med_alt, sample.raw_altitude_m);
-
             sample.timestamp_us = hrt_micros();
             sample.sample_count = baro_sample_counter + 1;
 
