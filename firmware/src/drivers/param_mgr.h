@@ -1,0 +1,173 @@
+/**
+ * @file    param_mgr.h
+ * @brief   Non-volatile Parameter & Calibration Storage Manager for Pixhawk 2.4.8.
+ * @details Manages 32KB FRAM (FM25V02A) partition layout, CRC32 data integrity,
+ *          boot counter tracking, sensor calibration persistence (Accel/Gyro/Mag/Baro),
+ *          and flight control PID gains.
+ *
+ * Memory Map (FM25V02A - 32,768 Bytes):
+ *   - Sector 0 [0x0000 - 0x00FF] (256 B): System Header & Boot Counter (CRC32 protected)
+ *   - Sector 1 [0x0100 - 0x07FF] (1792 B): Sensor Calibration Data (CRC32 protected)
+ *   - Sector 2 [0x0800 - 0x3FFF] (14 KB): Flight Parameters Table (CRC32 protected)
+ *   - Sector 3 [0x4000 - 0x7FFF] (16 KB): Backup / Waypoints / Reserved
+ */
+
+#ifndef PARAM_MGR_H
+#define PARAM_MGR_H
+
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define PARAM_MAGIC_VAL         0x50583446U   /* "PX4F" (Pixhawk ChibiOS Flight) */
+#define PARAM_VERSION_VAL       1U
+
+/* Sector Boundaries */
+#define FRAM_ADDR_SYS_HEADER    0x0000U
+#define FRAM_ADDR_CALIB_DATA    0x0100U
+#define FRAM_ADDR_PARAMS_TABLE  0x0800U
+#define FRAM_ADDR_BACKUP_SECTOR 0x4000U
+
+/**
+ * @brief   Sensor Calibration Data Structure (Stored in FRAM Sector 1).
+ */
+typedef struct __attribute__((packed)) {
+  float     accel_bias[3];          /* Accelerometer zero-g bias [m/s^2] (X, Y, Z) */
+  float     accel_scale[3];         /* Accelerometer scale factor (default: 1.0, 1.0, 1.0) */
+  float     gyro_bias[3];           /* Gyroscope zero-rate bias [rad/s] (X, Y, Z) */
+  float     mag_offset[3];          /* Magnetometer Hard-Iron bias [Gauss] (X, Y, Z) */
+  float     mag_soft_iron[3][3];    /* Magnetometer Soft-Iron 3x3 correction matrix */
+  float     baro_ground_press;      /* Ground station reference pressure [hPa] */
+  uint8_t   accel_calibrated;       /* 1 if calibrated, 0 otherwise */
+  uint8_t   gyro_calibrated;        /* 1 if calibrated, 0 otherwise */
+  uint8_t   mag_calibrated;         /* 1 if calibrated, 0 otherwise */
+  uint8_t   reserved;               /* Alignment padding */
+  uint32_t  calib_timestamp;        /* Timestamp of calibration */
+  uint32_t  crc32;                  /* CRC32 of above fields */
+} param_calib_t;
+
+/**
+ * @brief   System Metadata Header (Stored in FRAM Sector 0).
+ */
+typedef struct __attribute__((packed)) {
+  uint32_t  magic;                  /* PARAM_MAGIC_VAL (0x50583446) */
+  uint16_t  version;                /* PARAM_VERSION_VAL */
+  uint16_t  header_size;            /* Size of this header */
+  uint32_t  boot_count;             /* Increments on every MCU boot */
+  uint32_t  clean_reboot_flag;      /* 1 if clean shutdown, 0 if unexpected brownout */
+  uint32_t  last_boot_time;         /* System tick at boot */
+  uint8_t   reserved[32];           /* Future expansion */
+  uint32_t  crc32;                  /* CRC32 of above fields */
+} param_sys_header_t;
+
+/**
+ * @brief   Pre-defined Flight Control Parameter Identifiers.
+ */
+typedef enum {
+  /* Rate PID - Roll */
+  PARAM_MC_ROLLRATE_P = 0,
+  PARAM_MC_ROLLRATE_I,
+  PARAM_MC_ROLLRATE_D,
+  PARAM_MC_ROLLRATE_MAX,
+
+  /* Rate PID - Pitch */
+  PARAM_MC_PITCHRATE_P,
+  PARAM_MC_PITCHRATE_I,
+  PARAM_MC_PITCHRATE_D,
+  PARAM_MC_PITCHRATE_MAX,
+
+  /* Rate PID - Yaw */
+  PARAM_MC_YAWRATE_P,
+  PARAM_MC_YAWRATE_I,
+  PARAM_MC_YAWRATE_D,
+  PARAM_MC_YAWRATE_MAX,
+
+  /* Attitude Angle PID (Outer loop) */
+  PARAM_MC_ROLL_P,
+  PARAM_MC_PITCH_P,
+  PARAM_MC_YAW_P,
+  PARAM_MC_MAX_ANGLE_DEG,
+
+  /* Battery & Safety Limits */
+  PARAM_BAT_WARN_VOLT,
+  PARAM_BAT_CRIT_VOLT,
+  PARAM_RC_DEADBAND,
+
+  PARAM_COUNT
+} param_id_t;
+
+/**
+ * @brief   Parameter Descriptor for In-RAM cache.
+ */
+typedef struct {
+  const char *name;
+  float       default_val;
+  float       min_val;
+  float       max_val;
+  float       val;
+} param_entry_t;
+
+/**
+ * @brief   Initialize the Parameter Manager.
+ * @details Reads System Header and Calibration Data from FRAM.
+ *          If CRC32 passes, increments boot_count and loads in-RAM cache.
+ *          If FRAM is uninitialized or corrupt, automatically formats with defaults.
+ * @return  true on success, false on hardware communication fault.
+ */
+bool param_mgr_init(void);
+
+/**
+ * @brief   Check if the Parameter Manager is operational and verified.
+ */
+bool param_mgr_is_healthy(void);
+
+/**
+ * @brief   Get total number of times the flight controller has booted.
+ */
+uint32_t param_mgr_get_boot_count(void);
+
+/**
+ * @brief   Get parameter value as float.
+ */
+float param_get(param_id_t id);
+
+/**
+ * @brief   Set parameter value (updates in-RAM cache and flags dirty).
+ */
+bool param_set(param_id_t id, float value);
+
+/**
+ * @brief   Save in-RAM parameter table to FRAM with updated CRC32.
+ * @return  true on successful write and verification.
+ */
+bool param_save_all(void);
+
+/**
+ * @brief   Restore all parameters to factory defaults and write to FRAM.
+ */
+bool param_reset_defaults(void);
+
+/**
+ * @brief   Get pointer to sensor calibration cache.
+ */
+param_calib_t* param_get_calib(void);
+
+/**
+ * @brief   Save calibration data to FRAM with updated CRC32.
+ */
+bool param_save_calib(const param_calib_t *calib);
+
+/**
+ * @brief   Get parameter name string by ID.
+ */
+const char* param_get_name(param_id_t id);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* PARAM_MGR_H */

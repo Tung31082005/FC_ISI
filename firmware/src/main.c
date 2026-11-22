@@ -16,6 +16,7 @@
 #include "l3gd20.h"
 #include "sdcard.h"
 #include "fram.h"
+#include "param_mgr.h"
 #include "hrt.h"
 
 /*
@@ -163,10 +164,14 @@ int main(void) {
   }
 
   /*
-   * Probe and initialize Ramtron/Cypress FM25V02A FRAM on SPI4.
-   * Used for non-volatile parameter and calibration storage.
+   * Probe and initialize Ramtron/Cypress FM25V02A FRAM on SPI2.
+   * Then initialize Non-volatile Parameter & Calibration Storage Subsystem (CRC32).
    */
   bool fram_status = fram_init();
+  bool param_status = false;
+  if (fram_status) {
+    param_status = param_mgr_init();
+  }
 
   /*
    * Main Telemetry & Supervisor Loop (10 Hz / 100ms):
@@ -264,7 +269,10 @@ int main(void) {
         chsnprintf(sd_str, sizeof(sd_str), "SD:[NO_CARD]");
       }
 
-      if (fram_status) {
+      if (fram_status && param_status) {
+        chsnprintf(fram_str, sizeof(fram_str), "FRAM:[OK,Boot:%u]",
+                   (unsigned int)param_mgr_get_boot_count());
+      } else if (fram_status) {
         chsnprintf(fram_str, sizeof(fram_str), "FRAM:[OK,%s]", fram_get_name());
       } else {
         uint8_t fid[9];
