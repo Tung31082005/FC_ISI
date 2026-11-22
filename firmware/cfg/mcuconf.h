@@ -136,6 +136,19 @@
 #define STM32_PWM_USE_TIM4                  FALSE
 
 /*
+ * SDC driver system settings for Pixhawk MicroSD Card Slot.
+ * Uses SDIO with DMA2 Stream 6 (Channel 4) to avoid collision with SPI1 TX (DMA2 Stream 3).
+ */
+#define STM32_SDC_SDIO_DMA_PRIORITY         3
+#define STM32_SDC_SDIO_IRQ_PRIORITY         9
+#define STM32_SDC_WRITE_TIMEOUT_MS          1000
+#define STM32_SDC_READ_TIMEOUT_MS           1000
+#define STM32_SDC_SDIO_PWRSAV               FALSE
+#define STM32_SDC_CLOCK_ACTIVATION_DELAY    10
+#define STM32_SDC_SDIO_UNALIGNED_SUPPORT    TRUE
+#define STM32_SDC_SDIO_DMA_STREAM           STM32_DMA_STREAM_ID(2, 6)
+
+/*
  * SERIAL driver system settings.
  */
 #define STM32_SERIAL_USE_USART1             FALSE

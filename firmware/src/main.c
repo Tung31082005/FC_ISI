@@ -14,6 +14,7 @@
 #include "ms5611.h"
 #include "ist8310.h"
 #include "l3gd20.h"
+#include "sdcard.h"
 #include "hrt.h"
 
 /*
@@ -152,6 +153,15 @@ int main(void) {
   memset(&l3g_data, 0, sizeof(l3g_data));
 
   /*
+   * Probe and initialize MicroSD Card Slot via SDIO 4-bit DMA.
+   * If card detected and mounted, write boot record to /LOGS/BOOT.TXT.
+   */
+  msg_t sd_status = sdcard_init();
+  if (sd_status == MSG_OK) {
+    sdcard_test_write();
+  }
+
+  /*
    * Main Telemetry & Supervisor Loop (10 Hz / 100ms):
    * Retrieves atomic snapshots from the 1000 Hz FastSensorThread and 50 Hz AltitudeThread
    * and streams physical SI data + actual sampling rates over USB CDC.
@@ -228,6 +238,7 @@ int main(void) {
     if (SDU1.config->usbp->state == USB_ACTIVE) {
       char msg_buf[384];
       char l3g_str[64];
+      char sd_str[32];
       int len;
 
       if (l3g_status == MSG_OK && l3g_data.healthy) {
@@ -236,6 +247,13 @@ int main(void) {
                    l3g_data.gyro_dps[0], l3g_data.gyro_dps[1], l3g_data.gyro_dps[2]);
       } else {
         chsnprintf(l3g_str, sizeof(l3g_str), "L3G:N/A");
+      }
+
+      if (sd_status == MSG_OK && sdcard_is_mounted()) {
+        const sdcard_info_t *sd = sdcard_get_info();
+        chsnprintf(sd_str, sizeof(sd_str), "SD:[OK,%uMB]", (unsigned int)sd->total_mb);
+      } else {
+        chsnprintf(sd_str, sizeof(sd_str), "SD:[NO_CARD]");
       }
 
       if (baro_status == MSG_OK && baro_data.healthy) {
@@ -248,7 +266,7 @@ int main(void) {
           const char *dir_str = get_heading_direction(heading_deg);
 
           len = chsnprintf(msg_buf, sizeof(msg_buf),
-                           "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[B:[%+5.2f,%+5.2f,%+5.2f]G, Yaw:%5.1f° %s] | %s\r\n",
+                           "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[B:[%+5.2f,%+5.2f,%+5.2f]G, Yaw:%5.1f° %s] | %s | %s\r\n",
                            (unsigned int)imu_rate_hz,
                            (unsigned int)baro_rate_hz,
                            (unsigned int)mag_rate_hz,
@@ -261,11 +279,12 @@ int main(void) {
                            mag_data.mag_gauss[2],
                            heading_deg,
                            dir_str,
-                           l3g_str);
+                           l3g_str,
+                           sd_str);
         } else {
           const ist8310_diag_t *d = ist8310_get_diag();
           len = chsnprintf(msg_buf, sizeof(msg_buf),
-                           "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[FAULT, ID:0x%02X, St:%u, Err:%d] | %s\r\n",
+                           "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[FAULT, ID:0x%02X, St:%u, Err:%d] | %s | %s\r\n",
                            (unsigned int)imu_rate_hz,
                            (unsigned int)baro_rate_hz,
                            (unsigned int)mag_rate_hz,
@@ -276,16 +295,18 @@ int main(void) {
                            (unsigned int)ist_id,
                            (unsigned int)d->stage,
                            (int)d->err,
-                           l3g_str);
+                           l3g_str,
+                           sd_str);
         }
       } else {
         len = chsnprintf(msg_buf, sizeof(msg_buf),
-                         "[1k-IMU] Acc:[%+5.2f, %+5.2f, %+5.2f] | Baro:[%s] | IST8310:[%s, ID:0x%02X] | %s\r\n",
+                         "[1k-IMU] Acc:[%+5.2f, %+5.2f, %+5.2f] | Baro:[%s] | IST8310:[%s, ID:0x%02X] | %s | %s\r\n",
                          imu.accel_m_s2[0], imu.accel_m_s2[1], imu.accel_m_s2[2],
                          (baro_status == MSG_OK) ? "ONLINE" : "FAULT",
                          (ist_status == MSG_OK) ? "ONLINE" : "FAULT",
                          (unsigned int)ist_id,
-                         l3g_str);
+                         l3g_str,
+                         sd_str);
       }
       if (len > 0) {
         chnWriteTimeout(&SDU1, (const uint8_t *)msg_buf, (size_t)len, TIME_IMMEDIATE);

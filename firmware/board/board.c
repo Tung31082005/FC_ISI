@@ -157,3 +157,23 @@ void boardInit(void) {
    */
   palSetLine(LINE_VDD_3V3_SENSORS_EN);
 }
+
+#if HAL_USE_SDC
+/**
+ * @brief   SDC card detection.
+ */
+bool sdc_lld_is_card_inserted(SDCDriver *sdcp) {
+  (void)sdcp;
+  /* Pixhawk SDIO card detection via protocol */
+  return true;
+}
+
+/**
+ * @brief   SDC card write protection detection.
+ */
+bool sdc_lld_is_write_protected(SDCDriver *sdcp) {
+  (void)sdcp;
+  /* MicroSD cards do not have a physical write-protect switch */
+  return false;
+}
+#endif /* HAL_USE_SDC */

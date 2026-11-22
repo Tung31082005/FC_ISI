@@ -98,6 +98,8 @@ include $(CHIBIOS)/os/rt/rt.mk
 include $(CHIBIOS)/os/common/ports/ARMv7-M/compilers/GCC/mk/port.mk
 # Streams (chprintf)
 include $(CHIBIOS)/os/hal/lib/streams/streams.mk
+# FatFS files.
+include $(CHIBIOS)/os/various/fatfs_bindings/fatfs.mk
 
 # Define linker script file here
 LDSCRIPT = ./ld/pixhawk_fmuv3.ld

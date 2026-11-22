@@ -49,9 +49,15 @@
 #define GPIOB_I2C2_SDA              11U
 
 #define GPIOC_SPI1_CS_MPU           2U
+#define GPIOC_SDIO_D0               8U
+#define GPIOC_SDIO_D1               9U
+#define GPIOC_SDIO_D2               10U
+#define GPIOC_SDIO_D3               11U
+#define GPIOC_SDIO_CK               12U
 #define GPIOC_SPI1_CS_L3GD20        13U
 #define GPIOC_SPI1_CS_LSM303        15U
 
+#define GPIOD_SDIO_CMD              2U
 #define GPIOD_SPI1_CS_BARO          7U
 #define GPIOD_MPU6000_DRDY          15U
 
@@ -78,6 +84,13 @@
 #define LINE_SPI1_CS_LSM303         PAL_LINE(GPIOC, GPIOC_SPI1_CS_LSM303)
 #define LINE_SPI1_CS_BARO           PAL_LINE(GPIOD, GPIOD_SPI1_CS_BARO)
 #define LINE_MPU6000_DRDY           PAL_LINE(GPIOD, GPIOD_MPU6000_DRDY)
+
+#define LINE_SDIO_D0                PAL_LINE(GPIOC, GPIOC_SDIO_D0)
+#define LINE_SDIO_D1                PAL_LINE(GPIOC, GPIOC_SDIO_D1)
+#define LINE_SDIO_D2                PAL_LINE(GPIOC, GPIOC_SDIO_D2)
+#define LINE_SDIO_D3                PAL_LINE(GPIOC, GPIOC_SDIO_D3)
+#define LINE_SDIO_CK                PAL_LINE(GPIOC, GPIOC_SDIO_CK)
+#define LINE_SDIO_CMD               PAL_LINE(GPIOD, GPIOD_SDIO_CMD)
 
 /*
  * LED helper macros (PE12 is Open-Drain, Active-LOW)
@@ -168,33 +181,53 @@
 /*
  * GPIOC setup:
  * PC2  - MPU-6000 CS (Output Push-Pull, starts HIGH / De-asserted)
+ * PC8  - SDIO_D0     (Alternate 12, Pull-up)
+ * PC9  - SDIO_D1     (Alternate 12, Pull-up)
+ * PC10 - SDIO_D2     (Alternate 12, Pull-up)
+ * PC11 - SDIO_D3     (Alternate 12, Pull-up)
+ * PC12 - SDIO_CK     (Alternate 12, Floating)
  * PC13 - L3GD20H CS  (Output Push-Pull, starts HIGH / De-asserted)
  * PC15 - LSM303D CS  (Output Push-Pull, starts HIGH / De-asserted)
  */
 #define VAL_GPIOC_MODER             (PIN_MODE_OUTPUT(2) | \
+                                     PIN_MODE_ALTERNATE(8) | \
+                                     PIN_MODE_ALTERNATE(9) | \
+                                     PIN_MODE_ALTERNATE(10) | \
+                                     PIN_MODE_ALTERNATE(11) | \
+                                     PIN_MODE_ALTERNATE(12) | \
                                      PIN_MODE_OUTPUT(13) | \
                                      PIN_MODE_OUTPUT(15))
 #define VAL_GPIOC_OTYPER            0x00000000
 #define VAL_GPIOC_OSPEEDR           0xFFFFFFFF
-#define VAL_GPIOC_PUPDR             0x00000000
+#define VAL_GPIOC_PUPDR             (PIN_PUPDR_PULLUP(8) | \
+                                     PIN_PUPDR_PULLUP(9) | \
+                                     PIN_PUPDR_PULLUP(10) | \
+                                     PIN_PUPDR_PULLUP(11))
 #define VAL_GPIOC_ODR               (PIN_ODR_HIGH(2) | \
                                      PIN_ODR_HIGH(13) | \
                                      PIN_ODR_HIGH(15))
 #define VAL_GPIOC_AFRL              0x00000000
-#define VAL_GPIOC_AFRH              0x00000000
+#define VAL_GPIOC_AFRH              (PIN_AFIO_AF(8, 12) | \
+                                     PIN_AFIO_AF(9, 12) | \
+                                     PIN_AFIO_AF(10, 12) | \
+                                     PIN_AFIO_AF(11, 12) | \
+                                     PIN_AFIO_AF(12, 12))
 
 /*
  * GPIOD setup:
+ * PD2  - SDIO_CMD       (Alternate 12, Pull-up)
  * PD7  - MS5611 BARO CS (Output Push-Pull, starts HIGH / De-asserted)
  * PD15 - MPU-6000 DRDY  (Input Pull-down)
  */
-#define VAL_GPIOD_MODER             (PIN_MODE_OUTPUT(7) | \
+#define VAL_GPIOD_MODER             (PIN_MODE_ALTERNATE(2) | \
+                                     PIN_MODE_OUTPUT(7) | \
                                      PIN_MODE_INPUT(15))
 #define VAL_GPIOD_OTYPER            0x00000000
 #define VAL_GPIOD_OSPEEDR           0xFFFFFFFF
-#define VAL_GPIOD_PUPDR             (PIN_PUPDR_PULLDOWN(15))
+#define VAL_GPIOD_PUPDR             (PIN_PUPDR_PULLUP(2) | \
+                                     PIN_PUPDR_PULLDOWN(15))
 #define VAL_GPIOD_ODR               (PIN_ODR_HIGH(7))
-#define VAL_GPIOD_AFRL              0x00000000
+#define VAL_GPIOD_AFRL              (PIN_AFIO_AF(2, 12))
 #define VAL_GPIOD_AFRH              0x00000000
 
 /*
