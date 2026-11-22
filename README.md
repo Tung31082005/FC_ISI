@@ -66,15 +66,154 @@ Dưới đây là bảng phân bổ phần cứng toàn diện trên bo mạch P
 | **10** | **Con quay hồi chuyển phụ** | ST **L3GD20H** | **SPI1**: `PC13` (CS), `PD14` (DRDY) | ⚠️ **DNP (Không hàn)** | Đã hoàn thành driver chuẩn PX4/ST (hỗ trợ Plug & Play). Thực nghiệm xác nhận clone không hàn chip (C13 trả về 0xFF, pin toggle OK). Hệ thống chuẩn hóa Single-IMU (MPU-6000 @ 1000Hz). |
 | **11** | **Cảm biến Accel/Mag phụ** | ST **LSM303D** | **SPI1**: `PC15` (CS), `PE5` (Mag DRDY), `PE4` (Acc DRDY) | ⚠️ **DNP (Không hàn)** | Đã xác thực thực nghiệm: Bo mạch clone không hàn linh kiện (C15 trả về 0xFF). Chức năng Mag do IST8310 đảm nhiệm. |
 | **12** | **Khe thẻ nhớ MicroSD** | **MicroSD Card Slot** | **SDIO (4-bit DMA @ 24MHz)**: `PC8` (D0), `PC9` (D1), `PC10` (D2), `PC11` (D3), `PC12` (CK), `PD2` (CMD) | ✅ **HOÀN THÀNH** | Đã xác thực thực nghiệm: FatFS mount thẻ 4GB/32GB, hệ thống Blackbox Logger phi đồng bộ qua Lock-free Ring Buffer FIFO 16KB và `LoggerThread` 50Hz (`logger.h/.c`) kèm công cụ trích xuất CSV `tools/parse_blackbox.py`. |
-| **13** | **Cổng động cơ AUX OUT 1-4** | ESC PWM / DShot | **TIM1**: `PE9` (CH1), `PE11` (CH2), `PE13` (CH3), `PE14` (CH4) | ⏳ *Chưa khai báo* | Xuất xung điều khiển 4 động cơ (Motor 1-4) tần số 400Hz kết nối mạch công suất Quad-X. |
-| **14** | **Cổng động cơ AUX OUT 5-6** | ESC PWM / Gimbal | **TIM4**: `PD13` (CH2), `PD14` (CH3) | ⏳ *Chưa khai báo* | Kênh điều khiển phụ cho Gimbal camera, Servo cánh tà hoặc Motor 5-6 (Hexacopter). |
-| **15** | **Kênh thu sóng điều khiển** | Cổng **RC IN** | **USART1** (SBUS Inverter) / **TIM5_CH4** (PPM) / **UART** (ELRS/CRSF) | ⏳ *Chưa khai báo* | Nhận lệnh điều khiển của phi công từ tay cầm phát sóng TX (Roll, Pitch, Yaw, Throttle, Flight Mode). |
-| **16** | **Cảm biến nguồn & Pin** | Cổng **POWER (6-pin)** | `PA2` (ADC123_IN2 - Áp Pin), `PA3` (ADC123_IN3 - Dòng Pin) | ⏳ *Chưa khai báo* | Đo điện áp (V) và dòng tiêu thụ (A) của khối pin LiPo, kích hoạt tính năng an toàn hạ cánh khẩn cấp. |
-| **17** | **Bộ nhớ tham số FRAM** | Ramtron **FM25V02A** | **SPI2**: `PB13` (SCK), `PB14` (MISO), `PB15` (MOSI), `PD10` (CS) | ✅ **HOÀN THÀNH** | Đã hoàn thành driver FM25V02A (32KB) và hệ thống quản lý tham số `param_mgr` bảo vệ CRC32: tự động đếm boot counter, lưu/đọc cấu hình Calib & PID gains. |
-| **18** | **Cổng Telemetry 1 (GCS)** | Cổng **TELEM1** | **USART2**: `PD5` (TX), `PD6` (RX), `PD3` (CTS), `PD4` (RTS) | ⏳ *Chưa khai báo* | Truyền nhận gói tin MAVLink 2.0 không dây tầm xa với QGroundControl / Mission Planner. |
-| **19** | **Cổng Telemetry 2 (OSD)** | Cổng **TELEM2** | **USART3**: `PD8` (TX), `PD9` (RX), `PD11` (CTS), `PD12` (RTS) | ⏳ *Chưa khai báo* | Kết nối màn hình OSD truyền hình ảnh FPV hoặc máy tính nhúng đồng hành (Companion Computer). |
-| **20** | **Cổng định vị vệ tinh GPS** | Cổng **GPS** | **UART4**: `PA0` (TX), `PA1` (RX) | ⏳ *Chưa khai báo* | Kết nối module GPS/GNSS ngoài (U-blox Neo-M8N / M9N) để định vị tọa độ vệ tinh toàn cầu. |
-| **21** | **Còi báo hiệu & Nút an toàn** | **Buzzer & Safety Switch** | `PA15` (TIM2_CH1 Còi Buzzer), `PE10` (Nút Safety) | ⏳ *Chưa khai báo* | Phát âm thanh bíp cảnh báo Arming/Failsafe và nút bấm kích hoạt an toàn cơ học trước khi cất cánh. |
+| **13** | **Cổng động cơ AUX OUT 1-4** | ESC PWM / DShot | **TIM1**: `PE14` (CH1), `PE13` (CH2), `PE11` (CH3), `PE9` (CH4) | ✅ **HOÀN THÀNH** | Lái trực tiếp bởi FMU qua bộ định thời phần cứng TIM1 tần số 400Hz, độ phân giải 1µs, độ trễ bằng 0, tích hợp lệnh test động cơ CLI `aux_test`. |
+| **14** | **Cổng động cơ AUX OUT 5-6** | ESC PWM / Gimbal | **TIM4**: `PD13` (CH2), `PD14` (CH3) | ✅ **HOÀN THÀNH** | Kênh mở rộng trực tiếp từ FMU cho Gimbal camera, Servo cánh tà hoặc Motor 5-6 tần số 400Hz. |
+| **15** | **Chip phụ PX4IO & MAIN OUT** | **STM32F100C8T6** | **USART6**: `PC6` (TX), `PC7` (RX) @ **1.5 Mbps** | ✅ **HOÀN THÀNH** | Giao tiếp nhị phân tốc độ cao với chip phụ IO: kiểm soát 8 cổng MAIN OUT 1-8, nút an toàn Safety Switch, đọc áp ray Servo và cơ chế Failsafe Hardware Override. |
+| **16** | **Kênh thu sóng điều khiển** | Cổng **RC IN** | Chân timer/UART trên STM32F100 (SBUS Inverter / PPM / DSM) | ⏳ *Sắp kích hoạt* | Nhận lệnh điều khiển của phi công từ tay cầm phát sóng TX gửi qua USART6 vào FMU. |
+| **17** | **Cảm biến nguồn & Pin** | Cổng **POWER (6-pin)** | `PA2` (ADC123_IN2 - Áp Pin), `PA3` (ADC123_IN3 - Dòng Pin) | ⏳ *Chưa khai báo* | Đo điện áp (V) và dòng tiêu thụ (A) của khối pin LiPo, kích hoạt tính năng an toàn hạ cánh khẩn cấp. |
+| **18** | **Bộ nhớ tham số FRAM** | Ramtron **FM25V02A** | **SPI2**: `PB13` (SCK), `PB14` (MISO), `PB15` (MOSI), `PD10` (CS) | ✅ **HOÀN THÀNH** | Đã hoàn thành driver FM25V02A (32KB) và hệ thống quản lý tham số `param_mgr` bảo vệ CRC32: tự động đếm boot counter, lưu/đọc cấu hình Calib & PID gains. |
+| **19** | **Cổng Telemetry 1 (GCS)** | Cổng **TELEM1** | **USART2**: `PD5` (TX), `PD6` (RX), `PD3` (CTS), `PD4` (RTS) | ⏳ *Chưa khai báo* | Truyền nhận gói tin MAVLink 2.0 không dây tầm xa với QGroundControl / Mission Planner. |
+| **20** | **Cổng Telemetry 2 (OSD)** | Cổng **TELEM2** | **USART3**: `PD8` (TX), `PD9` (RX), `PD11` (CTS), `PD12` (RTS) | ⏳ *Chưa khai báo* | Kết nối màn hình OSD truyền hình ảnh FPV hoặc máy tính nhúng đồng hành (Companion Computer). |
+| **21** | **Cổng định vị vệ tinh GPS** | Cổng **GPS** | **UART4**: `PA0` (TX), `PA1` (RX) | ⏳ *Chưa khai báo* | Kết nối module GPS/GNSS ngoài (U-blox Neo-M8N / M9N) để định vị tọa độ vệ tinh toàn cầu. |
+| **22** | **Còi báo hiệu & Nút an toàn** | **Buzzer & Safety Switch** | Quản lý bởi STM32F100 (PX4IO) & `PA15` (TIM2_CH1) | ⏳ *Đang tích hợp* | Phát âm thanh bíp cảnh báo Arming/Failsafe và nút bấm kích hoạt an toàn cơ học trước khi cất cánh. |
+
+---
+
+## 🖥️ Kiến Trúc Hệ Thống Kép (Dual-MCU Architecture) & Sơ Đồ Chân Điều Khiển
+
+Bo mạch **Pixhawk 2.4.8** sử dụng kiến trúc phân tầng 2 vi điều khiển (Dual-MCU) nhằm phân lập triệt để giữa **Bộ não tính toán bay (FMU)** và **Vệ sĩ an toàn phần cứng (PX4IO)**:
+
+```mermaid
+flowchart TD
+    subgraph SENSORS ["DÀN CẢM BIẾN & LƯU TRỮ (FMU BẮT BUỘC)"]
+        direction TB
+        MPU["MPU-6000 (IMU 1kHz)<br>SPI1: PC2 (CS)"]
+        BARO["MS5611 (Baro 50Hz)<br>SPI1: PD7 (CS)"]
+        MAG["IST8310 (Mag 10Hz)<br>I2C2: PB10/11"]
+        FRAM["FM25V02A (FRAM 32KB)<br>SPI2: PD10, PB13-15"]
+        SD["MicroSD (FatFS DMA)<br>SDIO: PC8-12, PD2"]
+    end
+
+    subgraph FMU ["CHÍP CHÍNH: STM32F427VIT6 (FMU - 168MHz)"]
+        direction TB
+        F_CPU["ARM Cortex-M4F (168MHz)<br>ChibiOS 21.11.x RTOS"]
+        F_ALGO["Ước lượng Mahony AHRS (400Hz)<br>Cascaded PID (400Hz)<br>Blackbox Logger (50Hz)"]
+        
+        subgraph F_TIMERS ["Bộ Định Thời Phần Cứng"]
+            T1["TIM1 Hardware PWM (400Hz)"]
+            T4["TIM4 Hardware PWM (400Hz)"]
+        end
+    end
+
+    subgraph INTERCONNECT ["BUS NỘI BỘ TỐC ĐỘ CAO (1.5 Mbps)"]
+        UART_BUS["USART6 (FMU) <═══════> USART (PX4IO)<br>PC6 (TX) ───────────────> RX<br>PC7 (RX) <─────────────── TX<br>Giao thức: PX4IO Binary Register Protocol (CRC8)"]
+    end
+
+    subgraph PX4IO ["CHÍP PHỤ: STM32F100C8T6 (PX4IO - 24MHz)"]
+        direction TB
+        IO_CPU["ARM Cortex-M3 (24MHz)<br>Vệ Sĩ An Toàn / Fail-safe Logic"]
+        IO_LOGIC["Bộ đếm Heartbeat Timeout<br>Chuyển mạch MUX Hardware Override"]
+        IO_TIM["Bộ định thời PWM nội bộ"]
+    end
+
+    subgraph OUTPUT_AUX ["CỤM CỔNG AUX OUT (1 - 6)"]
+        AUX1["AUX 1: PE14 (TIM1_CH4) -> ESC 1"]
+        AUX2["AUX 2: PE13 (TIM1_CH3) -> ESC 2"]
+        AUX3["AUX 3: PE11 (TIM1_CH2) -> ESC 3"]
+        AUX4["AUX 4: PE9  (TIM1_CH1) -> ESC 4"]
+        AUX5["AUX 5: PD13 (TIM4_CH2) -> Gimbal / Servo"]
+        AUX6["AUX 6: PD14 (TIM4_CH3) -> Payload / Motor 6"]
+    end
+
+    subgraph OUTPUT_MAIN ["CỤM CỔNG MAIN OUT (1 - 8)"]
+        M18["MAIN OUT 1 - 8 (Header 3x8)<br>Điều khiển bởi PX4IO Timers<br>(PWM 50Hz - 400Hz)"]
+    end
+
+    subgraph IO_PERIPHERALS ["NGOẠI VI AN TOÀN NGOÀI"]
+        RC["Cổng RC IN (Header 3-pin)<br>SBUS (Inverter) / PPM / DSM"]
+        SAFETY["Nút An Toàn (Safety Switch)<br>+ Đèn LED báo động"]
+        BUZZ["Còi Báo Động (Buzzer)"]
+        VSERVO["Cảm biến đo áp Ray Servo (ADC)"]
+    end
+
+    %% Connections
+    SENSORS ==> FMU
+    F_CPU --- F_ALGO
+    F_ALGO --> F_TIMERS
+    T1 --> AUX1 & AUX2 & AUX3 & AUX4
+    T4 --> AUX5 & AUX6
+
+    FMU <===> INTERCONNECT <===> PX4IO
+    
+    IO_LOGIC --> IO_TIM
+    IO_TIM --> M18
+
+    RC ==> PX4IO
+    SAFETY <==> PX4IO
+    BUZZ <== PX4IO
+    VSERVO --> PX4IO
+```
+
+### 1. Bảng Phân Bổ Chân Điều Khiển Chi Tiết
+
+| Nhóm chức năng | Tên chân / Cổng | Chân STM32F427 (FMU) | Chân STM32F100 (PX4IO) | Cơ chế & Đặc tính kỹ thuật |
+| :--- | :--- | :---: | :---: | :--- |
+| **Bus liên kết nội bộ** | **USART6_TX** | `PC6` (Alternate 8) | Chân RX của F100 | FMU gửi lệnh PWM, lệnh đổi cờ ARM/DISARM sang F100 ($1.5\text{ Mbps}$). |
+| | **USART6_RX** | `PC7` (Alternate 8) | Chân TX của F100 | F100 gửi lại dữ liệu tay cầm RC, trạng thái nút Safety, điện áp ray Servo. |
+| **Cụm cổng AUX OUT**<br>*(Lái trực tiếp bởi F427)* | **AUX OUT 1** | `PE14` (TIM1_CH4) | *Không kết nối* | Xuất xung động cơ Motor 1 (PWM 400Hz / DShot, độ phân giải $1\mu\text{s}$, độ trễ 0ns). |
+| | **AUX OUT 2** | `PE13` (TIM1_CH3) | *Không kết nối* | Xuất xung động cơ Motor 2 (PWM 400Hz / DShot). |
+| | **AUX OUT 3** | `PE11` (TIM1_CH2) | *Không kết nối* | Xuất xung động cơ Motor 3 (PWM 400Hz / DShot). |
+| | **AUX OUT 4** | `PE9` (TIM1_CH1) | *Không kết nối* | Xuất xung động cơ Motor 4 (PWM 400Hz / DShot). |
+| | **AUX OUT 5** | `PD13` (TIM4_CH2) | *Không kết nối* | Kênh mở rộng cho Gimbal camera hoặc Servo cánh tà. |
+| | **AUX OUT 6** | `PD14` (TIM4_CH3) | *Không kết nối* | Kênh mở rộng cho Motor 5–6 hoặc cơ cấu nhả hàng tự động. |
+| **Cụm cổng MAIN OUT**<br>*(Lái qua PX4IO)* | **MAIN OUT 1 – 8** | *Không kết nối* | Chân Timer của F100 | 8 cổng Header 3x8 xuất xung điều khiển ESC/Servo tiêu chuẩn qua thanh ghi `PX4IO_PAGE_DIRECT_PWM`. |
+| **Ngoại vi an toàn** | **Cổng RC IN** | *Không kết nối* | Chân Timer/UART F100 | Nhận tín hiệu điều khiển SBUS (qua mạch Inverter), PPM hoặc DSM. |
+| | **Nút Safety Switch** | *Không kết nối* | GPIO Input F100 | Nút bấm vật lý ngoài vỏ (giữ 1s để chuyển trạng thái khóa SAFE sang ARM). |
+| | **Đèn Safety LED** | *Không kết nối* | GPIO Output F100 | Báo trạng thái an toàn: Nháy chậm (Khóa), Sáng liên tục (Đã mở khóa). |
+| | **Còi Buzzer** | *Không kết nối* | GPIO / Timer F100 | Phát âm thanh giai điệu khởi động, cảnh báo pin yếu, mất sóng RC. |
+
+---
+
+### 2. Sơ Đồ Cắm Động Cơ Khung Quad-X (Cắm Vào Cổng AUX OUT 1-4)
+
+Nhìn máy bay từ **trên xuống**, đầu máy bay hướng về **phía trước** theo mũi tên trên nắp vỏ Pixhawk:
+
+```text
+         PHÍA TRƯỚC (ĐẦU UAV)
+              ▲
+              │
+    [Motor 3]   [Motor 1]
+     (CW - Thuận) (CCW - Nghịch)
+          \       /
+           \  ▲  /
+            \ │ /
+             [FC]
+            /   \
+           /     \
+          /       \
+    [Motor 2]   [Motor 4]
+    (CCW - Nghịch) (CW - Thuận)
+              │
+         PHÍA SAU (ĐUÔI UAV)
+```
+
+- **Motor 1 (Front-Right):** Cắm vào **AUX 1** (`PE14`) — Quay ngược chiều kim đồng hồ (**CCW**).
+- **Motor 2 (Rear-Left):** Cắm vào **AUX 2** (`PE13`) — Quay ngược chiều kim đồng hồ (**CCW**).
+- **Motor 3 (Front-Left):** Cắm vào **AUX 3** (`PE11`) — Quay thuận chiều kim đồng hồ (**CW**).
+- **Motor 4 (Rear-Right):** Cắm vào **AUX 4** (`PE9`) — Quay thuận chiều kim đồng hồ (**CW**).
+
+---
+
+### 3. Cơ Chế Ứng Phó Khi Vi Điều Khiển Bị Treo (Fail-Safe & Recovery)
+
+1. **Bảo vệ mất tín hiệu từ phía ESC (Signal Loss Timeout):**
+   - Nếu chip chính STM32F427 bị treo, chân GPIO sẽ đứng yên ở mức tĩnh.
+   - Sau **$20\text{ms} - 50\text{ms}$** không thấy có xung PWM hợp lệ mới, ESC sẽ **tự động ngắt điện động cơ (Motor Cut-off)** chống kẹt ga mất kiểm soát.
+2. **Cơ chế phần cứng Hardware Override của chip phụ PX4IO:**
+   - Nếu dùng cổng MAIN OUT: Khi mất Heartbeat từ FMU quá $50\text{ms}$, chip phụ STM32F100 sẽ tự động ngắt kết nối với FMU và chuyển quyền lái trực tiếp từ **RC IN $\rightarrow$ MAIN OUT** (vô cùng giá trị để lượn hạ cánh khẩn cấp đối với máy bay Cánh Bằng Fixed-Wing).
+3. **Cơ chế tự cứu của Firmware (Hardware Independent Watchdog - IWDG):**
+   - Bộ định thời độc lập **IWDG** chạy bằng dao động nội $32\text{kHz}$. Nếu hệ điều hành RTOS bị treo quá $50\text{ms}$ không kịp xóa cờ watchdog $\rightarrow$ IWDG sẽ **cưỡng chế Reset phần cứng toàn bộ bo mạch ngay lập tức**.
+   - Nhân **ChibiOS 21.11** khởi động siêu tốc trong **$10\text{ms} - 15\text{ms}$**, tự động nhận diện chế độ **Warm Boot trên không**, nạp ngay thông số Calib từ chip FRAM và phục hồi quyền điều khiển bay trước khi máy bay kịp mất độ cao.
 
 ---
 
@@ -151,19 +290,23 @@ upload.bat
 - [x] **Giai đoạn 1: Subsystem Thông Báo:** Driver LED RGB Toshiba TCA62724FMG (I2C2 DMA, luồng độc lập 50Hz, POST Red-Green-Blue, Cyan Breathing).
 - [x] **Giai đoạn 2: IMU Lõi 1000Hz:** Driver SPI1 MPU-6000 (10.5MHz DMA, ngắt phần cứng EXTI15 DRDY `PD15`, đồng hồ 1µs DWT `hrt_micros`, tự động khôi phục bus).
 - [x] **Giai đoạn 3: Khí Áp Kế 50Hz:** Driver SPI1 MS5607 / MS5611 (`PD7` CS, AN520 CRC4, bù nhiệt bậc 2 64-bit, tự động nhận diện die, luồng `AltitudeThread` 50Hz, lọc trung vị Median 5-tap).
-- [ ] **Giai đoạn 4: Hoàn Thiện Phần Cứng Tầng 2 Còn Lại:**
-  - [ ] La bàn số ST **LSM303D** (Magnetometer 3D trên SPI1 `PC15` CS).
-  - [ ] Driver động cơ **PWM AUX OUT 1-4** (TIM1 400Hz điều khiển 4 ESC).
+- [x] **Giai đoạn 4: Bộ Nhớ, Logging & Driver Động Cơ:**
+  - [x] La bàn số **IST8310** (I2C2 @ 10Hz, địa chỉ `0x0E`, bù xoay `ROTATION_YAW_180`).
+  - [x] Xác thực phần cứng DNP: ST L3GD20H & LSM303D không hàn trên bo clone, chuẩn hóa Single-IMU MPU-6000.
+  - [x] Ghi hộp đen nhật ký bay **MicroSD Card** (SDIO 4-bit DMA @ 24MHz + FatFS FAT32 + Ring Buffer FIFO 16KB `logger.h/.c`).
+  - [x] Quản lý tham số vĩnh cửu **FRAM FM25V02A** (SPI2 @ 10.5MHz + mã hóa toàn vẹn CRC32 `param_mgr.h/.c`).
+  - [x] Driver động cơ trực tiếp **PWM AUX OUT 1-6** (TIM1 & TIM4 @ 400Hz, độ trễ 0ns, lệnh CLI `aux_test`).
+  - [x] Driver giao tiếp chip phụ **PX4IO & MAIN OUT 1-8** (USART6 @ 1.5 Mbps, đọc nút an toàn Safety Switch và áp ray Servo).
+- [ ] **Giai đoạn 5: Tầng Thu Sóng & Đo Nguồn Pin:**
   - [ ] Driver thu sóng tay điều khiển **RC IN** (SBUS / CRSF / PPM).
-  - [ ] Ghi hộp đen nhật ký bay **MicroSD Card** (SDIO 4-bit DMA + FatFS).
   - [ ] Cảm biến nguồn & Pin **Battery Monitor** (ADC123 đo V và A).
-- [ ] **Giai đoạn 5: Tầng Ước Lượng Trạng Thái (State Estimation):**
+- [ ] **Giai đoạn 6: Tầng Ước Lượng Trạng Thái (State Estimation):**
   - [ ] Thuật toán ước lượng góc nghiêng **Mahony AHRS Quaternion 4D** (@ 400Hz).
   - [ ] Bộ lọc Kalman mở rộng hợp nhất độ cao **Inertial Altitude Estimator EKF** (kết hợp Accel Z @ 1000Hz + Baro @ 50Hz).
-- [ ] **Giai đoạn 6: Bộ Điều Khiển Phân Tầng (Flight Control):**
+- [ ] **Giai đoạn 7: Bộ Điều Khiển Phân Tầng (Flight Control):**
   - [ ] Bộ điều khiển góc nghiêng (Angle Loop P/PID) & Tốc độ góc (Rate Loop Cascaded PID @ 400Hz).
   - [ ] Ma trận trộn ga **Quad-X Motor Mixer**.
-- [ ] **Giai đoạn 7: Truyền Thông & Tự Hành (Telemetry & Autonomy):**
+- [ ] **Giai đoạn 8: Truyền Thông & Tự Hành (Telemetry & Autonomy):**
   - [ ] Giao thức **MAVLink 2.0** không dây qua TELEM1 / TELEM2 kết nối QGroundControl.
   - [ ] Giao tiếp Companion Computer ROS 2 qua chế độ Offboard.
 

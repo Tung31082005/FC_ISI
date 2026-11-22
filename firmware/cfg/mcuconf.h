@@ -132,8 +132,8 @@
 /*
  * PWM driver system settings.
  */
-#define STM32_PWM_USE_TIM1                  FALSE
-#define STM32_PWM_USE_TIM4                  FALSE
+#define STM32_PWM_USE_TIM1                  TRUE
+#define STM32_PWM_USE_TIM4                  TRUE
 
 /*
  * SDC driver system settings for Pixhawk MicroSD Card Slot.
@@ -156,7 +156,7 @@
 #define STM32_SERIAL_USE_USART3             FALSE
 #define STM32_SERIAL_USE_UART4              FALSE
 #define STM32_SERIAL_USE_UART5              FALSE
-#define STM32_SERIAL_USE_USART6             FALSE
+#define STM32_SERIAL_USE_USART6             TRUE
 
 /*
  * SPI driver system settings.

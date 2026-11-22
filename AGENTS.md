@@ -64,6 +64,15 @@
    - Tần số: 50Hz (SPI1 đọc MS5611 -> Kalman Filter ước lượng độ cao $z, v_z$).
 6. **Telemetry / USB CDC / MAVLink Thread (Priority: LOWPRIO):**
    - Tần số: 10Hz - 50Hz (Gửi Heartbeat, Attitude, VFR_HUD ra USB Virtual COM Port / TELEM1).
+7. **PX4IO Coprocessor Thread (Priority: NORMALPRIO + 2):**
+   - Tần số: 50 Hz (Chu kỳ 20ms dùng `chThdSleepUntil`, độc lập hoàn toàn với USB).
+   - Giao tiếp USART6 @ 1.5 Mbps với STM32F100.
+   - Xuất PWM 8 kênh MAIN OUT (`PAGE_DIRECT_PWM`) và thu nhận 16 kênh RC IN (`PAGE_RAW_RCIN`) mỗi 20ms.
+   - Đọc điện áp ray Servo `vservo_mv` và trạng thái công tắc an toàn Safety Switch mỗi 100ms.
+   - Cung cấp cơ chế non-blocking (~50ns) cho bộ điều khiển bay.
+8. **Direct Hardware PWM for AUX OUT 1-6:**
+   - Điều khiển trực tiếp bởi phần cứng TIM1 (`PE14, PE13, PE11, PE9`) và TIM4 (`PD13, PD14`).
+   - Ghi trực tiếp thanh ghi Timer CCR trong ~6ns, độ trễ pha bằng 0, không cần luồng riêng.
 
 ---
 
@@ -102,6 +111,9 @@
 - [x] Xây dựng hệ thống quản lý tham số bay và dữ liệu Calib có mã hóa CRC32 trên FRAM (`param_mgr`).
 - [x] Xây dựng hệ thống Blackbox Logger ghi dữ liệu bay tốc độ cao vào thẻ nhớ MicroSD qua Lock-free Ring Buffer FIFO 16KB và luồng `LoggerThread` 50Hz (`logger.h/.c`) kèm công cụ giải mã `tools/parse_blackbox.py`.
 - [x] Tích hợp bộ lệnh Mini-CLI shell qua USB CDC (`cli.h/.c`) hỗ trợ `sd_info`, `log_list`, `log_dump`, `log_delete`, `param_list` và tiện ích 1-click `tools/download_log.py` tải log trực tiếp qua cáp USB.
+- [x] Xây dựng driver phần cứng Direct PWM cho AUX OUT 1-6 trên TIM1 & TIM4 (`pwm_aux.h/.c`) đạt độ trễ pha bằng 0, khởi động mặc định ở 900µs.
+- [x] Xây dựng driver giao tiếp nhị phân với chip phụ PX4IO STM32F100 trên USART6 @ 1.5 Mbps (`px4io.h/.c`), tích hợp luồng RTOS độc lập `PX4IO_Thread` @ 50Hz (20ms) quản lý 8 kênh MAIN OUT và 16 kênh RC IN, chạy độc lập từ lúc boot không phụ thuộc USB.
+- [x] Mở rộng bộ lệnh Mini-CLI (`io_info`, `safety_on`, `safety_off`, `aux_test`, `main_test`, `reboot`) và kiểm tra thực nghiệm thành công trên phần cứng Pixhawk 2.4.8 thật (`IO:[OK,v5.2,SAFE,0.0V,50Hz]`).
 - [ ] Xây dựng bộ ước lượng tư thế bay thời gian thực Mahony AHRS (@ 400Hz) trên nhánh `feat/mahony_ahrs`.
 - [ ] Tích hợp bộ ước lượng độ cao hợp nhất Inertial Altitude Estimator (Tầng 3 kết hợp lọc trung vị Median gạt bỏ xung gai, tích phân gia tốc kế Z MPU-6000 @ 1000Hz và Baro @ 50Hz qua EKF để ước lượng độ cao mượt mà và vận tốc leo $v_z$).
 - [ ] Tích hợp bộ điều khiển bay Cascaded PID (Angle PID -> Rate PID) và Mixer xuất PWM Timer AUX 1-4.

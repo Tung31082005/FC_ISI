@@ -52,6 +52,8 @@
 #define GPIOB_SPI2_MOSI             15U
 
 #define GPIOC_SPI1_CS_MPU           2U
+#define GPIOC_USART6_TX             6U
+#define GPIOC_USART6_RX             7U
 #define GPIOC_SDIO_D0               8U
 #define GPIOC_SDIO_D1               9U
 #define GPIOC_SDIO_D2               10U
@@ -63,13 +65,19 @@
 #define GPIOD_SDIO_CMD              2U
 #define GPIOD_SPI1_CS_BARO          7U
 #define GPIOD_SPI2_CS_FRAM          10U
+#define GPIOD_TIM4_CH2              13U
+#define GPIOD_TIM4_CH3              14U
 #define GPIOD_MPU6000_DRDY          15U
 
 #define GPIOE_SPI4_SCK              2U
 #define GPIOE_VDD_3V3_SENSORS_EN    3U
 #define GPIOE_SPI4_MISO             5U
 #define GPIOE_SPI4_MOSI             6U
+#define GPIOE_TIM1_CH1              9U
+#define GPIOE_TIM1_CH2              11U
 #define GPIOE_LED_FMU_BE            12U
+#define GPIOE_TIM1_CH3              13U
+#define GPIOE_TIM1_CH4              14U
 
 /*
  * IO lines assignments.
@@ -103,6 +111,16 @@
 #define LINE_SDIO_D3                PAL_LINE(GPIOC, GPIOC_SDIO_D3)
 #define LINE_SDIO_CK                PAL_LINE(GPIOC, GPIOC_SDIO_CK)
 #define LINE_SDIO_CMD               PAL_LINE(GPIOD, GPIOD_SDIO_CMD)
+
+#define LINE_USART6_TX              PAL_LINE(GPIOC, GPIOC_USART6_TX)
+#define LINE_USART6_RX              PAL_LINE(GPIOC, GPIOC_USART6_RX)
+
+#define LINE_AUX_OUT1               PAL_LINE(GPIOE, GPIOE_TIM1_CH4)
+#define LINE_AUX_OUT2               PAL_LINE(GPIOE, GPIOE_TIM1_CH3)
+#define LINE_AUX_OUT3               PAL_LINE(GPIOE, GPIOE_TIM1_CH2)
+#define LINE_AUX_OUT4               PAL_LINE(GPIOE, GPIOE_TIM1_CH1)
+#define LINE_AUX_OUT5               PAL_LINE(GPIOD, GPIOD_TIM4_CH2)
+#define LINE_AUX_OUT6               PAL_LINE(GPIOD, GPIOD_TIM4_CH3)
 
 /*
  * LED helper macros (PE12 is Open-Drain, Active-LOW)
@@ -203,6 +221,8 @@
 /*
  * GPIOC setup:
  * PC2  - MPU-6000 CS (Output Push-Pull, starts HIGH / De-asserted)
+ * PC6  - USART6_TX   (Alternate 8, Push-Pull, High-Speed)
+ * PC7  - USART6_RX   (Alternate 8, Pull-up, High-Speed)
  * PC8  - SDIO_D0     (Alternate 12, Pull-up)
  * PC9  - SDIO_D1     (Alternate 12, Pull-up)
  * PC10 - SDIO_D2     (Alternate 12, Pull-up)
@@ -212,6 +232,8 @@
  * PC15 - LSM303D CS  (Output Push-Pull, starts HIGH / De-asserted)
  */
 #define VAL_GPIOC_MODER             (PIN_MODE_OUTPUT(2) | \
+                                     PIN_MODE_ALTERNATE(6) | \
+                                     PIN_MODE_ALTERNATE(7) | \
                                      PIN_MODE_ALTERNATE(8) | \
                                      PIN_MODE_ALTERNATE(9) | \
                                      PIN_MODE_ALTERNATE(10) | \
@@ -221,14 +243,16 @@
                                      PIN_MODE_OUTPUT(15))
 #define VAL_GPIOC_OTYPER            0x00000000
 #define VAL_GPIOC_OSPEEDR           0xFFFFFFFF
-#define VAL_GPIOC_PUPDR             (PIN_PUPDR_PULLUP(8) | \
+#define VAL_GPIOC_PUPDR             (PIN_PUPDR_PULLUP(7) | \
+                                     PIN_PUPDR_PULLUP(8) | \
                                      PIN_PUPDR_PULLUP(9) | \
                                      PIN_PUPDR_PULLUP(10) | \
                                      PIN_PUPDR_PULLUP(11))
 #define VAL_GPIOC_ODR               (PIN_ODR_HIGH(2) | \
                                      PIN_ODR_HIGH(13) | \
                                      PIN_ODR_HIGH(15))
-#define VAL_GPIOC_AFRL              0x00000000
+#define VAL_GPIOC_AFRL              (PIN_AFIO_AF(6, 8) | \
+                                     PIN_AFIO_AF(7, 8))
 #define VAL_GPIOC_AFRH              (PIN_AFIO_AF(8, 12) | \
                                      PIN_AFIO_AF(9, 12) | \
                                      PIN_AFIO_AF(10, 12) | \
@@ -240,11 +264,15 @@
  * PD2  - SDIO_CMD       (Alternate 12, Pull-up)
  * PD7  - MS5611 BARO CS (Output Push-Pull, starts HIGH / De-asserted)
  * PD10 - FM25V FRAM CS  (Output Push-Pull, starts HIGH / De-asserted)
+ * PD13 - TIM4_CH2 (AUX5) (Alternate 2, Push-Pull)
+ * PD14 - TIM4_CH3 (AUX6) (Alternate 2, Push-Pull)
  * PD15 - MPU-6000 DRDY  (Input Pull-down)
  */
 #define VAL_GPIOD_MODER             (PIN_MODE_ALTERNATE(2) | \
                                      PIN_MODE_OUTPUT(7) | \
                                      PIN_MODE_OUTPUT(10) | \
+                                     PIN_MODE_ALTERNATE(13) | \
+                                     PIN_MODE_ALTERNATE(14) | \
                                      PIN_MODE_INPUT(15))
 #define VAL_GPIOD_OTYPER            0x00000000
 #define VAL_GPIOD_OSPEEDR           0xFFFFFFFF
@@ -253,7 +281,8 @@
 #define VAL_GPIOD_ODR               (PIN_ODR_HIGH(7) | \
                                      PIN_ODR_HIGH(10))
 #define VAL_GPIOD_AFRL              (PIN_AFIO_AF(2, 12))
-#define VAL_GPIOD_AFRH              0x00000000
+#define VAL_GPIOD_AFRH              (PIN_AFIO_AF(13, 2) | \
+                                     PIN_AFIO_AF(14, 2))
 
 /*
  * GPIOE setup:
@@ -261,13 +290,21 @@
  * PE3  - VDD_3V3_SENSORS_EN (Output Push-Pull, starts HIGH / Enabled)
  * PE5  - SPI4_MISO          (Alternate 5, Pull-up)
  * PE6  - SPI4_MOSI          (Alternate 5)
- * PE12 - FMU B/E LED (Output Open-Drain, Active LOW -> starts HIGH / OFF)
+ * PE9  - TIM1_CH1 (AUX4)    (Alternate 1, Push-Pull)
+ * PE11 - TIM1_CH2 (AUX3)    (Alternate 1, Push-Pull)
+ * PE12 - FMU B/E LED        (Output Open-Drain, Active LOW -> starts HIGH / OFF)
+ * PE13 - TIM1_CH3 (AUX2)    (Alternate 1, Push-Pull)
+ * PE14 - TIM1_CH4 (AUX1)    (Alternate 1, Push-Pull)
  */
 #define VAL_GPIOE_MODER             (PIN_MODE_ALTERNATE(2) | \
                                      PIN_MODE_OUTPUT(3) | \
                                      PIN_MODE_ALTERNATE(5) | \
                                      PIN_MODE_ALTERNATE(6) | \
-                                     PIN_MODE_OUTPUT(12))
+                                     PIN_MODE_ALTERNATE(9) | \
+                                     PIN_MODE_ALTERNATE(11) | \
+                                     PIN_MODE_OUTPUT(12) | \
+                                     PIN_MODE_ALTERNATE(13) | \
+                                     PIN_MODE_ALTERNATE(14))
 #define VAL_GPIOE_OTYPER            (PIN_OTYPE_PUSHPULL(3) | \
                                      PIN_OTYPE_OPENDRAIN(12))
 #define VAL_GPIOE_OSPEEDR           0xFFFFFFFF
@@ -277,7 +314,10 @@
 #define VAL_GPIOE_AFRL              (PIN_AFIO_AF(2, 5) | \
                                      PIN_AFIO_AF(5, 5) | \
                                      PIN_AFIO_AF(6, 5))
-#define VAL_GPIOE_AFRH              0x00000000
+#define VAL_GPIOE_AFRH              (PIN_AFIO_AF(9, 1) | \
+                                     PIN_AFIO_AF(11, 1) | \
+                                     PIN_AFIO_AF(13, 1) | \
+                                     PIN_AFIO_AF(14, 1))
 
 /*
  * GPIOF, GPIOG, GPIOH, GPIOI setup (all input floating).
