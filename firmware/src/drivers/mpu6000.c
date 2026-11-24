@@ -13,6 +13,7 @@
 #include "filters/filter_biquad.h"
 #include "safety/safety.h"
 #include "drivers/logger.h"
+#include "control/flight_controller.h"
 
 /*
  * SPI1 Configuration for MPU-6000 (Initial / Low-Speed Probe):
@@ -476,6 +477,10 @@ static THD_FUNCTION(FastSensorThread, arg) {
                                       ahrs_cur.anomaly_detected,
                                       1);
         }
+
+        /* Layer 4: Master Fast Inner Loop (Rate PID + Quad-X Mixer -> AUX 1-4 @ 1000Hz) */
+        const float gyro_body[3] = {gx_body, gy_body, gz_body};
+        flight_controller_update_fast_loop(gyro_body, NULL);
 
         /* 1000Hz Dual Raw & Filtered Gyro Blackbox Logging (Non-blocking) */
         if (logger_is_active()) {

@@ -33,6 +33,7 @@
 #include "estimation/ahrs/mahony_ahrs.h"
 #include "estimation/altitude/altitude_kf.h"
 #include "estimation/position/position_kf.h"
+#include "flight_controller.h"
 
 /*
  * FMU B/E LED Blinker Thread (PE12, Active LOW, Open-Drain).
@@ -236,6 +237,11 @@ int main(void) {
   pwm_aux_init();
 
   /*
+   * Initialize Master Closed-Loop Flight Controller (Layer 4 Pipeline).
+   */
+  flight_controller_init();
+
+  /*
    * Probe and initialize PX4IO Coprocessor (STM32F100) over USART6 at 1.5 Mbps.
    * Starts autonomous 50Hz PX4IO_Thread for non-blocking MAIN OUT and RC input handling.
    */
@@ -296,6 +302,22 @@ int main(void) {
 
     /* Update Flight Safety Supervisor & Arming State Machine */
     safety_update();
+
+    /*
+     * Update Master Flight Controller Outer Loop (50Hz):
+     * Reads RC sticks, runs Angle/Attitude P loop & Altitude Hold -> generates rates & thrust
+     */
+    rc_input_data_t rc_cur;
+    rc_input_get_data(&rc_cur);
+    ahrs_state_t ahrs_cur;
+    bool ahrs_cur_ok = mahony_ahrs_get_state(&ahrs_cur);
+    altitude_state_t alt_cur;
+    bool alt_cur_ok = altitude_kf_get_state(&alt_cur);
+    flight_controller_update_outer_loop(&rc_cur,
+                                        ahrs_cur_ok ? &ahrs_cur : NULL,
+                                        alt_cur_ok ? &alt_cur : NULL,
+                                        safety_is_armed(),
+                                        0.02f);
 
     if (mpu_status == MSG_OK) {
       /* Thread-safe atomic snapshot retrieval (< 100ns) */
@@ -590,14 +612,19 @@ int main(void) {
           /* Force External HMC5883L (GPS Mast) */
           if (ext_avail) {
             use_ext_mag = true;
+          } else if (int_avail) {
+            /* PX4 Conformance: Auto-failover to internal backup compass if external is offline */
+            use_int_mag = true;
           }
         } else if (mag_prio >= 1.9f && mag_prio <= 2.1f) {
           /* Force Internal IST8310 (Onboard) */
           if (int_avail) {
             use_int_mag = true;
+          } else if (ext_avail) {
+            use_ext_mag = true;
           }
         } else {
-          /* Auto fallback */
+          /* Auto fallback (PX4 Default: Priority based on availability) */
           if (ext_avail) {
             use_ext_mag = true;
           } else if (int_avail) {

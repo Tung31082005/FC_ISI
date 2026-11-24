@@ -52,7 +52,7 @@ void mahony_ahrs_init(const ahrs_config_t *config) {
     g_config.kp_mag                = 0.20f;    /* Proportional feedback gain for mag */
     g_config.ki_mag                = 0.01f;    /* Integral bias learning gain for mag */
     g_config.mag_nominal_gauss     = 0.44f;    /* Nominal Earth magnetic field in Gauss */
-    g_config.mag_gate_norm         = 0.35f;    /* 35% magnetic field anomaly window */
+    g_config.mag_gate_norm         = 0.60f;    /* 60% magnetic field window (indoor/bench friendly) */
   }
 
   mahony_ahrs_reset();
@@ -217,7 +217,7 @@ void mahony_ahrs_update_imu(float gx, float gy, float gz,
   float vz = 2.0f * (q1 * q1 + q2 * q2) - 1.0f;
 
   /* 2. Process Accelerometer Correction & Compute Soft Gate Weights */
-  float ex = 0.0f, ey = 0.0f, ez = 0.0f;
+  float ex = 0.0f, ey = 0.0f;
   float w_a = 0.0f;
   bool anomaly = false;
 
@@ -229,10 +229,11 @@ void mahony_ahrs_update_imu(float gx, float gy, float gz,
     float ay_n = ay * a_inv;
     float az_n = az * a_inv;
 
-    /* Tilt error: e_a = a_norm x v_up */
+    /* Tilt error: e_a = a_norm x v_up
+     * In aviation & PX4: Gravity vector only corrects Roll (ex) and Pitch (ey).
+     * ez from accelerometer is strictly omitted to prevent gravity noise from driving Yaw drift. */
     ex = ay_n * vz - az_n * vy;
     ey = az_n * vx - ax_n * vz;
-    ez = ax_n * vy - ay_n * vx;
 
     /* A. Soft Accel Gate: w_norm based on deviation from 1g */
     float delta_a = fabsf(a_mag - GRAVITY_MSS) / GRAVITY_MSS;
@@ -258,11 +259,9 @@ void mahony_ahrs_update_imu(float gx, float gy, float gz,
       g_gyro_bias[1] -= g_config.ki * ey * dt;
     }
 
-    /* Z-gyro bias learned from Mag Heading Error when available, or Accel if no mag */
+    /* Z-gyro bias learned strictly from Mag Heading Error when available (PX4 Conformance) */
     if (g_mag_w > 0.2f && omega_sq < bias_rate_limit_sq) {
       g_gyro_bias[2] -= g_config.ki_mag * g_mag_ez * dt;
-    } else if (w_a > 0.2f && omega_sq < bias_rate_limit_sq) {
-      g_gyro_bias[2] -= g_config.ki * ez * dt;
     }
 
     /* Clamp bias magnitude */
@@ -278,7 +277,7 @@ void mahony_ahrs_update_imu(float gx, float gy, float gz,
   /* 3. Correct Angular Velocity with Feedback and Bias */
   float wx_corr = gx - g_gyro_bias[0] + (w_a * g_config.kp * ex) + (g_mag_w * g_config.kp_mag * g_mag_ex);
   float wy_corr = gy - g_gyro_bias[1] + (w_a * g_config.kp * ey) + (g_mag_w * g_config.kp_mag * g_mag_ey);
-  float wz_corr = gz - g_gyro_bias[2] + (w_a * g_config.kp * ez) + (g_mag_w * g_config.kp_mag * g_mag_ez);
+  float wz_corr = gz - g_gyro_bias[2] + (g_mag_w * g_config.kp_mag * g_mag_ez);
 
   /* 4. Quaternion 1st-Order Kinematic Integration: q_dot = 0.5 * q (x) omega */
   float half_dt = 0.5f * dt;

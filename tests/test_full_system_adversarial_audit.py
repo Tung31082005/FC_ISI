@@ -46,8 +46,11 @@ ALL_TEST_MODULES = [
     ("Tầng 4.3: Attitude Controller Vòng Ngoài @ 250Hz", "test_attitude_controller.py"),
     ("Tầng 4.4: Quad-X Mixer & Dynamic Desaturation", "test_quad_mixer.py"),
     ("Tầng 4.5: Altitude Hold Controller @ 50Hz", "test_alt_hold_controller.py"),
+    ("Giai đoạn 4.B: Master Closed-Loop Flight Controller", "test_flight_controller_loop.py"),
+    ("Giai đoạn 4.B: Kiểm định Đối kháng Chuyên sâu (/code-ai-verify)", "test_flight_controller_adversarial_verify.py"),
     ("Đa luồng Concurrency: Heading Fusion", "test_concurrency_heading.py"),
     ("Đa luồng Concurrency: Safety & Logger DMA", "test_concurrency_safety.py"),
+    ("Thẩm định: Yaw Decoupling & Dual-Mag Failover", "test_yaw_drift_and_mag_fallback_verify.py"),
     ("Toàn hệ thống: System Adversarial Stress Audit", "test_system_adversarial_audit.py"),
 ]
 

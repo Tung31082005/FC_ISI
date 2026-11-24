@@ -106,6 +106,9 @@ typedef enum {
   PARAM_CAL_MAG0_YOFF,      /* Mag 0 Hard-Iron Y offset [Gauss] */
   PARAM_CAL_MAG0_ZOFF,      /* Mag 0 Hard-Iron Z offset [Gauss] */
 
+  /* Circuit Breakers (PX4 Standard) */
+  PARAM_CBRK_IO_SAFETY,     /* 22027=Disable physical safety button requirement */
+
   PARAM_COUNT
 } param_id_t;
 

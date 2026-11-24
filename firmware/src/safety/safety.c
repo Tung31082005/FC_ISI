@@ -13,6 +13,7 @@
 #include "rgbled.h"
 #include "buzzer.h"
 #include "logger.h"
+#include "param_mgr.h"
 #include "hrt.h"
 #include <string.h>
 #include <math.h>
@@ -28,12 +29,15 @@ static uint32_t arm_start_ms = 0;
 static mutex_t safety_mutex;
 
 static bool safety_check_prearm(safety_prearm_error_t *error_out) {
-  /* 1. Check physical safety switch */
-  px4io_status_t io;
-  px4io_get_status(&io);
-  if (!io.safety_off) {
-    if (error_out != NULL) *error_out = PREARM_ERR_SAFETY_LOCKED;
-    return false;
+  /* 1. Check physical safety switch (unless bypassed by CBRK_IO_SAFETY) */
+  bool bypass_safety = (param_get(PARAM_CBRK_IO_SAFETY) == 22027.0f);
+  if (!bypass_safety) {
+    px4io_status_t io;
+    px4io_get_status(&io);
+    if (!io.safety_off) {
+      if (error_out != NULL) *error_out = PREARM_ERR_SAFETY_LOCKED;
+      return false;
+    }
   }
 
   /* 2. Check IMU ready and healthy */
@@ -117,7 +121,7 @@ static void safety_disarm_internal(void) {
   pwm_aux_disarm_all();
 
   /* Return to READY or SAFE depending on safety button state */
-  if (safety_status.safety_switch_off) {
+  if (safety_status.safety_switch_off || (param_get(PARAM_CBRK_IO_SAFETY) == 22027.0f)) {
     safety_status.state = SAFETY_STATE_READY;
   } else {
     safety_status.state = SAFETY_STATE_SAFE;
@@ -191,7 +195,17 @@ void safety_update(void) {
 
   chMtxLock(&safety_mutex);
 
-  if (io.online) {
+  bool bypass_safety = (param_get(PARAM_CBRK_IO_SAFETY) == 22027.0f);
+  if (bypass_safety) {
+    if (!safety_status.safety_switch_off) {
+      safety_status.safety_switch_off = true;
+      prev_safety_off = true;
+      px4io_force_safety_off();
+      if (!safety_status.is_armed && safety_status.state == SAFETY_STATE_SAFE) {
+        safety_status.state = SAFETY_STATE_READY;
+      }
+    }
+  } else if (io.online) {
     bool cur_safety_off = io.safety_off;
     if (cur_safety_off != prev_safety_off) {
       prev_safety_off = cur_safety_off;
