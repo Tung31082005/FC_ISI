@@ -49,7 +49,10 @@
   - `test_serial_bidirectional.py`: Script kiểm tra đọc/ghi cổng COM ảo.
   - `test_safety_buzzer_adversarial.py`: Script kiểm tra chéo (Adversarial Test) an toàn logic.
   - `test_concurrency_simulation.py`: Bộ kiểm thử mô phỏng đa luồng tải cao, xung đột bus SPI/I2C, DMA và Deadlock.
-- `docs/`: Tài liệu báo cáo nghiên cứu và 22 nguồn học liệu từ NotebookLM.
+- `docs/`: Tài liệu báo cáo nghiên cứu và thiết kế kiến trúc:
+  - `LAYER3_ESTIMATION_ROADMAP.md`: Bản thiết kế chi tiết Tầng 3 (State Estimation & Sensor Fusion) gồm 4 cột mốc bay và 7 mục lớn.
+  - `PX4_VS_OUR_ARCHITECTURE_COMPARISON.md`: Báo cáo so sánh toàn diện giữa kiến trúc PX4 Autopilot và kiến trúc Flight-Controller (ChibiOS Native).
+  - 22 nguồn học liệu nghiên cứu chuyên sâu từ NotebookLM.
 - `scripts/`: Các script mô phỏng thuật toán không gian (Quaternion, Dynamics, Mahony AHRS, Cascaded PID).
 - `gcs/`: Trạm mặt đất hiệu năng cao Aero-Rust GCS (viết bằng Rust + eframe/egui 60FPS) thay thế hoàn toàn bản Web cũ:
   - Hiển thị CAD Airframe 2D/3D, Artificial Horizon PFD, La bàn Compass Rose, bộ lọc vi sai thời gian thực.
