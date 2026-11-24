@@ -4,19 +4,28 @@
 
 ---
 
-## 🏛️ 1. PHÂN TÍCH KIẾN TRÚC: MAHONY AHRS & INERTIAL NAV VS. PX4 FULL EKF2
+## 🏛️ 1. PHÂN TÍCH KIẾN TRÚC: MAHONY AHRS & INERTIAL NAV SO SÁNH VỚI PX4
 
-### 1.1. Lý do thực tế không dùng Full EKF2 (24 trạng thái) trên STM32F427
-- **Bản chất thuật toán:** PX4 EKF2 cập nhật tuần tự từng đại lượng vô hướng (scalar measurement updates) chứ không đảo ma trận hiệp phương sai kích thước $24 \times 24$, đồng thời áp dụng kỹ thuật cưỡng bức đối xứng (covariance symmetry enforcement) và kẹp cận phương sai để duy trì tính xác định dương trên số thực 32-bit. EKF2 đã chạy thành công trên STM32F4 nhiều năm.
-- **Rào cản chính trên hệ thống này:**
-  1. **Chi phí CPU & Flash:** EKF2 chiếm dụng $20\% - 35\%$ thời gian tính toán của Cortex-M4F và hàng chục kilobyte bộ nhớ Flash/RAM. Khi chạy đồng thời với Telemetry, Logger, USB CDC và các luồng điều khiển, ngân sách thời gian thực trở nên rất hạn hẹp.
-  2. **Độ phức tạp gỡ lỗi (Tuning Complexity):** Với hơn 40 tham số phương sai nhiễu $Q$ và $R$, việc hiệu chuẩn EKF2 trên phần cứng tự chế cực kỳ khó khăn; một tham số lệch chuẩn có thể khiến filter học sai bias cảm biến trong trạng thái bay động học cao.
-  3. **Kiến trúc phân tầng độc lập (Modular Decoupling):** Khi tách rời bộ ước lượng góc (AHRS) và bộ ước lượng độ cao/vị trí (Inertial Navigation), lỗi dữ liệu từ GPS hoặc khí áp kế (Baro) **không thể làm sụp đổ góc nghiêng Roll/Pitch**. Máy bay luôn duy trì được khả năng tự cân bằng trong mọi tình huống mất tín hiệu định vị.
+### 1.1. So sánh với Ngăn xếp PX4 Autopilot
+Trong ngăn xếp PX4:
+- Khi **không có GNSS**, PX4 chính thức khuyến nghị sử dụng mô đun `attitude_estimator_q` (bộ lọc bổ sung Quaternion $\text{SO}(3)$ tương tự Mahony) vì tính ổn định cao, không phụ thuộc vị trí và tải tính toán nhẹ.
+- Khi **có GNSS**, PX4 sử dụng `ekf2` (fuse scalar updates, tích phân delta-angle/velocity 200Hz, update EKF 100Hz).
+- **Lựa chọn cho dự án này:** 
+  - Ước lượng tư thế: **Mahony AHRS $\text{SO}(3)$** (kế thừa các tinh hoa từ `attitude_estimator_q`).
+  - Ước lượng độ cao: **Bộ lọc quán tính bổ sung bậc 3** (kế thừa từ `AP_InertialNav` / PX4 Altitude estimator).
+  - Ước lượng vị trí ngang: **Bộ lọc quán tính bổ sung 6 trạng thái** dung hợp trực tiếp vận tốc Doppler và vị trí GPS qua bộ đệm trễ Ring Buffer.
+  - Phân tầng độc lập (Modular Decoupling): Lỗi GPS hay Baro **không bao giờ ảnh hưởng đến góc Roll/Pitch**, bảo đảm máy bay luôn giữ vững thăng bằng.
 
-### 1.2. Lựa chọn kiến trúc: Mahony AHRS + Bộ lọc quán tính bổ sung (Inertial Nav)
-- **Ước lượng tư thế góc (Attitude):** Thuật toán Mahony AHRS hoạt động trên không gian nhóm quay $\text{SO}(3)$ bằng Quaternion, giải thuật PI bù trôi con quay, tải CPU $< 1.5\%$ trên Cortex-M4F.
-- **Ước lượng độ cao (Vertical):** Bộ lọc quán tính bổ sung bậc 3 (3rd-Order Complementary Filter) kết hợp gia tốc thẳng đứng $a_z$ (@ 1000 Hz) và độ cao khí áp kế (@ 50 Hz), tương tự kiến trúc `AP_InertialNav` của ArduPilot.
-- **Ước lượng vị trí ngang (Horizontal):** Bộ lọc quán tính bổ sung 6 trạng thái ($x, y, v_x, v_y, a_{\text{bias\_x}}, a_{\text{bias\_y}}$) dung hợp vận tốc Doppler GPS + tọa độ vị trí GPS với bộ đệm trễ Ring Buffer.
+### 1.2. Phân tách Hai Đường Dữ liệu Cảm biến (Data Path Separation)
+Khớp với kiến trúc module `sensors` của PX4, firmware phân tách rõ 2 luồng dữ liệu độc lập từ MPU-6000:
+1. **Đường điều khiển Rate PID (Rate Controller Path - Ưu tiên trễ tối thiểu):**
+   - Lấy dữ liệu Gyro ở tần số 1000 Hz.
+   - Đi qua DLPF phần cứng 188Hz ($1.9\text{ms}$) $\rightarrow$ Notch filter $150-200\text{Hz}$ ($\approx 0.5\text{ms}$) $\rightarrow$ PT1 $90\text{Hz}$ ($\approx 1.7\text{ms}$).
+   - **Tổng trễ chuỗi lọc:** $\le 4.1\text{ms}$.
+   - **Động cơ xuất qua AUX OUT 1-6:** Chạy trực tiếp qua Timer TIM1/TIM4 của STM32F427 với độ trễ ghi thanh ghi $\approx 6\text{ns}$ (không đi qua chip phụ PX4IO trễ $5.4\text{ms}$ như chân MAIN).
+2. **Đường ước lượng trạng thái (Estimator Path - Ưu tiên độ sạch và không méo pha):**
+   - **AHRS:** Sử dụng dữ liệu Gyro thô (hoặc chỉ qua DLPF phần cứng) tích lũy góc $\Delta\theta$ (Coning compensation), **không lấy Gyro sau chuỗi lọc PT1/Notch** để tránh trễ pha và méo dạng tích phân.
+   - **Gia tốc kế Accel cho AHRS & Độ cao:** Lọc qua bộ lọc bậc 2 Butterworth Transposed Direct Form II ở tần số $30\text{Hz}$ để triệt tiêu hoàn toàn sóng rung chấn $150-200\text{Hz}$, chống lỗi chỉnh lưu SRE.
 
 ---
 
@@ -48,7 +57,7 @@ Toàn bộ dự án tuân thủ nghiêm ngặt **chuẩn hàng không NED / FRD*
    - Cảm biến gia tốc kế MEMS đo phản lực bề mặt: $\mathbf{a}_{\text{measured}} = \mathbf{f}_b = \mathbf{a}_{\text{kinematic}} - \mathbf{R}^T \mathbf{g}_n$.
    - **Trạng thái nằm yên thăng bằng trên bàn:**
      - Gia tốc kế đọc: $\mathbf{a}_{\text{measured}} = [0, 0, -g]^T \approx [0, 0, -9.81\text{ m/s}^2]$ (Trục Z đo âm do phản lực nâng từ mặt bàn).
-     - Vector ước lượng hướng lên (ngược trọng lực) theo hệ thân: $\mathbf{v}_{\text{up}} = -\mathbf{R}^T [0, 0, 1]^T = [-R_{31}, -R_{32}, -R_{33}]^T$ (hướng về trục $-Z_b$).
+     - Vector ước lượng hướng lên (ngược trọng lực) theo hệ thân: $\mathbf{v}_{\text{up}} = -\mathbf{R}^T [0, 0, 1]^T = [-R_{31}, -R_{32}, -R_{33}]^T$ (hướng về $-Z_b$).
    - **Khử trọng lực trong hệ NED:**
      $$\mathbf{a}_n = \mathbf{R}(\mathbf{q}) \cdot \mathbf{a}_{\text{body}} + \begin{bmatrix} 0 \\ 0 \\ g \end{bmatrix}$$
      Khi nằm yên: $\mathbf{R} \cdot [0, 0, -g]^T + [0, 0, g]^T = [0, 0, 0]^T$ (Gia tốc thẳng đứng bằng đúng 0).
@@ -57,13 +66,13 @@ Toàn bộ dự án tuân thủ nghiêm ngặt **chuẩn hàng không NED / FRD*
 
 ## ⚠️ 3. BẢNG PHÒNG VỆ CÁC BẪY VẬT LÝ ĐỘNG HỌC
 
-| STT | Hiện tượng vật lý | Hậu quả thực tế | Giải pháp kỹ thuật chuẩn xác |
+| STT | Hiện tượng vật lý | Hậu quả thực tế | Giải pháp kỹ thuật chuẩn mực (PX4-Grade) |
 |---|---|---|---|
-| **1** | **Cua đồng điều phối (Coordinated Turn)** | Khi cua nghiêng $\theta$, lực nâng $1/\cos\theta \cdot g$ hướng dọc trục thân khiến gia tốc kế tưởng nhầm máy bay đang bằng phẳng. Nếu dùng cổng cứng rộng ($\delta_{\text{max}} = 0.35g$), ở góc $30^\circ$ Mahony vẫn tin Accel $80\%$, kéo sụp góc roll ước lượng về $0^\circ$ chỉ trong $2.5\text{s}$. | **Thu hẹp cổng gia tốc & Giảm tin theo tốc độ quay:**<br>- Thu hẹp $\delta_{\text{max}} = 0.12g$ (cửa sổ $0.88g - 1.12g$).<br>- Hệ số suy giảm theo con quay: $w_{\omega} = \frac{1}{1 + (\|\mathbf{\omega}\| / \omega_{\text{th}})^2}$ với $\omega_{\text{th}} = 50^\circ/\text{s}$.<br>- Trọng số tổng hợp: $w_a = w_{\text{mag}} \cdot w_{\omega}$.<br>- Dài hạn: Bù gia tốc hướng tâm bằng $\mathbf{a}_{\text{centripetal}} = \mathbf{v}_{\text{GPS}} \times \mathbf{\omega}$. |
-| **2** | **Nhiễu từ trường làm méo góc Roll/Pitch** | Nếu dùng tích có hướng 3D đầy đủ $\mathbf{m} \times \mathbf{w}$, dị thường từ hoặc dòng động cơ sẽ làm lệch cả góc cân bằng Roll và Pitch của máy bay. | **Chiếu sai số từ trường lên mặt phẳng ngang (Heading-Only Correction):**<br>- Sai số từ trường $\mathbf{e}_m$ được chiếu trực tiếp lên trục thẳng đứng thân máy: $e_{\text{yaw}} = (\mathbf{m}_{\text{norm}} \times \mathbf{w}) \cdot \mathbf{v}_{\text{up}}$.<br>- La bàn **CHỈ** sửa sai số trục Yaw qua gain riêng ($K_{p, \text{yaw}}, K_{i, \text{yaw}}$). |
-| **3** | **Độ trễ pha cảm biến GPS ($100\text{ms} - 200\text{ms}$)** | Dữ liệu vị trí/vận tốc từ GPS phản ánh trạng thái của quá khứ. Nếu trừ trực tiếp vào trạng thái hiện tại sẽ làm dao động điều khiển vị trí. | **Ring Buffer đồng bộ trễ quán tính (Delayed Observation Matching):**<br>- Lưu vector trạng thái quán tính vào Ring Buffer (độ dài 250ms @ 50Hz).<br>- Dựa vào timestamp MCU khi nhận gói tin UBX trừ độ trễ hiệu chuẩn ($\approx 120\text{ms}$), tua ngược Ring Buffer tìm trạng thái tương ứng để tính innovation. |
-| **4** | **Hiệu ứng mặt đất (Ground Effect) & Gió quẩn** | Khi hạ cánh cách đất $< 0.5\text{m}$, luồng gió cánh quạt đập đất dội ngược vào buồng khí áp kế tạo áp suất cao giả tạo $\rightarrow$ Baro báo drone "tụt sâu", FC tự bơm ga làm nảy tưng tưng. | **Máy trạng thái bay (Flight State Machine) & Cửa sổ Ground Effect:**<br>- Trạng thái `LANDING_DESCENT`: khi phi công hạ ga liên tục và độ cao dự đoán sát sàn, tự động giảm tần số tự nhiên $\omega_0$ của bộ lọc độ cao (từ $1.5\text{ rad/s}$ xuống $0.5\text{ rad/s}$), tin vào quán tính để tiếp đất êm. |
-| **5** | **Rung chấn vượt ngưỡng (Clipping & SRE)** | Rung cơ học bão hòa $\pm 16g$ cắt đỉnh sóng sin, sinh sai số chỉnh lưu (Sensor Rectification Error) tạo gia tốc ảo hút drone bay vọt lên trời. | **Giám sát Clipping & Tăng độ tin cậy Baro:**<br>- Đếm số mẫu bão hòa $|\text{raw}| \ge 32760$. Nếu vượt $> 10\text{ mẫu/s}$: cảnh báo rung đỏ, tạm giảm tin cậy của Accel Z và hạ $\omega_0$ bộ lọc độ cao để bám theo Baro. |
+| **1** | **Cua đồng điều phối (Coordinated Turn)** | Khi cua nghiêng $\theta$, lực nâng $1/\cos\theta \cdot g$ hướng dọc trục thân khiến gia tốc kế tưởng nhầm máy bay đang bằng phẳng. Nếu cổng rộng ($\delta_{\text{max}} = 0.35g$), ở góc $30^\circ$ Mahony vẫn tin Accel $80\%$, kéo sụp góc roll ước lượng chỉ trong $2.5\text{s}$. | **Thu hẹp cổng gia tốc & Cổng con quay:**<br>- Thu hẹp $\delta_{\text{max}} = 0.12g$ (dải $0.88g - 1.12g$).<br>- Hệ số suy giảm theo con quay: $w_{\omega} = \frac{1}{1 + (\|\mathbf{\omega}\| / \omega_{\text{th}})^2}$ ($\omega_{\text{th}} = 50^\circ/\text{s}$).<br>- Trọng số tổng hợp: $w_a = w_{\text{norm}} \cdot w_{\omega}$.<br>- Khi có GPS: Trừ gia tốc hướng tâm $\mathbf{a}_{\text{centripetal}} = \mathbf{\omega} \times \mathbf{v}_{\text{body}}$ (với $\mathbf{v}_{\text{body}} = \mathbf{R}^T \mathbf{v}_{\text{NED}}$). |
+| **2** | **Nhiễu từ trường làm méo góc Roll/Pitch** | Nếu dùng tích có hướng 3D đầy đủ $\mathbf{m} \times \mathbf{w}$, dị thường từ hoặc dòng động cơ sẽ làm lệch cả góc cân bằng Roll và Pitch của máy bay. | **Chiếu sai số từ trường lên trục đứng thân máy (Heading-Only Correction):**<br>- Sai số góc Yaw: $e_{\text{yaw}} = (\mathbf{m}_{\text{norm}} \times \mathbf{w}) \cdot \mathbf{v}_{\text{up}}$.<br>- Vector sai số chiếu: $\mathbf{e}_m = e_{\text{yaw}} \cdot \mathbf{v}_{\text{up}}$.<br>- Tích lũy vector bias 3D: $\mathbf{b}_{\text{gyro}} \leftarrow \mathbf{b}_{\text{gyro}} + K_{i, \text{yaw}} \cdot \mathbf{e}_m \cdot \Delta t$. |
+| **3** | **Độ trễ pha cảm biến GPS ($100\text{ms} - 120\text{ms}$)** | Dữ liệu vị trí/vận tốc từ GPS phản ánh trạng thái của quá khứ. Nếu trừ trực tiếp vào trạng thái hiện tại sẽ làm dao động điều khiển vị trí. | **Ring Buffer đồng bộ trễ quán tính (Delayed Observation Matching):**<br>- Lưu vector trạng thái quán tính vào Ring Buffer (độ dài 250ms @ 50Hz).<br>- Timestamp nhận byte cuối trừ trễ truyền thông đã đo ($\approx 120\text{ms}$), tua ngược Ring Buffer để tính innovation. |
+| **4** | **Hiệu ứng mặt đất (Ground Effect) & Gió quẩn** | Khi hạ cánh cách đất $< 0.5\text{m}$, luồng gió cánh quạt đập đất dội ngược tạo áp suất cao giả tạo $\rightarrow$ Baro báo drone "tụt sâu", FC tự bơm ga làm nảy tưng tưng. | **Vùng chết một chiều (One-sided Deadzone) & Máy trạng thái tiếp đất:**<br>- Điều kiện vào `LANDING_DESCENT`: Vận tốc đi xuống $v_z > 0.3\text{m/s}$, vận tốc ngang $v_{xy} < 0.5\text{m/s}$, độ cao ước lượng $z < 1.0\text{m}$, Throttle $< 30\%$.<br>- Khi cờ tiếp đất tích cực: Áp dụng vùng chết một chiều (One-sided deadzone) bỏ qua các innovation âm của Baro (áp suất cao giả tạo), giữ nguyên khả năng nhận biết khi rơi thật. |
+| **5** | **Rung chấn vượt ngưỡng (Clipping & SRE)** | Rung cơ học bão hòa $\pm 16g$ cắt đỉnh sóng sin, sinh sai số chỉnh lưu (Sensor Rectification Error) tạo gia tốc ảo hút drone bay vọt lên trời. | **Giám sát Clipping & Tăng độ tin cậy Baro:**<br>- Đếm số mẫu bão hòa $|\text{raw}| \ge 32760$. Nếu vượt $> 10\text{ mẫu/s}$: cảnh báo rung đỏ.<br>- **Tăng tần số tự nhiên $\omega_0$ của bộ lọc độ cao** (từ $1.5\text{ rad/s} \rightarrow 3.0\text{ rad/s}$) để tăng trọng số hiệu chỉnh của Baro, bớt phụ thuộc vào gia tốc kế đang bị nhiễu. |
 
 ---
 
@@ -73,8 +82,8 @@ Toàn bộ dự án tuân thủ nghiêm ngặt **chuẩn hàng không NED / FRD*
 ┌────────────────────────────────────────────────────────────────────────┐
 │ CỘT MỐC 1: BAY CHẾ ĐỘ ACRO / RATE (Thủ công FPV)                        │
 │ • Hoàn thành:                                                          │
-│   - Mục 1: Toán Quaternion, Fast Math (DWT cycle count).              │
-│   - Mục 2: Chuỗi lọc Gyro độ trễ thấp (< 4.2ms) cho vòng Rate.         │
+│   - Mục 1: Toán Quaternion, Fast Math (FPU hardware VSQRT).           │
+│   - Mục 2: Chuỗi lọc Gyro trễ thấp (< 4.2ms) xuất PWM qua AUX 1-6.    │
 │   - Mục 7: High-rate Blackbox Logging (Gyro thô & lọc @ 1000Hz).       │
 │   - Hiệu chuẩn: Bias tĩnh Gyro 1000 mẫu khi boot.                     │
 │   - Safety: Failsafe mất sóng RC (Kill Switch), Watchdog mất ngắt IMU. │
@@ -87,13 +96,15 @@ Toàn bộ dự án tuân thủ nghiêm ngặt **chuẩn hàng không NED / FRD*
 ┌────────────────────────────────────────────────────────────────────────┐
 │ CỘT MỐC 2: BAY CHẾ ĐỘ ANGLE / STABILIZE (Tự giữ thăng bằng)            │
 │ • Hoàn thành:                                                          │
-│   - Mục 3: Mahony AHRS đồng bộ IMU @ 1000Hz, Soft Accel Gate + |ω|.   │
-│   - Mục 4: La bàn ngoài trên cột cắm, chỉ sửa Yaw, bù từ thiên WMM.    │
+│   - Mục 3: Mahony AHRS đồng bộ IMU @ 1000Hz, Soft Accel Gate + |ω|,    │
+│     cổng khóa học bias con quay (|ω| < 10°/s), khôi phục khi số hỏng.  │
+│   - Mục 4: Khởi tạo tư thế qua DCM trực tiếp, La bàn ngoài trên cột cắm,│
+│     chỉ sửa Yaw, bù từ thiên WMM, bù dòng CompassMot.                  │
 │   - Hiệu chuẩn: Accel 6 hướng và La bàn 3D Ellipsoid Fit.             │
-│   - Safety: Ngắt động cơ góc lật > 60° (chỉ trong chế độ Angle),       │
+│   - Safety: Ngắt động cơ góc lật > 60° (debounce 500ms, kiểm tra rung),│
 │     Phát hiện dị thường từ trường (Mag Anomaly Rejection).            │
 │ • Kiểm chứng: PFD Horizon trên GCS nghiêng chuẩn 1:1 theo bo mạch;     │
-│   test cua đồng điều trên log SITL không bị tụt góc chân trời.         │
+│   Replay log SITL cua đồng điều không bị tụt góc chân trời.            │
 └────────────────────────────────────────────────────────────────────────┘
                                  │
                                  ▼
@@ -101,7 +112,7 @@ Toàn bộ dự án tuân thủ nghiêm ngặt **chuẩn hàng không NED / FRD*
 │ CỘT MỐC 3: BAY CHẾ ĐỘ ALTITUDE HOLD (Giữ độ cao tự động)               │
 │ • Hoàn thành:                                                          │
 │   - Mục 5: Khử trọng lực NED, Bộ lọc quán tính bổ sung 3-State         │
-│     (gain chuẩn hóa nhân Δt_baro), cửa sổ Ground Effect hạ ω0.        │
+│     (gain chuẩn hóa nhân Δt_baro), vùng chết Ground Effect.            │
 │   - Failsafe: Mất Baro tự động chuyển về chế độ Angle cảnh báo pilot. │
 │ • Kiểm chứng: Nâng hạ FC bằng tay, độ cao z và vz bám mượt mà,         │
 │   sai số tĩnh < 0.15m, tiếp đất không bị nảy tưng.                     │
@@ -114,8 +125,8 @@ Toàn bộ dự án tuân thủ nghiêm ngặt **chuẩn hàng không NED / FRD*
 │   - Mục 6: Đổi tọa độ Lat/Lon (int32) sang NED phẳng mét,              │
 │     bộ lọc quán tính ngang 6 trạng thái (dung hợp vận tốc Doppler),   │
 │     đệm trễ Ring Buffer GPS, reset innovation khi lệch > 2s.           │
-│   - Failsafe: Mất GPS/HDOP cao -> Chuyển ngay sang Alt-Hold/Land,      │
-│     TUYỆT ĐỐI KHÔNG tự tiện kích hoạt Return-to-Home khi thiếu GPS!    │
+│   - Failsafe: Mất GPS (hAcc > 2.5m, sAcc > 0.5m/s) -> Chuyển ngay sang │
+│     Alt-Hold hoặc Descend, TUYỆT ĐỐI KHÔNG tự tiện kích hoạt RTH!      │
 │ • Kiểm chứng: Drone tự treo ổn định trong vùng bán kính < 1.0m ngoài trời.│
 └────────────────────────────────────────────────────────────────────────┘
 ```
@@ -141,21 +152,25 @@ Toàn bộ dự án tuân thủ nghiêm ngặt **chuẩn hàng không NED / FRD*
   2(q_1 q_2 + q_0 q_3) & 1 - 2(q_1^2 + q_3^2) & 2(q_2 q_3 - q_0 q_1) \\
   2(q_1 q_3 - q_0 q_2) & 2(q_2 q_3 + q_0 q_1) & 1 - 2(q_1^2 + q_2^2)
   \end{bmatrix}$$
+- [ ] **Cơ chế phòng vệ số học (Quaternion Sanity & Recovery):**
+  - Kiểm tra tính hợp lệ số học: nếu phát hiện $\text{isnan}(\mathbf{q})$ hoặc $\|\mathbf{q}\| < 10^{-4}$:
+    - Khôi phục lại trạng thái quaternion hợp lệ gần nhất (`last_valid_q`).
+    - Xóa vector bias con quay về $0$.
+    - Bật cờ cảnh báo `ESTIMATOR_NUMERICAL_RECOVERY`.
 
-#### 1.2. Thư viện Số Học Nhanh & Đánh Giá Hiệu Năng (`fast_math.h/.c`)
-- [ ] **Khai thác FPU phần cứng:**
-  - Cortex-M4F có tập lệnh phần cứng `VSQRT.F32` (14 chu kỳ clock $= 0.083\mu s$).
-  - Bật `-fno-math-errno` trong Makefile để `sqrtf(x)` dịch trực tiếp thành `VSQRT.F32`, đạt độ chính xác tuyệt đối mà tốc độ cực nhanh.
+#### 1.2. Thư viện Số Học Nhanh & Khai thác Phần cứng (`fast_math.h/.c`)
+- [ ] **Khai thác FPU phần cứng Cortex-M4F:**
+  - Bật `-fno-math-errno` trong Makefile để `sqrtf(x)` dịch trực tiếp thành lệnh phần cứng `VSQRT.F32` (14 cycles $= 0.083\mu s$).
 - [ ] **Fast Atan2:** Xấp xỉ đa thức đạt sai số tuyệt đối $< 0.05^\circ$.
-- [ ] **Cờ kiểm tra trình biên dịch:** Bật `-Wdouble-promotion` trong Makefile (kèm ép kiểu `(double)` tường minh trong các lệnh log `printf`) để ngăn chặn hoàn toàn ép kiểu double ngầm.
+- [ ] **Bảo vệ ép kiểu:** Bật `-Wdouble-promotion` trong Makefile (kèm ép kiểu `(double)` tường minh trong các lệnh log `printf`).
 
 ---
 
 ### MỤC LỚN 2: BỘ LỌC TÍN HIỆU CẢM BIẾN TIỀN XỬ LÝ (`firmware/src/filters/`)
 
 #### 2.1. Phân tách hai chuỗi lọc độc lập (Rate vs Estimation)
-1. **Chuỗi lọc Gyro cho Rate PID (Tối thiểu hóa trễ pha, mục tiêu trễ $\le 4.2\text{ms}$):**
-   - **Phần cứng DLPF MPU-6000:** `CONFIG = 0x01` (DLPF Gyro 188Hz, trễ $1.9\text{ms}$; Accel 188Hz, trễ $2.0\text{ms}$ theo datasheet).
+1. **Chuỗi lọc Gyro cho Rate PID (Tối thiểu hóa trễ pha, mục tiêu trễ $\le 4.1\text{ms}$):**
+   - **Phần cứng DLPF MPU-6000:** `CONFIG = 0x01` (DLPF Gyro 188Hz, trễ $1.9\text{ms}$; Accel 188Hz, trễ $2.0\text{ms}$).
    - **Bộ lọc Notch tĩnh/động (`filter_notch.h/.c`):** Triệt tiêu dải rung cánh quạt $150 - 200\text{Hz}$ (trễ $\approx 0.5\text{ms}$).
    - **Bộ lọc PT1 nhẹ (`filter_pt1.h/.c`):** Tần số cắt $90\text{Hz}$ ($\tau \approx 1.7\text{ms}$).
    - *Tổng trễ nhóm Gyro:* $1.9 + 0.5 + 1.7 = 4.1\text{ms}$ (Bỏ qua Biquad ở vòng Rate để bảo toàn pha).
@@ -174,7 +189,7 @@ Toàn bộ dự án tuân thủ nghiêm ngặt **chuẩn hàng không NED / FRD*
 #### 3.1. Đồng bộ luồng và Quản lý thời gian
 - [ ] **Kiến trúc luồng:** ISR ngắt EXTI15 DRDY (1000Hz) chỉ ghi nhận timestamp phần cứng `hrt_micros` và phát tín hiệu semaphore giải phóng luồng `FastAHRSThread` (ưu tiên `HIGHPRIO`). **Tuyệt đối không chạy toán Mahony trong ISR**.
 - [ ] **Đồng hồ vi giây phần cứng:** Sử dụng Timer phần cứng 32-bit (`TIM5` @ 1MHz) chống tràn trong 71 phút, có cơ chế kẹp thời gian bất thường ($0.5\text{ms} < \Delta t < 5.0\text{ms}$).
-- [ ] **Tần số thực thi:** Chạy ở **1000 Hz** (hoặc 500 Hz có tích lũy Delta-Angle, không vứt bỏ mẫu Gyro).
+- [ ] **Nguồn dữ liệu Gyro cho AHRS:** Tích lũy góc quay $\Delta\theta$ từ Gyro thô (hoặc qua DLPF 188Hz), **không lấy Gyro sau PT1/Notch** để bảo toàn dạng sóng thực.
 
 #### 3.2. Thuật toán Mahony AHRS trên hệ trục NED/FRD (`mahony_ahrs.h/.c`)
 1. **Dự báo vector hướng lên lý thuyết (ngược trọng lực):**
@@ -183,48 +198,59 @@ Toàn bộ dự án tuân thủ nghiêm ngặt **chuẩn hàng không NED / FRD*
    $\mathbf{e}_a = \mathbf{a}_{\text{norm}} \times \mathbf{v}_{\text{up}}$.
 3. **Cổng trọng số kép (Soft Accel Gate + Con quay):**
    - $\delta_a = |\|\mathbf{a}\| - g| / g$.
-   - $w_{\text{mag}} = \text{clamp}\left(1.0f - \left(\frac{\delta_a}{0.12f}\right)^2, 0.0f, 1.0f\right)$.
+   - $w_{\text{norm}} = \text{clamp}\left(1.0f - \left(\frac{\delta_a}{0.12f}\right)^2, 0.0f, 1.0f\right)$.
    - $w_{\omega} = \frac{1.0f}{1.0f + (\|\mathbf{\omega}\| / 0.87f)^2}$ ($0.87\text{ rad/s} \approx 50^\circ/\text{s}$).
-   - $w_a = w_{\text{mag}} \cdot w_{\omega}$.
-4. **Hiệu chỉnh PI bù trôi Gyro (Sửa đúng dấu hồi tiếp âm):**
-   - Nếu $w_a > 0.2f$: tích lũy sai số bias:
+   - $w_a = w_{\text{norm}} \cdot w_{\omega}$.
+4. **Hiệu chỉnh PI bù trôi Gyro (Tích hợp cổng khóa học bias $\|\mathbf{\omega}\| < 10^\circ/\text{s}$):**
+   - **Cổng học bias nghiêm ngặt:** Chỉ tích lũy bias khi máy bay bay tương đối tĩnh:
+     $$\text{Nếu } (w_a > 0.2f) \text{ VÀ } (\|\mathbf{\omega}\| < 0.175\text{ rad/s} \approx 10^\circ/\text{s}):$$
      $$\mathbf{b}_{\text{gyro}} \leftarrow \mathbf{b}_{\text{gyro}} + K_i \cdot \mathbf{e}_a \cdot \Delta t$$
-   - Giới hạn tích phân: $\|\mathbf{b}_{\text{gyro}}\| \le \text{BIAS\_MAX}$ ($2.0^\circ/\text{s}$).
+   - Giới hạn tích phân: $\|\mathbf{b}_{\text{gyro}}\| \le \text{BIAS\_MAX}$ ($2.0^\circ/\text{s} \approx 0.035\text{ rad/s}$).
    - Con quay đã hiệu chỉnh:
      $$\mathbf{\omega}_{\text{corr}} = \mathbf{\omega}_{\text{gyro}} + w_a K_p \mathbf{e}_a + \mathbf{b}_{\text{gyro}}$$
 5. **Cập nhật Quaternion bậc 1:**
    $$\mathbf{q}_{k} = \mathbf{q}_{k-1} + \frac{1}{2} \mathbf{q}_{k-1} \otimes \begin{bmatrix} 0 \\ \mathbf{\omega}_{\text{corr}} \end{bmatrix} \Delta t$$
    $$\mathbf{q}_{k} \leftarrow \text{normalize}(\mathbf{q}_{k})$$
-- [ ] **Tham số khởi điểm:** $K_p = 0.5f, K_i = 0.01f$.
+- [ ] **Tham số khởi điểm chuẩn PX4:** $K_p = 0.2f - 0.5f, K_i = 0.02f$.
 
 #### 3.3. Truy xuất an toàn đa luồng (Seqlock / Double-Buffer)
-- [ ] Triển khai Seqlock 32-bit sequence counter để luồng PID và Telemetry copy struct mà không bị torn read, không cần Mutex.
+- [ ] Triển khai Seqlock 32-bit sequence counter trong struct `ahrs_state_t`.
+- [ ] **Tích hợp các cờ hợp lệ (Health & Validity Flags):**
+  - `attitude_valid`, `altitude_valid`, `position_valid`.
+  - Độ không đảm bảo vị trí: `eph` (horizontal uncertainty), `epv` (vertical uncertainty).
 
 ---
 
 ### MỤC LỚN 4: LA BÀN NGOÀI & KHÓA HƯỚNG BAY (COMPASS & HEADING FUSION)
 
-#### 4.1. Khởi tạo tư thế ban đầu đúng dấu hệ NED/FRD
-- [ ] Khi khởi động nằm yên trên bàn ($a_x = 0, a_y = 0, a_z = -g$):
-  $$\phi_0 = \text{atan2}(-a_y, -a_z)$$
-  $$\theta_0 = \text{atan2}(a_x, \sqrt{a_y^2 + a_z^2})$$
-  (Kết quả $\phi_0 = 0^\circ, \theta_0 = 0^\circ$ chuẩn xác tuyệt đối, loại bỏ lỗi quay ngược $180^\circ$).
-- [ ] Tính $\psi_0$ từ la bàn ngoài sau khi bù nghiêng theo $\phi_0, \theta_0$ và khởi tạo thẳng vào $\mathbf{q}_0$.
+#### 4.1. Khởi tạo tư thế trực tiếp qua ma trận DCM (Không qua Euler)
+- [ ] Kiểm tra điều kiện đứng yên (Zero Motion Check: $\|\mathbf{\omega}\| < 1^\circ/\text{s}$ và $|\|\mathbf{a}\| - g| < 0.05g$).
+- [ ] Xây dựng trực tiếp 3 cột ma trận quay $\mathbf{R}_0$ từ vector gia tốc $-\mathbf{a}_{\text{norm}}$ và vector la bàn $\mathbf{m}_{\text{norm}}$:
+  $$\mathbf{Z}_b = -\mathbf{a}_{\text{norm}}$$
+  $$\mathbf{Y}_b = \text{normalize}(\mathbf{Z}_b \times \mathbf{m}_{\text{norm}})$$
+  $$\mathbf{X}_b = \mathbf{Y}_b \times \mathbf{Z}_b$$
+  Sau đó chuyển trực tiếp sang $\mathbf{q}_0$, loại bỏ hoàn toàn điểm kỳ dị Euler lúc khởi tạo.
 
 #### 4.2. Hiệu chuẩn Cảm biến (Calibration Suite)
 - [ ] **Hiệu chuẩn tĩnh Gyro Bias lúc boot:** Thu thập 1000 mẫu trong 2 giây khi khởi động để triệt tiêu zero-rate tolerance ($\pm 20^\circ/\text{s}$).
 - [ ] **Hiệu chuẩn Accel 6 hướng:** Tìm scale factor và offset cho từng trục.
 - [ ] **Hiệu chuẩn La bàn 3D (Ellipsoid Fit):** Thuật toán bình phương tối thiểu tìm Hard-iron và Soft-iron scale matrix lưu vào FRAM.
 
-#### 4.3. Dung hợp từ trường chỉ sửa góc Yaw & Ước lượng Gyro Z Bias
+#### 4.3. Dung hợp từ trường chỉ sửa góc Yaw & Cập nhật Vector Bias 3D
 - [ ] Vector tham chiếu chuẩn Bắc - Dưới: $\mathbf{b} = [\sqrt{h_x^2 + h_y^2}, 0, h_z]^T$.
 - [ ] Vector từ trường dự kiến theo thân máy: $\mathbf{w} = \mathbf{R}^T(\mathbf{q}) \cdot \mathbf{b}$.
-- [ ] **Chiếu sai số lên trục Z:**
+- [ ] **Sai số góc Yaw:**
   $$e_{\text{yaw}} = (\mathbf{m}_{\text{norm}} \times \mathbf{w}) \cdot \mathbf{v}_{\text{up}}$$
-- [ ] Hiệu chỉnh riêng cho trục Yaw:
-  $$b_{\text{gyro, z}} \leftarrow b_{\text{gyro, z}} + K_{i, \text{yaw}} \cdot e_{\text{yaw}} \cdot \Delta t$$
-  $$\mathbf{\omega}_{\text{corr}} \leftarrow \mathbf{\omega}_{\text{corr}} + (K_{p, \text{yaw}} \cdot e_{\text{yaw}}) \cdot \mathbf{v}_{\text{up}} + \begin{bmatrix} 0 \\ 0 \\ b_{\text{gyro, z}} \end{bmatrix}$$
-- [ ] **Mag Anomaly Rejection:** Nếu độ lớn $\|\mathbf{m}\|$ lệch $> 25\%$ hoặc góc nghiêng từ trường (Dip Angle) lệch $> 10^\circ$ so với bảng tra WMM $\rightarrow$ Ngắt la bàn, giữ hướng bằng Gyro thuần túy.
+- [ ] **Vector sai số chiếu lên hệ thân 3D:** $\mathbf{e}_m = e_{\text{yaw}} \cdot \mathbf{v}_{\text{up}}$.
+- [ ] **Cập nhật hiệu chỉnh Yaw và tích lũy vector bias:**
+  $$\mathbf{b}_{\text{gyro}} \leftarrow \mathbf{b}_{\text{gyro}} + K_{i, \text{yaw}} \cdot \mathbf{e}_m \cdot \Delta t$$
+  $$\mathbf{\omega}_{\text{corr}} \leftarrow \mathbf{\omega}_{\text{corr}} + K_{p, \text{yaw}} \cdot \mathbf{e}_m$$
+  (Khởi điểm: $K_{p, \text{yaw}} = 0.1f, K_{i, \text{yaw}} = 0.01f$).
+- [ ] **Mag Anomaly Rejection (Kiểm tra cường độ & độ nghiêng WMM):**
+  - So sánh cường độ $\|\mathbf{m}\|$ với WMM: cho phép lệch $\le 0.2\text{ Gauss}$.
+  - So sánh góc nghiêng từ trường (Dip angle): cho phép lệch $\le 20^\circ$.
+  - Nếu chưa có GPS: Sử dụng giá trị trung bình định cấu hình trong FRAM.
+  - Khi từ thiên thay đổi: Xoay thẳng Quaternion (quaternion correction) để không làm tăng vọt bias con quay.
 - [ ] **CompassMot:** Quy trình đo dòng pin $I_{\text{batt}}$ từ $0-100\%$ ga trên giá thử để xác định vector $\mathbf{K}_{\text{mot}}$.
 
 ---
@@ -237,7 +263,7 @@ Toàn bộ dự án tuân thủ nghiêm ngặt **chuẩn hàng không NED / FRD*
   Khi nằm yên: $a_{z, n} = 0$. Gia tốc hướng lên: $a_{\text{up}} = -a_{z, n}$.
 
 #### 5.2. Bộ lọc quán tính bổ sung 3 trạng thái (Gain nhân $\Delta t_{\text{baro}}$ chuẩn xác)
-- [ ] **Vector trạng thái:** $\mathbf{x} = [z, v_z, a_{\text{bias}}]^T$ (trong đó $z$ là độ cao theo trục NED, hướng xuống đất).
+- [ ] **Vector trạng thái:** $\mathbf{x} = [z, v_z, a_{\text{bias}}]^T$ ($z$ là độ cao theo trục NED, hướng xuống đất).
 - [ ] **Dự báo quán tính (Predict @ 1000 Hz):**
   $$a_{\text{corr}} = a_{z, n} - a_{\text{bias}}$$
   $$z_{k} = z_{k-1} + v_{z, k-1} \Delta t + \frac{1}{2} a_{\text{corr}} \Delta t^2$$
@@ -252,8 +278,11 @@ Toàn bộ dự án tuân thủ nghiêm ngặt **chuẩn hàng không NED / FRD*
   - **Hệ số Gain theo tần số tự nhiên $\omega_0 = 1.5\text{ rad/s}$:**
     $$K_1 = 3\omega_0 = 4.5, \quad K_2 = 3\omega_0^2 = 6.75, \quad K_3 = \omega_0^3 = 3.375$$
 
-#### 5.3. Cửa sổ Ground Effect & Máy trạng thái tiếp đất
-- [ ] Trong trạng thái máy bay đang hạ cánh (`LANDING_DESCENT` với ga thấp liên tục), kích hoạt cửa sổ Ground Effect: đồng bộ giảm $\omega_0$ từ $1.5\text{ rad/s}$ xuống $0.5\text{ rad/s}$ (cả 3 gain $K_1, K_2, K_3$ đều giảm đồng bộ) để chống hiện tượng nảy máy bay.
+#### 5.3. Vùng chết một chiều chống Ground Effect & Máy trạng thái tiếp đất
+- [ ] Điều kiện kích hoạt `LANDING_DESCENT`: Vận tốc đi xuống $v_z > 0.3\text{m/s}$, vận tốc ngang $v_{xy} < 0.5\text{m/s}$, độ cao ước lượng $z < 1.0\text{m}$, Throttle $< 30\%$.
+- [ ] **Áp dụng vùng chết một chiều (One-sided deadzone):**
+  - Nếu $\tilde{z} < 0$ (Baro báo tụt sâu hơn do quẩn gió tăng áp suất): bỏ qua hoặc kẹp ngưỡng sai số $\tilde{z} = \max(\tilde{z}, -\text{DEADZONE})$.
+  - Nếu $\tilde{z} \ge 0$ (Baro báo rơi thật): cập nhật bình thường.
 
 ---
 
@@ -265,6 +294,7 @@ Toàn bộ dự án tuân thủ nghiêm ngặt **chuẩn hàng không NED / FRD*
   $$x_{\text{North}} = (\text{Lat} - \text{Lat}_0) \cdot 10^{-7} \cdot \frac{\pi}{180} \cdot R_{\text{earth}}$$
   $$y_{\text{East}} = (\text{Lon} - \text{Lon}_0) \cdot 10^{-7} \cdot \frac{\pi}{180} \cdot R_{\text{earth}} \cdot \cos(\text{Lat}_0)$$
 - [ ] Trích xuất trực tiếp vận tốc Doppler Bắc/Đông ($v_{\text{N, gps}}, v_{\text{E, gps}}$) từ gói tin `UBX-NAV-PVT` (chính xác hơn vi phân vị trí rất nhiều).
+- [ ] **Kiểm tra chất lượng chuẩn PX4:** Yêu cầu `hAcc < 2.5m`, `sAcc < 0.5m/s`, số vệ tinh $\ge 8$ từ `UBX-NAV-PVT` thay cho HDOP thô.
 
 #### 6.2. Bộ lọc quán tính ngang 6 trạng thái & Ring Buffer bù trễ GPS
 - [ ] **Vector trạng thái ngang:** $\mathbf{x}_{\text{horiz}} = [x, y, v_x, v_y, a_{\text{bias\_x}}, a_{\text{bias\_y}}]^T$.
@@ -274,7 +304,7 @@ Toàn bộ dự án tuân thủ nghiêm ngặt **chuẩn hàng không NED / FRD*
 
 #### 6.3. Giới hạn Dead Reckoning & Failsafe mất GPS
 - [ ] Dead Reckoning chỉ duy trì tối đa **2.0 đến 3.0 giây**.
-- [ ] Sau 3 giây mất tín hiệu GPS: **Tự động chuyển về Alt-Hold hoặc Land**, tuyệt đối cấm RTH khi mất GPS.
+- [ ] Sau 3 giây mất tín hiệu GPS (hoặc `hAcc > 2.5m`): **Tự động chuyển về Alt-Hold hoặc Descend**, tuyệt đối cấm RTH khi mất GPS.
 
 ---
 
@@ -283,13 +313,16 @@ Toàn bộ dự án tuân thủ nghiêm ngặt **chuẩn hàng không NED / FRD*
 #### 7.1. Ghi Log tốc độ cao phân tích rung động (High-Rate Blackbox Logging)
 - [ ] Ghi dữ liệu Gyro thô và Gyro sau lọc ở tần số **1000 Hz** qua Lock-free Ring Buffer 16KB và luồng `LoggerThread` 50Hz (ưu tiên thấp, không chặn luồng điều khiển) để trích xuất phân tích FFT rung cánh quạt.
 
-#### 7.2. Đồng bộ Telemetry GCS hiệu quả
+#### 7.2. Failsafe Debounce & Chống Spike Rung Chấn
+- [ ] Chế độ Angle / Stabilize: Ngắt động cơ khi nghiêng $> 60^\circ$ phải có **debounce $500\text{ms}$**, đồng thời kiểm tra chéo vận tốc con quay $|\omega| < 300^\circ/\text{s}$ và cờ bão hòa Clipping không kích hoạt để chống trường hợp spike rung cơ học làm nhảy góc roll ảo $170^\circ$.
+
+#### 7.3. Đồng bộ Telemetry GCS hiệu quả
 - [ ] Gửi gói tin Quaternion $\mathbf{q}$ qua UART Telemetry ở tần số **25 Hz - 30 Hz** (tránh nghẽn baud 57600).
 - [ ] GCS `aero-rust-gcs` sử dụng nội suy tuyến tính góc (Slerp) để render 3D và chân trời nhân tạo PFD mượt mà ở **60 FPS**.
 
 ---
 
-## 🔬 6. BỘ TIÊU CHÍ NGHIỆM THU ĐO KIỂM THỰC TẾ (BENCHMARKS & ACCEPTANCE CRITERIA)
+## 🔬 6. BỘ TIÊU CHÍ NGHIỆM THU ĐO KIỂM THỰC TẾ & THAM CHIẾU PX4
 
 | Hạng mục kiểm tra | Phương pháp đo kiểm | Tiêu chí đạt chuẩn (Pass) |
 |---|---|---|
@@ -300,4 +333,5 @@ Toàn bộ dự án tuân thủ nghiêm ngặt **chuẩn hàng không NED / FRD*
 | **Trôi độ cao tĩnh (Baro + Accel Z)**| Đặt FC yên trên bàn trong 5 phút | Độ cao trôi dạt $< \pm 0.15\text{m}$, vận tốc $v_z < \pm 0.05\text{m/s}$ |
 | **Đáp ứng nấc thang độ cao** | Nhấc nhanh FC lên cao $1.0\text{m}$ bằng tay | Độ cao bám tức thì, trễ $< 0.1\text{s}$, overshoot $< 5\%$ |
 | **Khử rung chấn (Vibration Rejection)** | Chạy động cơ có cánh quạt trên giá thử an toàn (Test Bench) | Tín hiệu Gyro lọc sạch răng cưa, RMS rung chấn $< 0.05\text{ rad/s}$ |
+| **PX4 Reference Log Replay** | Replay file log IMU thô bay thực tế từ PX4 (`SDLOG_PROFILE`) | Góc Roll/Pitch bám sát EKF2 / Q-estimator trong khoảng sai số $\le 2.0^\circ$ |
 | **Chống ép kiểu double ngầm** | Biên dịch với cờ `-Wdouble-promotion` | 0 cảnh báo ép kiểu double |
