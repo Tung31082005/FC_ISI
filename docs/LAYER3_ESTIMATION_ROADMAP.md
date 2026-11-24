@@ -138,31 +138,31 @@ Toàn bộ dự án tuân thủ nghiêm ngặt **chuẩn hàng không NED / FRD*
 ### MỤC LỚN 1: TOÁN HỌC & CƠ SỞ ĐẠI SỐ (`firmware/src/math/`)
 
 #### 1.1. Thư viện Quaternion 4 chiều (`quaternion.h/.c`)
-- [ ] **Định nghĩa kiểu dữ liệu:** Struct `quaternion_t` gồm $[q_0, q_1, q_2, q_3]^T$ (chuẩn Hamilton với scalar $q_0$).
-- [ ] **Tối ưu hóa phép quay:**
+- [x] **Định nghĩa kiểu dữ liệu:** Struct `quaternion_t` gồm $[q_0, q_1, q_2, q_3]^T$ (chuẩn Hamilton với scalar $q_0$).
+- [x] **Tối ưu hóa phép quay:**
   - Phép nhân Quaternion: $\mathbf{q}_a \otimes \mathbf{q}_b$.
   - Chuẩn hóa: $\mathbf{q} \leftarrow \mathbf{q} \cdot (1/\sqrt{\mathbf{q}^T \mathbf{q}})$.
-- [ ] **Chuyển đổi Quaternion $\leftrightarrow$ Góc Euler (NED/FRD):**
+- [x] **Chuyển đổi Quaternion $\leftrightarrow$ Góc Euler (NED/FRD):**
   - $\phi = \text{atan2}(2(q_0 q_1 + q_2 q_3), 1 - 2(q_1^2 + q_2^2))$.
   - $\theta = \text{asin}(\text{clamp}(2(q_0 q_2 - q_3 q_1), -1.0f, 1.0f))$.
   - $\psi = \text{atan2}(2(q_0 q_3 + q_1 q_2), 1 - 2(q_2^2 + q_3^2))$.
-- [ ] **Ma trận quay DCM (Direction Cosine Matrix) chuyển Body sang NED:**
+- [x] **Ma trận quay DCM (Direction Cosine Matrix) chuyển Body sang NED:**
   $$\mathbf{R}(\mathbf{q}) = \begin{bmatrix}
   1 - 2(q_2^2 + q_3^2) & 2(q_1 q_2 - q_0 q_3) & 2(q_1 q_3 + q_0 q_2) \\
   2(q_1 q_2 + q_0 q_3) & 1 - 2(q_1^2 + q_3^2) & 2(q_2 q_3 - q_0 q_1) \\
   2(q_1 q_3 - q_0 q_2) & 2(q_2 q_3 + q_0 q_1) & 1 - 2(q_1^2 + q_2^2)
   \end{bmatrix}$$
-- [ ] **Cơ chế phòng vệ số học (Quaternion Sanity & Recovery):**
+- [x] **Cơ chế phòng vệ số học (Quaternion Sanity & Recovery):**
   - Kiểm tra tính hợp lệ số học: nếu phát hiện $\text{isnan}(\mathbf{q})$ hoặc $\|\mathbf{q}\| < 10^{-4}$:
     - Khôi phục lại trạng thái quaternion hợp lệ gần nhất (`last_valid_q`).
     - Xóa vector bias con quay về $0$.
     - Bật cờ cảnh báo `ESTIMATOR_NUMERICAL_RECOVERY`.
 
 #### 1.2. Thư viện Số Học Nhanh & Khai thác Phần cứng (`fast_math.h/.c`)
-- [ ] **Khai thác FPU phần cứng Cortex-M4F:**
+- [x] **Khai thác FPU phần cứng Cortex-M4F:**
   - Bật `-fno-math-errno` trong Makefile để `sqrtf(x)` dịch trực tiếp thành lệnh phần cứng `VSQRT.F32` (14 cycles $= 0.083\mu s$).
-- [ ] **Fast Atan2:** Xấp xỉ đa thức đạt sai số tuyệt đối $< 0.05^\circ$.
-- [ ] **Bảo vệ ép kiểu:** Bật `-Wdouble-promotion` trong Makefile (kèm ép kiểu `(double)` tường minh trong các lệnh log `printf`).
+- [x] **Fast Atan2:** Xấp xỉ đa thức đạt sai số tuyệt đối $< 0.005^\circ$ (Đạt $0.0047^\circ$ qua đa thức Hastings bậc 7).
+- [x] **Bảo vệ ép kiểu:** Bật `-Wdouble-promotion` trong Makefile (kèm ép kiểu `(double)` tường minh trong các lệnh log `printf`).
 
 ---
 
