@@ -229,7 +229,7 @@ msg_t hmc5883l_read(hmc5883l_data_t *data) {
 
   /* Calculate 2D horizontal magnetic azimuth heading */
   float heading_rad = atan2f(-y_gauss, x_gauss);
-  float heading_deg = heading_rad * (180.0f / M_PI);
+  float heading_deg = heading_rad * (180.0f / (float)M_PI);
   if (heading_deg < 0.0f) {
     heading_deg += 360.0f;
   }

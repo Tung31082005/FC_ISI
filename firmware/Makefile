@@ -4,7 +4,7 @@
 
 # Compiler options here.
 ifeq ($(USE_OPT),)
-  USE_OPT = -O2 -ggdb -fomit-frame-pointer -falign-functions=16
+  USE_OPT = -O2 -ggdb -fomit-frame-pointer -falign-functions=16 -fno-math-errno
 endif
 
 # C specific options here (added to USE_OPT).
@@ -59,7 +59,7 @@ endif
 
 # Enables the use of FPU (no, softfp, hard).
 ifeq ($(USE_FPU),)
-  USE_FPU = no
+  USE_FPU = hard
 endif
 
 # FPU-related options.
@@ -161,7 +161,7 @@ INCDIR = $(CONFDIR) $(ALLINC) \
          ./src/comms/mavlink
 
 # Define C warning options here.
-CWARN = -Wall -Wextra -Wundef -Wstrict-prototypes
+CWARN = -Wall -Wextra -Wundef -Wstrict-prototypes -Wdouble-promotion
 
 # Define C++ warning options here.
 CPPWARN = -Wall -Wextra -Wundef
