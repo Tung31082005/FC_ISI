@@ -16,6 +16,7 @@
 #include "gps.h"
 #include "buzzer.h"
 #include "safety.h"
+#include "pid.h"
 #include "i2c_bus.h"
 #include "ist8310.h"
 #include "hmc5883l.h"
@@ -132,6 +133,7 @@ static void print_help(BaseSequentialStream *chp) {
   chprintf(chp, "  pos_test              : Benchmark 6-state Horizontal Position Filter & WGS84\r\n");
   chprintf(chp, "  safety_test           : Test dynamic crash debounce, acrobatic shield & clipping\r\n");
   chprintf(chp, "  pos                   : Display live local NED position & ground velocity\r\n");
+  chprintf(chp, "  pid_test              : Benchmark Aviation PID controller FPU cycles & anti-windup\r\n");
   chprintf(chp, "============================================================\r\n\r\n");
 }
 
@@ -1488,6 +1490,52 @@ static void cmd_pos_test(BaseSequentialStream *chp) {
   chprintf(chp, "==========================================================================\r\n\r\n");
 }
 
+static void cmd_pid_test(BaseSequentialStream *chp) {
+  chprintf(chp, "\r\n================ Aviation PID Controller Benchmark & Audit ================\r\n");
+
+  pid_controller_t pid;
+  pid_init(&pid, 1.0f, 0.5f, 0.05f, 0.1f, -1.0f, 1.0f, 0.3f, 30.0f);
+
+  /* 1. Benchmark Execution Speed (DWT CYCCNT) */
+  uint32_t t_start = DWT->CYCCNT;
+  volatile float out = 0.0f;
+  for (int i = 0; i < 1000; i++) {
+    out = pid_update(&pid, 1.5f, 0.2f, 0.001f);
+  }
+  (void)out;
+  uint32_t t_elapsed = DWT->CYCCNT - t_start;
+  uint32_t cycles_per_update = t_elapsed / 1000;
+  uint32_t ns_per_update = (cycles_per_update * 1000) / 168;
+
+  chprintf(chp, "1. 1000Hz PID Update Step Benchmark:\r\n");
+  chprintf(chp, "   Execution Time: %u cycles/step (~%u ns @ 168MHz FPU)\r\n",
+           (unsigned int)cycles_per_update, (unsigned int)ns_per_update);
+  chprintf(chp, "   CPU Load @ 1000Hz: %4.2f %% (Budget: < 0.50 %%) -> %s\r\n",
+           (double)((float)cycles_per_update / 168000.0f * 100.0f),
+           (cycles_per_update < 150) ? "PASS" : "FAIL");
+
+  /* 2. Anti-Windup Clamping Test */
+  pid_init(&pid, 1.0f, 2.0f, 0.0f, 0.0f, -1.0f, 1.0f, 0.4f, 0.0f);
+  for (int i = 0; i < 3000; i++) {
+    pid_update(&pid, 5.0f, 0.0f, 0.001f);
+  }
+  bool clamping_ok = (pid.integrator <= 0.40001f);
+  chprintf(chp, "2. Anti-Windup Clamping (Saturated at out=1.0 for 3.0s):\r\n");
+  chprintf(chp, "   Integrator Value: %5.3f (Clamped limit: <= 0.400) -> %s\r\n",
+           (double)pid.integrator, clamping_ok ? "PASS" : "FAIL");
+
+  /* 3. Derivative on Measurement (Setpoint Kick Rejection) */
+  pid_init(&pid, 0.5f, 0.0f, 0.05f, 0.0f, -1000.0f, 1000.0f, 100.0f, 0.0f);
+  pid_update(&pid, 0.0f, 0.0f, 0.001f);
+  float step_out = pid_update(&pid, 200.0f, 0.0f, 0.001f);
+  bool kick_free = (fabsf(step_out - 100.0f) < 0.01f);
+  chprintf(chp, "3. Derivative Kick on Step Input (0 -> 200 rad/s):\r\n");
+  chprintf(chp, "   Output on Step: %5.2f (Pure P-term=100.0, D-kick=0.0) -> %s\r\n",
+           (double)step_out, kick_free ? "PASS" : "FAIL");
+
+  chprintf(chp, "============================================================================\r\n\r\n");
+}
+
 static void cmd_pos(BaseSequentialStream *chp) {
   position_state_t st;
   if (!position_kf_get_state(&st)) {
@@ -1687,6 +1735,8 @@ static void execute_command(char *cmd) {
     cmd_safety_test(chp);
   } else if (strcasecmp(cmd, "pos") == 0 || strcasecmp(cmd, "position") == 0) {
     cmd_pos(chp);
+  } else if (strcasecmp(cmd, "pid_test") == 0 || strcasecmp(cmd, "pid") == 0) {
+    cmd_pid_test(chp);
   } else {
     chprintf(chp, "[CLI] Unknown command: '%s'. Type 'help' for command list.\r\n", cmd);
   }

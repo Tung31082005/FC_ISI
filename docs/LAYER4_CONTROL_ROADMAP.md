@@ -25,40 +25,55 @@ flowchart LR
 
 ---
 
-## 2. Các Mục Lớn Triển Khai Trong Tầng 4
+## 2. Phân Định Quy Chuẩn An Toàn: Bench Test vs Real Flight Test
+
+| Hạng mục | Kiểm thử trên bàn (Bench Test - Tháo cánh quạt) | Khi nào cần bay thực tế (Real Flight)? |
+|---|---|---|
+| **Mục 1: PID Core** | ✅ **100% Test trên bàn:** Mô phỏng Python + Benchmark chu kỳ DWT FPU trên STM32. | ❌ Không cần bay. |
+| **Mục 2: Rate PID** | ✅ **Test trên bàn:** Tháo cánh, xoay tay kiểm tra chiều bù mô-men góc. | 🚁 **Bay Acro/FPV:** Kiểm tra rung giật tần số dao động cánh quạt & cân chỉnh $K_p, K_d$. |
+| **Mục 3: Angle PID** | ✅ **Test trên bàn:** Cầm tay nghiêng khung $30^\circ$, đo xung PWM bù góc. | 🚁 **Bay Stabilize:** Kiểm tra độ phẳng tự cân bằng khi buông cần lái giữa trời. |
+| **Mục 4: Quad-X Mixer**| ✅ **Test trên bàn:** Đẩy kịch ga 100% + bẻ lái, đo Dynamic Desaturation hạ ga tự động. | 🚁 **Bay thử:** Bay ngoặt gấp ở tốc độ cao ngoài trời. |
+| **Mục 5: Alt-Hold PID**| ✅ **Test trên bàn:** Nhấc bo mạch lên 1m đo phản hồi bù ga tự động. | 🚁 **Bắt buộc bay:** Thả cần ga ở giữa, máy bay tự lơ lửng Hovering ổn định. |
+
+---
+
+## 3. Các Mục Lớn Triển Khai Trong Tầng 4
 
 ### 📌 MỤC 1: Cấu Trúc Dữ Liệu Bộ Điều Khiển & Thuật Toán PID Chuẩn PX4
-- **PID Nâng Cao Chống Bão Hòa Tích Phân (Anti-Windup):**
+- [x] **PID Nâng Cao Chống Bão Hòa Tích Phân (Anti-Windup):**
   - Kẹp tích phân có điều kiện (Conditional Integration / Clamping): Ngừng tích phân khi đầu ra bộ điều khiển đã đạt 100% bão hòa cùng dấu với sai số.
   - Tách nhánh vi phân trên phản hồi (Derivative on Measurement): Tính vi phân dựa trên vận tốc góc thực đo từ Gyro ($-\frac{d\omega}{dt}$) thay vì vi phân sai số ($-\frac{d(e)}{dt}$) để triệt tiêu hiện tượng vọt lố (Setpoint Kick) khi người dùng gạt nhanh cần lái RC.
-- **Thành phần dẫn đầu (Feed-Forward Term $K_{\text{ff}}$):**
+- [x] **Thành phần dẫn đầu (Feed-Forward Term $K_{\text{ff}}$):**
   - Tăng độ nhạy bám cần lái acro/FPV không có độ trễ pha.
+- [x] **Bộ lọc thông thấp cho nhánh vi phân D (D-term Lowpass Filter PT1):**
+  - Cắt bỏ nhiễu cao tần từ cánh quạt, chống nóng động cơ và rít motor (suy hao $> 5.8\text{x}$ tại 250Hz).
+- [x] **Kiểm chứng thực nghiệm & Đo kiểm:** 5 ca test đối kháng `tests/test_pid_controller.py` PASS 100%. Lệnh CLI `pid_test` tích hợp hoàn tất.
 
 ### 📌 MỤC 2: Bộ Điều Khiển Vận Tốc Góc Vòng Trong (Rate Controller @ 1000Hz)
-- Chạy đồng bộ trực tiếp với ngắt con quay hồi chuyển MPU-6000 (@ 1000Hz) trong `FastSensorThread`.
-- Đầu vào: Vận tốc góc thực tế $\mathbf{\omega} = [p, q, r]$ (rad/s) và mục tiêu $\mathbf{\omega}_{\text{sp}}$.
-- Đầu ra: Vector mô-men điều khiển chuẩn hóa $\mathbf{u}_{\text{torque}} = [u_{\text{roll}}, u_{\text{pitch}}, u_{\text{yaw}}] \in [-1.0, +1.0]$.
-- Xử lý trục Yaw đặc thù: Mô-men chống xoay phản lực cánh quạt yếu hơn mô-men khí động học Roll/Pitch, cần hệ số và giới hạn riêng.
+- [ ] Chạy đồng bộ trực tiếp với ngắt con quay hồi chuyển MPU-6000 (@ 1000Hz) trong `FastSensorThread`.
+- [ ] Đầu vào: Vận tốc góc thực tế $\mathbf{\omega} = [p, q, r]$ (rad/s) và mục tiêu $\mathbf{\omega}_{\text{sp}}$.
+- [ ] Đầu ra: Vector mô-men điều khiển chuẩn hóa $\mathbf{u}_{\text{torque}} = [u_{\text{roll}}, u_{\text{pitch}}, u_{\text{yaw}}] \in [-1.0, +1.0]$.
+- [ ] Xử lý trục Yaw đặc thù: Mô-men chống xoay phản lực cánh quạt yếu hơn mô-men khí động học Roll/Pitch, cần hệ số và giới hạn riêng.
 
 ### 📌 MỤC 3: Bộ Điều Khiển Góc Nghiêng Vòng Ngoài (Angle / Attitude Controller @ 250Hz)
-- Tính toán sai số tư thế qua Quaternion để triệt tiêu hiện tượng Gimbal Lock khi góc nghiêng lớn:
+- [ ] Tính toán sai số tư thế qua Quaternion để triệt tiêu hiện tượng Gimbal Lock khi góc nghiêng lớn:
   $$\mathbf{q}_{\text{err}} = \mathbf{q}^{-1} \otimes \mathbf{q}_{\text{sp}}$$
-- Phép chiếu sai số sang vận tốc góc mục tiêu theo hàm căn bậc hai (Square Root Controller) chuẩn PX4/ArduPilot:
+- [ ] Phép chiếu sai số sang vận tốc góc mục tiêu theo hàm căn bậc hai (Square Root Controller) chuẩn PX4/ArduPilot:
   - Khi sai số nhỏ: Tuyến tính $p_{\text{sp}} = K_p \cdot e$.
   - Khi sai số lớn: Bám theo parabol vận tốc tối đa $\sqrt{2 \cdot a_{\text{max}} \cdot e}$ để máy bay không bị giật lật quán tính.
 
 ### 📌 MỤC 4: Ma Trận Động Cơ Đa Cánh Quad-X & Thuật Toán Phân Bổ Lực (Airframe Mixer)
-- Cấu hình chuẩn Quad-X (PX4 / Betaflight standard):
+- [ ] Cấu hình chuẩn Quad-X (PX4 / Betaflight standard):
   - Motor 1 (Front Right - CCW): $T - \text{Roll} + \text{Pitch} + \text{Yaw}$
   - Motor 2 (Rear Left - CCW): $T + \text{Roll} - \text{Pitch} + \text{Yaw}$
   - Motor 3 (Front Left - CW): $T + \text{Roll} + \text{Pitch} - \text{Yaw}$
   - Motor 4 (Rear Right - CW): $T - \text{Roll} - \text{Pitch} - \text{Yaw}$
-- **Thuật toán Dynamic Desaturation (Bảo toàn điều khiển góc khi bão hòa ga):**
+- [ ] **Thuật toán Dynamic Desaturation (Bảo toàn điều khiển góc khi bão hòa ga):**
   - Khi Throttle cao (ví dụ 95%) mà phi công bẻ lái Roll gấp, tổng lệnh động cơ vượt quá 100% $\to$ Tự động hạ Throttle tổng thể xuống để nhường toàn bộ biên độ công suất cho Roll/Pitch, chống lật mất lái.
   - Khi Throttle quá thấp (AirMode / Idle): Tự động nâng Throttle sàn để giữ nguyên khả năng kiểm soát tư thế kể cả khi thả hết ga.
 
 ### 📌 MỤC 5: Bộ Điều Khiển Độ Cao Vòng Ngoài (Altitude Hold PID Controller @ 50Hz)
-- Dung hợp độ cao $h$ và vận tốc leo $v_{\text{climb}}$ từ Tầng 3 (Mục 5).
-- Cần gạt Throttle ở giữa ($\pm 10\%$ deadband) $\to$ Máy bay tự động giữ độ cao tĩnh (Alt-Hold).
-- Đẩy cần lên $\to$ Leo đều với tốc độ tỷ lệ thuận ($v_{\text{climb, sp}}$).
-- Đầu ra: Bù ga tự động (Hover Throttle Feedforward + PID) cộng vào ma trận Mixer.
+- [ ] Dung hợp độ cao $h$ và vận tốc leo $v_{\text{climb}}$ từ Tầng 3 (Mục 5).
+- [ ] Cần gạt Throttle ở giữa ($\pm 10\%$ deadband) $\to$ Máy bay tự động giữ độ cao tĩnh (Alt-Hold).
+- [ ] Đẩy cần lên $\to$ Leo đều với tốc độ tỷ lệ thuận ($v_{\text{climb, sp}}$).
+- [ ] Đầu ra: Bù ga tự động (Hover Throttle Feedforward + PID) cộng vào ma trận Mixer.
