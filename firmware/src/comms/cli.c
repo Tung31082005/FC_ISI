@@ -19,6 +19,7 @@
 #include "pid.h"
 #include "rate_control.h"
 #include "attitude_control.h"
+#include "alt_control.h"
 #include "mixer.h"
 #include "i2c_bus.h"
 #include "ist8310.h"
@@ -140,6 +141,7 @@ static void print_help(BaseSequentialStream *chp) {
   chprintf(chp, "  rate_test             : Benchmark 3-axis Rate Controller @ 1000Hz (Roll, Pitch, Yaw)\r\n");
   chprintf(chp, "  att_ctrl_test         : Benchmark Attitude Controller @ 250Hz (Quaternion + Sqrt)\r\n");
   chprintf(chp, "  mixer_test            : Benchmark Quad-X Mixer & Dynamic Desaturation (Top/Floor)\r\n");
+  chprintf(chp, "  alt_ctrl_test         : Benchmark Altitude Hold Controller @ 50Hz (P-PID, Deadband, Tilt)\r\n");
   chprintf(chp, "============================================================\r\n\r\n");
 }
 
@@ -1698,6 +1700,73 @@ static void cmd_mixer_test(BaseSequentialStream *chp) {
   chprintf(chp, "================================================================================\r\n\r\n");
 }
 
+static void cmd_alt_ctrl_test(BaseSequentialStream *chp) {
+  chprintf(chp, "\r\n================ Altitude Hold Controller @ 50Hz Benchmark ================\r\n");
+
+  altitude_controller_t ctrl;
+  altitude_control_init(&ctrl);
+
+  /* 1. Benchmark Execution Speed (DWT CYCCNT: P-PID + Deadband + Tilt Compensation) */
+  ctrl.target_height_m = 10.0f;
+  ctrl.height_locked = true;
+  uint32_t t_start = DWT->CYCCNT;
+  for (int i = 0; i < 1000; i++) {
+    altitude_control_update(&ctrl, 0.50f, 9.5f, 0.2f, 0.95f, true, 0.02f);
+  }
+  uint32_t t_elapsed = DWT->CYCCNT - t_start;
+  uint32_t cycles_per_update = t_elapsed / 1000;
+  uint32_t ns_per_update = (cycles_per_update * 1000) / 168;
+
+  chprintf(chp, "1. 50Hz Altitude Hold Loop Benchmark:\r\n");
+  chprintf(chp, "   Execution Time: %u cycles/step (~%u ns @ 168MHz FPU)\r\n",
+           (unsigned int)cycles_per_update, (unsigned int)ns_per_update);
+  chprintf(chp, "   CPU Load @ 50Hz: %6.4f %% (Budget: < 0.05 %%) -> %s\r\n",
+           (double)((float)cycles_per_update * 50.0f / 168000000.0f * 100.0f),
+           (cycles_per_update < 500) ? "PASS" : "FAIL");
+
+  /* 2. Throttle Deadband & Height Locking */
+  altitude_control_reset(&ctrl, 10.0f);
+  float thrust_hover = altitude_control_update(&ctrl, 0.50f, 10.0f, 0.0f, 1.0f, true, 0.02f);
+  bool deadband_ok = (ctrl.height_locked && fabsf(ctrl.last_vz_sp) < 1e-4f && fabsf(thrust_hover - ctrl.t_hover) < 0.01f);
+  chprintf(chp, "2. Throttle Deadband [0.40, 0.60] & Altitude Locking:\r\n");
+  chprintf(chp, "   Stick=0.50, Target=10.0m, Current=10.0m -> vz_sp=%+4.2f m/s, Thrust=%4.2f (Hover=%4.2f) -> %s\r\n",
+           (double)ctrl.last_vz_sp, (double)thrust_hover, (double)ctrl.t_hover, deadband_ok ? "PASS" : "FAIL");
+
+  /* 3. Asymmetric Climb/Descent Limits */
+  altitude_control_update(&ctrl, 1.0f, 10.0f, 0.0f, 1.0f, true, 0.02f);
+  float climb_sp = ctrl.last_vz_sp;
+  altitude_control_update(&ctrl, 0.0f, 10.0f, 0.0f, 1.0f, true, 0.02f);
+  float descend_sp = ctrl.last_vz_sp;
+  bool limits_ok = (fabsf(climb_sp - 2.5f) < 1e-3f && fabsf(descend_sp - (-1.5f)) < 1e-3f);
+  chprintf(chp, "3. Asymmetric Velocity Limits (Vortex Ring Protection):\r\n");
+  chprintf(chp, "   Max Climb (Stick=1.0): %+4.2f m/s (Limit: +2.50 m/s)\r\n", (double)climb_sp);
+  chprintf(chp, "   Max Descent (Stick=0.0): %+4.2f m/s (Limit: -1.50 m/s) -> %s\r\n", (double)descend_sp, limits_ok ? "PASS" : "FAIL");
+
+  /* 4. Aerodynamic Tilt Angle Compensation */
+  altitude_control_reset(&ctrl, 10.0f);
+  float thrust_lvl = altitude_control_update(&ctrl, 0.50f, 10.0f, 0.0f, 1.0f, true, 0.02f);
+  float thrust_30deg = altitude_control_update(&ctrl, 0.50f, 10.0f, 0.0f, 0.866025f, true, 0.02f);
+  float thrust_60deg = altitude_control_update(&ctrl, 0.50f, 10.0f, 0.0f, 0.50f, true, 0.02f);
+  bool tilt_ok = (fabsf(thrust_30deg - (thrust_lvl / 0.866025f)) < 0.01f &&
+                  fabsf(thrust_60deg - (thrust_lvl / 0.707106f)) < 0.01f);
+  chprintf(chp, "4. Aerodynamic Tilt Angle Compensation:\r\n");
+  chprintf(chp, "   Level (0 deg): %4.3f | 30 deg Tilt: %4.3f | 60 deg (Clamped @ 45 deg): %4.3f -> %s\r\n",
+           (double)thrust_lvl, (double)thrust_30deg, (double)thrust_60deg, tilt_ok ? "PASS" : "FAIL");
+
+  /* 5. Ground Handling & Integrator Windup Protection */
+  altitude_control_reset(&ctrl, 0.0f);
+  for (int i = 0; i < 50; i++) {
+    altitude_control_update(&ctrl, 0.50f, 0.0f, 0.0f, 1.0f, false, 0.02f);
+  }
+  float t_ground = altitude_control_update(&ctrl, 0.05f, 0.0f, 0.0f, 1.0f, false, 0.02f);
+  bool ground_ok = (ctrl.integrator == 0.0f && t_ground == 0.0f);
+  chprintf(chp, "5. Ground Safety & Anti-Windup (InAir=FALSE, Throttle=0.05):\r\n");
+  chprintf(chp, "   Integrator=%+4.2f (Strictly 0.0), Idle Thrust=%4.2f (Strictly 0.0) -> %s\r\n",
+           (double)ctrl.integrator, (double)t_ground, ground_ok ? "PASS" : "FAIL");
+
+  chprintf(chp, "============================================================================\r\n\r\n");
+}
+
 static void cmd_pos(BaseSequentialStream *chp) {
   position_state_t st;
   if (!position_kf_get_state(&st)) {
@@ -1905,6 +1974,8 @@ static void execute_command(char *cmd) {
     cmd_att_ctrl_test(chp);
   } else if (strcasecmp(cmd, "mixer_test") == 0 || strcasecmp(cmd, "mixer") == 0) {
     cmd_mixer_test(chp);
+  } else if (strcasecmp(cmd, "alt_ctrl_test") == 0 || strcasecmp(cmd, "alt_ctrl") == 0 || strcasecmp(cmd, "alt_hold_test") == 0) {
+    cmd_alt_ctrl_test(chp);
   } else {
     chprintf(chp, "[CLI] Unknown command: '%s'. Type 'help' for command list.\r\n", cmd);
   }

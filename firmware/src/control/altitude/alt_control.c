@@ -1,0 +1,195 @@
+/**
+ * @file    alt_control.c
+ * @brief   Altitude Hold Controller Implementation (@ 50Hz).
+ * @details Implements outer-loop vertical position and velocity control for multirotors.
+ *          Target MCU: STM32F427VIT6 @ 168MHz FPU (ChibiOS RTOS).
+ */
+
+#include "alt_control.h"
+#include <math.h>
+
+#define CONST_GRAVITY_MSS       9.80665f
+#define COS_45_DEG              0.70710678f
+#define D_LPF_CUTOFF_HZ         10.0f
+
+void altitude_control_init(altitude_controller_t *ctrl) {
+  if (ctrl == NULL) return;
+
+  /* Tuning Gains */
+  ctrl->p_pos          = 1.0f;
+  ctrl->p_vel          = 1.5f;
+  ctrl->i_vel          = 0.4f;
+  ctrl->d_vel          = 0.05f;
+  ctrl->t_hover        = 0.45f;
+
+  /* Constraints */
+  ctrl->max_climb_ms   = 2.5f;
+  ctrl->max_descend_ms = 1.5f;
+  ctrl->deadband       = 0.10f;
+  ctrl->thrust_min     = 0.05f;
+  ctrl->thrust_max     = 0.95f;
+  ctrl->integ_max      = 0.30f;
+
+  /* States */
+  ctrl->target_height_m = 0.0f;
+  ctrl->height_locked   = true;
+  ctrl->integrator      = 0.0f;
+  ctrl->prev_vel_error  = 0.0f;
+  ctrl->d_lpf           = 0.0f;
+  ctrl->in_air          = false;
+
+  ctrl->last_thrust_eff = 0.0f;
+  ctrl->last_vz_sp      = 0.0f;
+}
+
+void altitude_control_reset(altitude_controller_t *ctrl, float current_height_m) {
+  if (ctrl == NULL) return;
+
+  ctrl->target_height_m = current_height_m;
+  ctrl->height_locked   = true;
+  ctrl->integrator      = 0.0f;
+  ctrl->prev_vel_error  = 0.0f;
+  ctrl->d_lpf           = 0.0f;
+}
+
+float altitude_control_update(altitude_controller_t *ctrl,
+                              float stick_throttle,
+                              float current_height_m,
+                              float current_climb_rate_ms,
+                              float tilt_cos,
+                              bool in_air,
+                              float dt) {
+  if (ctrl == NULL) return 0.0f;
+
+  ctrl->in_air = in_air;
+
+  /* Guard against non-positive dt */
+  if (dt <= 1e-5f) {
+    dt = 0.02f;
+  }
+
+  /*
+   * 1. Ground Handling & Disarm Safety:
+   * If on ground or throttle is very low, zero out integrator to prevent windup.
+   */
+  if (!ctrl->in_air) {
+    ctrl->integrator = 0.0f;
+    ctrl->prev_vel_error = 0.0f;
+    ctrl->d_lpf = 0.0f;
+    ctrl->target_height_m = current_height_m;
+    ctrl->height_locked = true;
+
+    if (stick_throttle < 0.10f) {
+      ctrl->last_thrust_eff = 0.0f;
+      ctrl->last_vz_sp = 0.0f;
+      return 0.0f;
+    }
+  }
+
+  /*
+   * 2. Throttle Stick Deadband & Target Altitude Management (PX4 standard)
+   */
+  float stick_err = stick_throttle - 0.50f;
+  float vz_sp = 0.0f;
+
+  if (fabsf(stick_err) <= ctrl->deadband) {
+    /* Inside deadband: Lock altitude */
+    if (!ctrl->height_locked) {
+      ctrl->target_height_m = current_height_m;
+      ctrl->height_locked = true;
+    }
+
+    /* Position P loop: Height error -> Vz setpoint */
+    float pos_error = ctrl->target_height_m - current_height_m;
+    vz_sp = ctrl->p_pos * pos_error;
+
+    /* Clamp commanded climb rate */
+    if (vz_sp > ctrl->max_climb_ms) {
+      vz_sp = ctrl->max_climb_ms;
+    } else if (vz_sp < -ctrl->max_descend_ms) {
+      vz_sp = -ctrl->max_descend_ms;
+    }
+  } else {
+    /* Outside deadband: Pilot is actively commanding climb or descent */
+    ctrl->height_locked = false;
+
+    if (stick_err > ctrl->deadband) {
+      /* Climb command: Scale [deadband, 0.50] -> [0.0, max_climb] */
+      float scale = (stick_err - ctrl->deadband) / (0.50f - ctrl->deadband);
+      vz_sp = scale * ctrl->max_climb_ms;
+    } else {
+      /* Descent command: Scale [-deadband, -0.50] -> [0.0, -max_descend] */
+      float scale = (-stick_err - ctrl->deadband) / (0.50f - ctrl->deadband);
+      vz_sp = -scale * ctrl->max_descend_ms;
+    }
+
+    /* Smoothly slew target height with current position */
+    ctrl->target_height_m = current_height_m;
+  }
+
+  ctrl->last_vz_sp = vz_sp;
+
+  /*
+   * 3. Inner Loop: Velocity PID -> Vertical Acceleration Setpoint
+   */
+  float vel_error = vz_sp - current_climb_rate_ms;
+
+  /* P term */
+  float p_term = ctrl->p_vel * vel_error;
+
+  /* I term with anti-windup clamping */
+  if (ctrl->in_air) {
+    ctrl->integrator += ctrl->i_vel * vel_error * dt;
+    if (ctrl->integrator > ctrl->integ_max) {
+      ctrl->integrator = ctrl->integ_max;
+    } else if (ctrl->integrator < -ctrl->integ_max) {
+      ctrl->integrator = -ctrl->integ_max;
+    }
+  } else {
+    ctrl->integrator = 0.0f;
+  }
+
+  /* D term with 10Hz 1st-order low-pass filter */
+  float d_raw = ctrl->d_vel * (vel_error - ctrl->prev_vel_error) / dt;
+  float alpha = dt / (dt + (1.0f / (M_TWOPI_F * D_LPF_CUTOFF_HZ)));
+  ctrl->d_lpf += alpha * (d_raw - ctrl->d_lpf);
+  ctrl->prev_vel_error = vel_error;
+
+  /* Demanded vertical acceleration az_sp in m/s^2 */
+  float az_sp = p_term + ctrl->integrator + ctrl->d_lpf;
+
+  /*
+   * 4. Thrust Generation with Hover Feedforward
+   * 1.0g acceleration corresponds to t_hover
+   */
+  float delta_thrust = az_sp * (ctrl->t_hover / CONST_GRAVITY_MSS);
+  float thrust_raw = ctrl->t_hover + delta_thrust;
+
+  if (thrust_raw < ctrl->thrust_min) {
+    thrust_raw = ctrl->thrust_min;
+  } else if (thrust_raw > ctrl->thrust_max) {
+    thrust_raw = ctrl->thrust_max;
+  }
+
+  /*
+   * 5. Aerodynamic Tilt Angle Compensation:
+   * Total required collective thrust = thrust_raw / max(cos(tilt), cos(45 deg))
+   */
+  float tilt_cos_clamped = tilt_cos;
+  if (tilt_cos_clamped < COS_45_DEG) {
+    tilt_cos_clamped = COS_45_DEG;
+  } else if (tilt_cos_clamped > 1.0f) {
+    tilt_cos_clamped = 1.0f;
+  }
+
+  float thrust_eff = thrust_raw / tilt_cos_clamped;
+
+  if (thrust_eff < 0.0f) {
+    thrust_eff = 0.0f;
+  } else if (thrust_eff > 1.0f) {
+    thrust_eff = 1.0f;
+  }
+
+  ctrl->last_thrust_eff = thrust_eff;
+  return thrust_eff;
+}

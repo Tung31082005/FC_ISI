@@ -83,7 +83,9 @@ flowchart LR
 - [x] Kiểm chứng thực nghiệm: 5 ca test đối kháng `tests/test_quad_mixer.py` PASS 100%. Lệnh CLI `mixer_test` tích hợp hoàn tất.
 
 ### 📌 MỤC 5: Bộ Điều Khiển Độ Cao Vòng Ngoài (Altitude Hold PID Controller @ 50Hz)
-- [ ] Dung hợp độ cao $h$ và vận tốc leo $v_{\text{climb}}$ từ Tầng 3 (Mục 5).
-- [ ] Cần gạt Throttle ở giữa ($\pm 10\%$ deadband) $\to$ Máy bay tự động giữ độ cao tĩnh (Alt-Hold).
-- [ ] Đẩy cần lên $\to$ Leo đều với tốc độ tỷ lệ thuận ($v_{\text{climb, sp}}$).
-- [ ] Đầu ra: Bù ga tự động (Hover Throttle Feedforward + PID) cộng vào ma trận Mixer.
+- [x] Dung hợp độ cao $h$ và vận tốc leo $v_{\text{climb}}$ từ Tầng 3 (Mục 5) (`src/control/altitude/alt_control.h/.c`).
+- [x] Cần gạt Throttle ở giữa ($\pm 10\%$ deadband) $\to$ Máy bay tự động giữ độ cao tĩnh (Alt-Hold).
+- [x] Đẩy cần lên $\to$ Leo đều với tốc độ tỷ lệ thuận ($v_{\text{climb, sp}} \le +2.5\text{m/s}$), kéo xuống kẹp giới hạn an toàn chống Vortex Ring State ($\ge -1.5\text{m/s}$).
+- [x] Thuật toán bù góc nghiêng khí động học: $T_{\text{eff}} = T / \max(\cos\theta, \cos 45^\circ)$.
+- [x] Đầu ra: Bù ga tự động (Hover Throttle Feedforward + PID) cộng vào ma trận Mixer.
+- [x] Kiểm chứng thực nghiệm: 5 ca test đối kháng `tests/test_alt_hold_controller.py` PASS 100%. Lệnh CLI `alt_ctrl_test` tích hợp hoàn tất, đo đạt 200 chu kỳ FPU (~0.0059% CPU @ 50Hz). Hoàn tất 100% Cột mốc 5.

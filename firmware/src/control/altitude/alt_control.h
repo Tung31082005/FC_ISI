@@ -1,0 +1,96 @@
+/**
+ * @file    alt_control.h
+ * @brief   Altitude Hold Controller Header (@ 50Hz).
+ * @details Implements outer-loop vertical position and velocity control for multirotors.
+ *          Cascaded structure: Outer P (Height -> Vz_sp) + Inner PID (Vz -> Accel -> Thrust)
+ *          Features:
+ *            - Throttle stick deadband around 0.50 (+/- 0.10) with automatic altitude locking.
+ *            - Asymmetric velocity saturation (+2.5 m/s climb, -1.5 m/s descent VRS protection).
+ *            - Gravity & hover throttle feedforward (T_hover ~ 0.45).
+ *            - Aerodynamic tilt angle compensation: T_eff = T / max(cos(tilt), cos(45 deg)).
+ *            - Ground handling & zero-integrator anti-windup safety.
+ *          Target MCU: STM32F427VIT6 @ 168MHz FPU (ChibiOS RTOS).
+ *          Cross-referenced: PX4 mc_pos_control & ArduPilot AC_PosControl.
+ */
+
+#ifndef ALT_CONTROL_H
+#define ALT_CONTROL_H
+
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include "fast_math.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/**
+ * @brief Altitude Hold Controller configuration and state struct.
+ */
+typedef struct {
+  /* Tuning Gains */
+  float p_pos;           /**< Outer loop position P gain in s^-1 (default: 1.0) */
+  float p_vel;           /**< Inner loop velocity P gain (default: 1.5) */
+  float i_vel;           /**< Inner loop velocity I gain (default: 0.4) */
+  float d_vel;           /**< Inner loop velocity D gain (default: 0.05) */
+  float t_hover;         /**< Nominal hover throttle in [0.2, 0.8] (default: 0.45) */
+
+  /* Kinematic Constraints */
+  float max_climb_ms;    /**< Maximum climb rate in m/s (default: +2.5 m/s) */
+  float max_descend_ms;  /**< Maximum descent rate in m/s (default: -1.5 m/s) */
+  float deadband;        /**< Throttle stick deadband around 0.50 (default: 0.10) */
+  float thrust_min;      /**< Minimum thrust limit (default: 0.05) */
+  float thrust_max;      /**< Maximum thrust limit (default: 0.95) */
+  float integ_max;       /**< Maximum integrator saturation limit (default: 0.30) */
+
+  /* Internal States */
+  float target_height_m; /**< Target height in meters */
+  bool  height_locked;   /**< True when holding a fixed altitude */
+  float integrator;      /**< Velocity PID integrator state */
+  float prev_vel_error;  /**< Velocity error from previous cycle */
+  float d_lpf;           /**< Filtered derivative term */
+  bool  in_air;          /**< True if aircraft is airborne */
+
+  /* Diagnostics */
+  float last_thrust_eff; /**< Last collective thrust output in [0.0, 1.0] */
+  float last_vz_sp;      /**< Last commanded climb rate in m/s */
+} altitude_controller_t;
+
+/**
+ * @brief Initialize the Altitude Hold Controller with default aviation parameters.
+ * @param[out] ctrl Pointer to altitude controller structure.
+ */
+void altitude_control_init(altitude_controller_t *ctrl);
+
+/**
+ * @brief Reset controller state and set initial target altitude.
+ * @param[in,out] ctrl              Altitude controller instance.
+ * @param[in]     current_height_m  Current estimated altitude in meters.
+ */
+void altitude_control_reset(altitude_controller_t *ctrl, float current_height_m);
+
+/**
+ * @brief Run one iteration of the Altitude Hold Controller (@ 50Hz).
+ * @param[in,out] ctrl                  Altitude controller instance.
+ * @param[in]     stick_throttle        Normalized throttle stick [0.0, 1.0] (0.50 = center).
+ * @param[in]     current_height_m      Estimated altitude (positive UP) in meters.
+ * @param[in]     current_climb_rate_ms Estimated vertical velocity (positive UP) in m/s.
+ * @param[in]     tilt_cos              Cosine of body tilt angle: R33 = cos(roll)*cos(pitch).
+ * @param[in]     in_air                True if drone is airborne (armed and throttle active).
+ * @param[in]     dt                    Time step in seconds (typically 0.02s for 50Hz).
+ * @return Effective collective thrust in [0.0, 1.0] ready for Quad-X motor mixer.
+ */
+float altitude_control_update(altitude_controller_t *ctrl,
+                              float stick_throttle,
+                              float current_height_m,
+                              float current_climb_rate_ms,
+                              float tilt_cos,
+                              bool in_air,
+                              float dt);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* ALT_CONTROL_H */
