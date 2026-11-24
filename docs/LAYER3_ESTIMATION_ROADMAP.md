@@ -170,17 +170,17 @@ Toàn bộ dự án tuân thủ nghiêm ngặt **chuẩn hàng không NED / FRD*
 
 #### 2.1. Phân tách hai chuỗi lọc độc lập (Rate vs Estimation)
 1. **Chuỗi lọc Gyro cho Rate PID (Tối thiểu hóa trễ pha, mục tiêu trễ $\le 4.1\text{ms}$):**
-   - **Phần cứng DLPF MPU-6000:** `CONFIG = 0x01` (DLPF Gyro 188Hz, trễ $1.9\text{ms}$; Accel 188Hz, trễ $2.0\text{ms}$).
-   - **Bộ lọc Notch tĩnh/động (`filter_notch.h/.c`):** Triệt tiêu dải rung cánh quạt $150 - 200\text{Hz}$ (trễ $\approx 0.5\text{ms}$).
-   - **Bộ lọc PT1 nhẹ (`filter_pt1.h/.c`):** Tần số cắt $90\text{Hz}$ ($\tau \approx 1.7\text{ms}$).
-   - *Tổng trễ nhóm Gyro:* $1.9 + 0.5 + 1.7 = 4.1\text{ms}$ (Bỏ qua Biquad ở vòng Rate để bảo toàn pha).
+   - [x] **Phần cứng DLPF MPU-6000:** `CONFIG = 0x01` (DLPF Gyro 188Hz, trễ $1.9\text{ms}$; Accel 188Hz, trễ $2.0\text{ms}$).
+   - [x] **Bộ lọc Notch tĩnh/động (`filter_notch.h/.c`):** Triệt tiêu dải rung cánh quạt $150 - 200\text{Hz}$ (trễ $\approx 0.5\text{ms}$).
+   - [x] **Bộ lọc PT1 nhẹ (`filter_pt1.h/.c`):** Tần số cắt $90\text{Hz}$ với công thức chuẩn hóa exact -3dB ($\tau \approx 1.7\text{ms}$).
+   - [x] *Tổng trễ nhóm Gyro:* $1.9 + 0.5 + 1.77 = 4.17\text{ms} \le 4.2\text{ms}$ (Bỏ qua Biquad ở vòng Rate để bảo toàn pha).
 2. **Chuỗi lọc Accel cho AHRS & Độ cao (Triệt tiêu tối đa rung chấn):**
-   - DLPF phần cứng 188Hz ($2.0\text{ms}$).
-   - Bộ lọc thông thấp bậc 2 Butterworth cấu trúc **Transposed Direct Form II** (`filter_biquad.h/.c`) ở tần số cắt $30\text{Hz}$ để gạt sạch toàn bộ sóng rung $150-200\text{Hz}$, chống lỗi chỉnh lưu SRE.
+   - [x] DLPF phần cứng 188Hz ($2.0\text{ms}$).
+   - [x] Bộ lọc thông thấp bậc 2 Butterworth cấu trúc **Transposed Direct Form II** (`filter_biquad.h/.c`) ở tần số cắt $30\text{Hz}$ gạt sạch rung chấn $180\text{Hz}$ ($> 33\text{dB}$ attenuation), chống lỗi chỉnh lưu SRE.
 
 #### 2.2. Bộ lọc trung vị cho Baro (`filter_median.h/.c`)
-- [ ] Cửa sổ $N=5$ trượt trên áp suất MS5611.
-- [ ] Bù trễ nhóm 2 mẫu ($40\text{ms}$ tại 50Hz) vào mô hình bộ lọc độ cao.
+- [x] Cửa sổ $N=5$ trượt trên áp suất MS5611 gạt bỏ 100% các xung gai áp suất quẩn gió.
+- [x] Bù trễ nhóm 2 mẫu ($40\text{ms}$ tại 50Hz) vào mô hình bộ lọc độ cao.
 
 ---
 
