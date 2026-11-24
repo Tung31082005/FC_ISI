@@ -1,0 +1,64 @@
+# LỘ TRÌNH KỸ THUẬT TẦNG 4: BỘ ĐIỀU KHIỂN BAY ĐA TẦNG & MA TRẬN ĐỘNG CƠ
+**(Cascaded PID Flight Control Stack & Airframe Mixer Subsystem)**
+
+> **Tham chiếu chuẩn kiến trúc hàng không:**
+> - PX4 Autopilot: `mc_att_control` (Multicopter Attitude Controller) & `mc_rate_control` (Multicopter Rate Controller)
+> - ArduPilot: `AC_AttitudeControl` (Square Root Controller & Feed-Forward PID)
+> - Tần số điều khiển vòng lặp:
+>   - **Vòng lặp trong (Inner Loop - Rate PID @ 400Hz - 1000Hz):** Trực tiếp tính toán mô-men quay $[L, M, N]$ (Roll, Pitch, Yaw Torques).
+>   - **Vòng lặp ngoài (Outer Loop - Angle PID @ 100Hz - 250Hz):** Tính toán vận tốc góc mục tiêu $\mathbf{\omega}_{\text{sp}} = [p_{\text{sp}}, q_{\text{sp}}, r_{\text{sp}}]$.
+>   - **Ma trận trộn động cơ (Mixer Subsystem):** Ánh xạ mô-men $[L, M, N]$ và Lực nâng $T$ (Throttle) ra 4 động cơ Quad-X (AUX 1-4 hoặc MAIN 1-4).
+
+---
+
+## 1. Kiến Trúc Bộ Điều Khiển Phân Tầng (Cascaded Architecture)
+
+```mermaid
+flowchart LR
+    RC["Lệnh điều khiển RC / GCS (Roll, Pitch, Yaw, Throttle)"] --> Outer["Vòng Ngoài: Angle P Controller (@ 250Hz)"]
+    AHRS["Trạng thái Tầng 3 (Quaternion, Euler, Rates)"] --> Outer
+    Outer -->|"Tốc độ góc mục tiêu (p_sp, q_sp, r_sp)"| Inner["Vòng Trong: Rate PID + FeedForward (@ 1000Hz)"]
+    AHRS --> Inner
+    Inner -->|"Mô-men yêu cầu (Roll, Pitch, Yaw Torque)"| Mixer["Bộ Trộn Quad-X Mixer (Dynamic Saturation)"]
+    Mixer --> Actuators["Xuất xung Direct PWM Timer AUX 1-4 (1000µs - 2000µs)"]
+```
+
+---
+
+## 2. Các Mục Lớn Triển Khai Trong Tầng 4
+
+### 📌 MỤC 1: Cấu Trúc Dữ Liệu Bộ Điều Khiển & Thuật Toán PID Chuẩn PX4
+- **PID Nâng Cao Chống Bão Hòa Tích Phân (Anti-Windup):**
+  - Kẹp tích phân có điều kiện (Conditional Integration / Clamping): Ngừng tích phân khi đầu ra bộ điều khiển đã đạt 100% bão hòa cùng dấu với sai số.
+  - Tách nhánh vi phân trên phản hồi (Derivative on Measurement): Tính vi phân dựa trên vận tốc góc thực đo từ Gyro ($-\frac{d\omega}{dt}$) thay vì vi phân sai số ($-\frac{d(e)}{dt}$) để triệt tiêu hiện tượng vọt lố (Setpoint Kick) khi người dùng gạt nhanh cần lái RC.
+- **Thành phần dẫn đầu (Feed-Forward Term $K_{\text{ff}}$):**
+  - Tăng độ nhạy bám cần lái acro/FPV không có độ trễ pha.
+
+### 📌 MỤC 2: Bộ Điều Khiển Vận Tốc Góc Vòng Trong (Rate Controller @ 1000Hz)
+- Chạy đồng bộ trực tiếp với ngắt con quay hồi chuyển MPU-6000 (@ 1000Hz) trong `FastSensorThread`.
+- Đầu vào: Vận tốc góc thực tế $\mathbf{\omega} = [p, q, r]$ (rad/s) và mục tiêu $\mathbf{\omega}_{\text{sp}}$.
+- Đầu ra: Vector mô-men điều khiển chuẩn hóa $\mathbf{u}_{\text{torque}} = [u_{\text{roll}}, u_{\text{pitch}}, u_{\text{yaw}}] \in [-1.0, +1.0]$.
+- Xử lý trục Yaw đặc thù: Mô-men chống xoay phản lực cánh quạt yếu hơn mô-men khí động học Roll/Pitch, cần hệ số và giới hạn riêng.
+
+### 📌 MỤC 3: Bộ Điều Khiển Góc Nghiêng Vòng Ngoài (Angle / Attitude Controller @ 250Hz)
+- Tính toán sai số tư thế qua Quaternion để triệt tiêu hiện tượng Gimbal Lock khi góc nghiêng lớn:
+  $$\mathbf{q}_{\text{err}} = \mathbf{q}^{-1} \otimes \mathbf{q}_{\text{sp}}$$
+- Phép chiếu sai số sang vận tốc góc mục tiêu theo hàm căn bậc hai (Square Root Controller) chuẩn PX4/ArduPilot:
+  - Khi sai số nhỏ: Tuyến tính $p_{\text{sp}} = K_p \cdot e$.
+  - Khi sai số lớn: Bám theo parabol vận tốc tối đa $\sqrt{2 \cdot a_{\text{max}} \cdot e}$ để máy bay không bị giật lật quán tính.
+
+### 📌 MỤC 4: Ma Trận Động Cơ Đa Cánh Quad-X & Thuật Toán Phân Bổ Lực (Airframe Mixer)
+- Cấu hình chuẩn Quad-X (PX4 / Betaflight standard):
+  - Motor 1 (Front Right - CCW): $T - \text{Roll} + \text{Pitch} + \text{Yaw}$
+  - Motor 2 (Rear Left - CCW): $T + \text{Roll} - \text{Pitch} + \text{Yaw}$
+  - Motor 3 (Front Left - CW): $T + \text{Roll} + \text{Pitch} - \text{Yaw}$
+  - Motor 4 (Rear Right - CW): $T - \text{Roll} - \text{Pitch} - \text{Yaw}$
+- **Thuật toán Dynamic Desaturation (Bảo toàn điều khiển góc khi bão hòa ga):**
+  - Khi Throttle cao (ví dụ 95%) mà phi công bẻ lái Roll gấp, tổng lệnh động cơ vượt quá 100% $\to$ Tự động hạ Throttle tổng thể xuống để nhường toàn bộ biên độ công suất cho Roll/Pitch, chống lật mất lái.
+  - Khi Throttle quá thấp (AirMode / Idle): Tự động nâng Throttle sàn để giữ nguyên khả năng kiểm soát tư thế kể cả khi thả hết ga.
+
+### 📌 MỤC 5: Bộ Điều Khiển Độ Cao Vòng Ngoài (Altitude Hold PID Controller @ 50Hz)
+- Dung hợp độ cao $h$ và vận tốc leo $v_{\text{climb}}$ từ Tầng 3 (Mục 5).
+- Cần gạt Throttle ở giữa ($\pm 10\%$ deadband) $\to$ Máy bay tự động giữ độ cao tĩnh (Alt-Hold).
+- Đẩy cần lên $\to$ Leo đều với tốc độ tỷ lệ thuận ($v_{\text{climb, sp}}$).
+- Đầu ra: Bù ga tự động (Hover Throttle Feedforward + PID) cộng vào ma trận Mixer.
