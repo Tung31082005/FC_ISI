@@ -100,11 +100,18 @@ def parse_telemetry_line(line: str, state: FlightState) -> bool:
                     try: state.gps_sats = int(sub[: sub.find(",")].strip())
                     except: pass
 
-    # Roll & Pitch
-    ax, ay, az = state.accel
-    if (ay**2 + az**2) > 0.001:
-        state.roll_deg = math.degrees(math.atan2(ay, az))
-        state.pitch_deg = math.degrees(math.atan2(-ax, math.sqrt(ay**2 + az**2)))
+    # Pixhawk 2.4.8 Physical IMU Orientation (Eagle CAD: U505 MPU-6000 rot="R270"):
+    # Body X (Forward) =  Sensor Y
+    # Body Y (Right)   = -Sensor X
+    # Body Z (Down)    =  Sensor Z
+    ax_raw, ay_raw, az_raw = state.accel
+    ax_body = ay_raw
+    ay_body = -ax_raw
+    az_body = az_raw
+
+    if (ax_raw**2 + ay_raw**2 + az_raw**2) > 1.0:
+        state.roll_deg = math.degrees(math.atan2(-ay_body, -az_body))
+        state.pitch_deg = math.degrees(math.atan2(ax_body, math.hypot(-az_body, ay_body)))
 
     state.connected = True
     return True

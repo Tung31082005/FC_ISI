@@ -1,13 +1,55 @@
 use crate::state::FlightState;
 use crate::telemetry::parser::TelemetryParser;
-use crossbeam_channel::Sender;
-use std::io::{BufRead, BufReader};
+use crossbeam_channel::{Receiver, Sender};
+use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-/// Background worker thread that handles serial port detection, auto-reconnect, and line reading.
+/// Serial connection control messages
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SerialControl {
+    Connect { port: String, baud_rate: u32 },
+    Disconnect,
+    Rescan,
+}
+
+/// Helper function to intelligently prioritize Pixhawk / USB serial ports over legacy motherboard headers
+pub fn prioritize_serial_ports(ports: Vec<serialport::SerialPortInfo>) -> Vec<String> {
+    let mut candidates = ports;
+    candidates.sort_by(|a, b| {
+        let a_is_pixhawk = matches!(&a.port_type, serialport::SerialPortType::UsbPort(usb) 
+            if usb.vid == 0x26AC || usb.vid == 0x0483 || usb.product.as_deref().map_or(false, |p| {
+                let l = p.to_lowercase();
+                l.contains("pixhawk") || l.contains("px4") || l.contains("fmu") || l.contains("stm32")
+            })
+        );
+        let b_is_pixhawk = matches!(&b.port_type, serialport::SerialPortType::UsbPort(usb) 
+            if usb.vid == 0x26AC || usb.vid == 0x0483 || usb.product.as_deref().map_or(false, |p| {
+                let l = p.to_lowercase();
+                l.contains("pixhawk") || l.contains("px4") || l.contains("fmu") || l.contains("stm32")
+            })
+        );
+
+        let a_is_usb = matches!(&a.port_type, serialport::SerialPortType::UsbPort(_));
+        let b_is_usb = matches!(&b.port_type, serialport::SerialPortType::UsbPort(_));
+
+        b_is_pixhawk.cmp(&a_is_pixhawk)
+            .then_with(|| b_is_usb.cmp(&a_is_usb))
+            .then_with(|| {
+                // Higher COM port numbers typically correspond to USB virtual COM ports on Windows
+                let a_num = a.port_name.trim_start_matches(|c: char| !c.is_numeric()).parse::<u32>().unwrap_or(0);
+                let b_num = b.port_name.trim_start_matches(|c: char| !c.is_numeric()).parse::<u32>().unwrap_or(0);
+                b_num.cmp(&a_num)
+            })
+    });
+
+    candidates.into_iter().map(|p| p.port_name).collect()
+}
+
+/// High-speed, zero-latency serial reader for Pixhawk telemetry with dynamic COM port management,
+/// intelligent Pixhawk hardware port auto-detection, seamless reboot recovery, and dedicated CLI streaming.
 pub struct SerialReader {
     running: Arc<AtomicBool>,
 }
@@ -19,74 +61,343 @@ impl SerialReader {
         }
     }
 
-    /// Spawns background thread scanning COM ports and parsing telemetry lines.
-    pub fn start(&self, tx: Sender<FlightState>, baud_rate: u32) {
+    /// Spawns background thread scanning COM ports with zero-backlog queue jumping,
+    /// dynamic connection management, and dedicated CLI streaming.
+    pub fn start(
+        &self,
+        tx_state: Sender<FlightState>,
+        tx_cli: Sender<String>,
+        rx_cmd: Receiver<String>,
+        rx_ctrl: Receiver<SerialControl>,
+        tx_ports: Sender<Vec<String>>,
+    ) {
         let running = self.running.clone();
 
         thread::spawn(move || {
             let mut state = FlightState::default();
-            state.baud_rate = baud_rate;
+            let mut current_baud: u32 = 57600;
+            let mut target_port: Option<String> = None;
+            let mut last_successful_port: Option<String> = None;
+            let mut manual_disconnect = false;
+
+            // Helper to scan available ports, prioritize Pixhawk, and broadcast to tx_ports
+            let scan_and_broadcast = |tx: &Sender<Vec<String>>| -> Vec<String> {
+                let raw_ports = serialport::available_ports().unwrap_or_default();
+                let port_names = prioritize_serial_ports(raw_ports);
+                let _ = tx.send(port_names.clone());
+                port_names
+            };
+
+            // Initial port scan prioritizing Pixhawk USB CDC
+            let initial_ports = scan_and_broadcast(&tx_ports);
+            if !initial_ports.is_empty() {
+                target_port = initial_ports.first().cloned();
+            }
+
+            // Initial disconnected state broadcast
+            state.connected = false;
+            let _ = tx_state.send(state.clone());
 
             while running.load(Ordering::Relaxed) {
-                // Find potential Pixhawk COM port
-                let ports = serialport::available_ports().unwrap_or_default();
-                let mut target_port: Option<String> = None;
-
-                for p in &ports {
-                    // Pixhawk USB CDC usually shows as COMx or has USB VID/PID
-                    target_port = Some(p.port_name.clone());
-                    break;
-                }
-
-                if let Some(port_name) = target_port {
-                    log::info!("Attempting connection to {} @ {} baud", port_name, baud_rate);
-                    state.port_name = port_name.clone();
-
-                    if let Ok(port) = serialport::new(&port_name, baud_rate)
-                        .timeout(Duration::from_millis(500))
-                        .open()
-                    {
-                        log::info!("Successfully connected to {}", port_name);
-                        state.connected = true;
-                        let _ = tx.send(state.clone());
-
-                        let mut reader = BufReader::new(port);
-                        let mut line_buf = String::with_capacity(512);
-
-                        while running.load(Ordering::Relaxed) {
-                            line_buf.clear();
-                            match reader.read_line(&mut line_buf) {
-                                Ok(0) => {
-                                    // End of stream / device disconnected
-                                    log::warn!("Serial port EOF, reconnecting...");
-                                    break;
-                                }
-                                Ok(_) => {
-                                    if TelemetryParser::parse_line(&line_buf, &mut state) {
-                                        let _ = tx.send(state.clone());
-                                    }
-                                }
-                                Err(ref e) if e.kind() == std::io::ErrorKind::TimedOut => {
-                                    // Normal timeout, loop continues
-                                    continue;
-                                }
-                                Err(e) => {
-                                    log::error!("Serial read error: {}", e);
-                                    break;
-                                }
+                // 1. Process control commands received while disconnected
+                while let Ok(ctrl) = rx_ctrl.try_recv() {
+                    match ctrl {
+                        SerialControl::Connect { port, baud_rate } => {
+                            log::info!("Connecting via control: {} @ {}", port, baud_rate);
+                            if port == "AUTO" {
+                                let available = scan_and_broadcast(&tx_ports);
+                                target_port = available.first().cloned();
+                            } else {
+                                target_port = Some(port);
                             }
+                            current_baud = baud_rate;
+                            manual_disconnect = false;
+                        }
+                        SerialControl::Disconnect => {
+                            log::info!("Explicit disconnect commanded");
+                            manual_disconnect = true;
+                            target_port = None;
+                        }
+                        SerialControl::Rescan => {
+                            log::info!("Rescan ports commanded");
+                            let _ = scan_and_broadcast(&tx_ports);
                         }
                     }
                 }
 
-                state.connected = false;
-                let _ = tx.send(state.clone());
-                thread::sleep(Duration::from_millis(1000));
+                // If not manually disconnected and no target port, scan and auto-select Pixhawk
+                if !manual_disconnect && target_port.is_none() {
+                    let available = scan_and_broadcast(&tx_ports);
+                    // If we previously had a successful port and it still exists, re-target it
+                    if let Some(ref prev) = last_successful_port {
+                        if available.contains(prev) {
+                            target_port = Some(prev.clone());
+                        } else {
+                            target_port = available.first().cloned();
+                        }
+                    } else if !available.is_empty() {
+                        target_port = available.first().cloned();
+                    }
+                }
+
+                // 2. Attempt connection if a target port is selected
+                if let (false, Some(port_name)) = (manual_disconnect, target_port.clone()) {
+                    log::info!("Attempting connection to {} @ {} baud", port_name, current_baud);
+                    state.port_name = port_name.clone();
+                    state.baud_rate = current_baud;
+
+                    // 20ms timeout gives Windows USB driver sufficient packet frame margin
+                    match serialport::new(&port_name, current_baud)
+                        .timeout(Duration::from_millis(20))
+                        .open()
+                    {
+                        Ok(mut port) => {
+                            log::info!("Successfully connected to {}", port_name);
+                            state.connected = true;
+                            last_successful_port = Some(port_name.clone());
+                            let _ = tx_state.send(state.clone());
+
+                            let mut read_buf = [0u8; 2048];
+                            let mut line_accumulator = String::with_capacity(4096);
+
+                            'stream: while running.load(Ordering::Relaxed) {
+                                // Check for dynamic control messages
+                                while let Ok(ctrl) = rx_ctrl.try_recv() {
+                                    match ctrl {
+                                        SerialControl::Disconnect => {
+                                            log::info!("Cleanly disconnecting from {}", port_name);
+                                            manual_disconnect = true;
+                                            target_port = None;
+                                            break 'stream;
+                                        }
+                                        SerialControl::Connect { port: new_port, baud_rate: new_baud } => {
+                                            log::info!("Switching connection to {} @ {}", new_port, new_baud);
+                                            if new_port == "AUTO" {
+                                                let available = scan_and_broadcast(&tx_ports);
+                                                target_port = available.first().cloned();
+                                            } else {
+                                                target_port = Some(new_port);
+                                            }
+                                            current_baud = new_baud;
+                                            manual_disconnect = false;
+                                            break 'stream;
+                                        }
+                                        SerialControl::Rescan => {
+                                            let _ = scan_and_broadcast(&tx_ports);
+                                        }
+                                    }
+                                }
+
+                                // Drain and dispatch pending outgoing commands
+                                while let Ok(cmd) = rx_cmd.try_recv() {
+                                    if let Err(e) = port.write_all(cmd.as_bytes()) {
+                                        log::error!("Serial command write error: {} (triggering reconnect...)", e);
+                                        break 'stream;
+                                    } else if let Err(e) = port.flush() {
+                                        log::error!("Serial command flush error: {} (triggering reconnect...)", e);
+                                        break 'stream;
+                                    } else {
+                                        log::info!("Dispatched serial command: {:?}", cmd);
+                                    }
+                                }
+
+                                // Read serial incoming bytes
+                                match port.read(&mut read_buf) {
+                                    Ok(n) if n > 0 => {
+                                        let chunk = String::from_utf8_lossy(&read_buf[..n]);
+                                        line_accumulator.push_str(&chunk);
+
+                                        // Find complete lines
+                                        if line_accumulator.contains('\n') {
+                                            let mut latest_valid_telemetry: Option<String> = None;
+
+                                            while let Some(pos) = line_accumulator.find('\n') {
+                                                let raw_line = line_accumulator[..pos]
+                                                    .trim_end_matches(['\r', '\n'])
+                                                    .to_string();
+                                                line_accumulator = line_accumulator[pos + 1..].to_string();
+
+                                                match Self::classify_line(&raw_line) {
+                                                    Some(LineClassification::Telemetry(telemetry_line)) => {
+                                                        latest_valid_telemetry = Some(telemetry_line);
+                                                    }
+                                                    Some(LineClassification::CliResponse(cli_line)) => {
+                                                        // Non-telemetry line -> CLI output from Pixhawk!
+                                                        let _ = tx_cli.send(cli_line);
+                                                    }
+                                                    None => {}
+                                                }
+                                            }
+
+                                            // Parse ONLY the latest telemetry packet to eliminate backlog latency completely!
+                                            if let Some(fresh_line) = latest_valid_telemetry {
+                                                if TelemetryParser::parse_line(&fresh_line, &mut state) {
+                                                    let _ = tx_state.try_send(state.clone());
+                                                }
+                                            }
+                                        }
+
+                                        // Safety clamp on buffer size to prevent memory creep
+                                        if line_accumulator.len() > 8192 {
+                                            line_accumulator.clear();
+                                        }
+                                    }
+                                    Ok(_) => {
+                                        thread::sleep(Duration::from_micros(500));
+                                    }
+                                    Err(ref e) if e.kind() == std::io::ErrorKind::TimedOut => {
+                                        // Non-blocking timeout, continue immediately
+                                    }
+                                    Err(e) => {
+                                        log::warn!("Serial connection lost on {}: {} (re-enumerating...)", port_name, e);
+                                        // On reboot or cable glitch, DO NOT discard target_port!
+                                        // Keep target_port intact so it automatically reconnects to the SAME Pixhawk port!
+                                        break 'stream;
+                                    }
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            log::warn!("Waiting to connect to {}: {}", port_name, e);
+                            // If port open failed and it's NOT the last successful port, allow auto-selection to try another
+                            if last_successful_port.as_ref() != Some(&port_name) {
+                                target_port = None;
+                            }
+                            thread::sleep(Duration::from_millis(800));
+                        }
+                    }
+                }
+
+                // Drain commands when disconnected so stale pulses do not buffer up
+                while let Ok(dropped) = rx_cmd.try_recv() {
+                    log::warn!("Serial port offline; dropped command: {:?}", dropped);
+                }
+
+                // Cleanly update connection state to false
+                if state.connected {
+                    state.connected = false;
+                    let _ = tx_state.send(state.clone());
+                }
+
+                // Periodic scan and sleep while disconnected; wait up to 500ms on control channel
+                match rx_ctrl.recv_timeout(Duration::from_millis(500)) {
+                    Ok(ctrl) => {
+                        match ctrl {
+                            SerialControl::Connect { port, baud_rate } => {
+                                log::info!("Connect commanded while idle: {} @ {}", port, baud_rate);
+                                if port == "AUTO" {
+                                    let available = scan_and_broadcast(&tx_ports);
+                                    target_port = available.first().cloned();
+                                } else {
+                                    target_port = Some(port);
+                                }
+                                current_baud = baud_rate;
+                                manual_disconnect = false;
+                            }
+                            SerialControl::Disconnect => {
+                                log::info!("Disconnect commanded while idle");
+                                manual_disconnect = true;
+                                target_port = None;
+                                last_successful_port = None;
+                            }
+                            SerialControl::Rescan => {
+                                log::info!("Rescan commanded while idle");
+                                let _ = scan_and_broadcast(&tx_ports);
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        // 500ms timeout elapsed -> background port scan
+                        let _ = scan_and_broadcast(&tx_ports);
+                    }
+                }
             }
         });
     }
 
+    /// Classifies a raw line into either a Telemetry packet or a CLI response string.
+    /// Returns None if line is whitespace or empty.
+    pub fn classify_line(line: &str) -> Option<LineClassification> {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            None
+        } else if trimmed.starts_with('[') && trimmed.contains("Acc:[") {
+            Some(LineClassification::Telemetry(trimmed.to_string()))
+        } else {
+            Some(LineClassification::CliResponse(trimmed.to_string()))
+        }
+    }
+
+    #[allow(dead_code)]
     pub fn stop(&self) {
         self.running.store(false, Ordering::Relaxed);
+    }
+}
+
+/// Classification of lines received from the serial link
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LineClassification {
+    Telemetry(String),
+    CliResponse(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_serial_control_variants() {
+        let connect = SerialControl::Connect {
+            port: "COM38".to_string(),
+            baud_rate: 57600,
+        };
+        let disconnect = SerialControl::Disconnect;
+        let rescan = SerialControl::Rescan;
+
+        assert_eq!(
+            connect,
+            SerialControl::Connect {
+                port: "COM38".to_string(),
+                baud_rate: 57600
+            }
+        );
+        assert_ne!(connect, disconnect);
+        assert_ne!(disconnect, rescan);
+    }
+
+    #[test]
+    fn test_classify_telemetry_packet() {
+        let raw = "[1030Hz-IMU|51Hz-Baro|10Hz-Mag] Acc:[+0.05, -0.12, +9.81] | MS5611: 1013.25hPa, 12.3m, +0.1m/s | IST8310: [+0.15, -0.25, +0.40]G, Yaw:145.2°(SE) | SAFE: DISARMED (Ready to Arm) | SD: [OK, 3833MB] | IO: [OK, v5.2, SAFE, 0.0V, 50Hz] | BATT: 12.45V (85%, 3S, 1.2A, 450mAh) | GPS: FIX (3D, 14 Sats, 21.028511, 105.804817, 0.4m/s)\r\n";
+        let classification = SerialReader::classify_line(raw);
+        assert!(matches!(classification, Some(LineClassification::Telemetry(_))));
+    }
+
+    #[test]
+    fn test_classify_cli_responses() {
+        let lines = vec![
+            "--- Pixhawk 2.4.8 CLI Commands ---",
+            "help         - Show this list of available commands",
+            "[SD] Capacity: 3833MB, Status: OK",
+            "[IO] Status: v5.2, SAFE, 0.0V, 50Hz",
+            "[PARAM] Flight parameters successfully saved to FRAM Sector 2!",
+            "[MAIN TEST] Channel 1 pulse set to 1100 us",
+            "System arming sequence started...",
+        ];
+
+        for line in lines {
+            let classification = SerialReader::classify_line(line);
+            assert_eq!(
+                classification,
+                Some(LineClassification::CliResponse(line.trim().to_string())),
+                "Failed to classify CLI line: {}",
+                line
+            );
+        }
+    }
+
+    #[test]
+    fn test_classify_empty_lines() {
+        assert_eq!(SerialReader::classify_line(""), None);
+        assert_eq!(SerialReader::classify_line("   \r\n\t  "), None);
     }
 }

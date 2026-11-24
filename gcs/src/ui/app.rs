@@ -1,218 +1,1521 @@
+use crate::actuator::ActuatorConfig;
+use crate::filter::{AttitudeFilter, FilterPreset};
+use crate::param::ParamManager;
 use crate::state::FlightState;
+use crate::telemetry::SerialControl;
 use crate::ui::compass::render_compass_rose;
 use crate::ui::horizon::render_artificial_horizon;
-use crossbeam_channel::Receiver;
-use egui::{pos2, vec2, Color32, Context, Pos2, Rect, Stroke, Ui};
+use crossbeam_channel::{Receiver, Sender};
+use egui::{pos2, vec2, Color32, Context, Pos2, Rect, Stroke};
 
 pub struct GcsApp {
     pub state: FlightState,
     pub rx: Receiver<FlightState>,
+    pub tx_cmd: Sender<String>,
+    pub rx_cli: Receiver<String>,
+    pub tx_ctrl: Sender<SerialControl>,
+    pub rx_ports: Receiver<Vec<String>>,
+    pub available_ports: Vec<String>,
+    pub selected_port: String,
+    pub selected_baud: u32,
+    #[allow(dead_code)]
+    pub auto_connect: bool,
+    pub actuator_config: ActuatorConfig,
     pub active_tab: usize,
     pub show_config_drawer: bool,
+    pub param_mgr: ParamManager,
+    // Multi-stage telemetry filter & frame-rate independent smoothed variables
+    pub filter: AttitudeFilter,
+    pub display_roll: f32,
+    pub display_pitch: f32,
+    pub display_yaw: f32,
+    pub yaw_tare_offset: f32,
+    pub yaw_lock_mode: bool,
+    // Interactive CLI Terminal
+    pub cli_input: String,
+    pub cli_history: Vec<String>,
+    pub cli_cmd_history: Vec<String>,
+    pub cli_history_idx: Option<usize>,
 }
 
 impl GcsApp {
-    pub fn new(rx: Receiver<FlightState>) -> Self {
+    pub fn new(
+        rx: Receiver<FlightState>,
+        tx_cmd: Sender<String>,
+        rx_cli: Receiver<String>,
+        tx_ctrl: Sender<SerialControl>,
+        rx_ports: Receiver<Vec<String>>,
+    ) -> Self {
         Self {
             state: FlightState::default(),
             rx,
+            tx_cmd,
+            rx_cli,
+            tx_ctrl,
+            rx_ports,
+            available_ports: Vec::new(),
+            selected_port: "AUTO".to_string(),
+            selected_baud: 57600,
+            auto_connect: true,
+            actuator_config: ActuatorConfig::new(),
             active_tab: 0,
             show_config_drawer: false,
+            param_mgr: ParamManager::new(),
+            filter: AttitudeFilter::new(),
+            display_roll: 0.0_f32,
+            display_pitch: 0.0_f32,
+            display_yaw: 0.0_f32,
+            yaw_tare_offset: 0.0_f32,
+            yaw_lock_mode: false,
+            cli_input: String::new(),
+            cli_history: vec![
+                "[SYSTEM] Aero-Rust GCS Terminal Link Established.".to_string(),
+                "[SYSTEM] Target: Pixhawk 2.4.8 (STM32F427 + PX4IO STM32F100).".to_string(),
+                "[SYSTEM] Type 'help' to list available flight controller commands.".to_string(),
+            ],
+            cli_cmd_history: Vec::new(),
+            cli_history_idx: None,
         }
+    }
+
+    pub fn dispatch_cmd(&mut self, cmd: &str) {
+        let trimmed = cmd.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let full_cmd = format!("{}\r\n", trimmed);
+        log::info!("Dispatching command to Pixhawk: {:?}", trimmed);
+        let _ = self.tx_cmd.send(full_cmd);
+        self.cli_history.push(format!("> {}", trimmed));
+        if trimmed == "reboot" {
+            self.cli_history.push("[SYSTEM] Pixhawk reboot sequence initiated. Auto-reconnecting once USB re-enumerates...".to_string());
+        }
+        if self.cli_history.len() > 500 {
+            self.cli_history.remove(0);
+        }
+        if self.cli_cmd_history.last().map(|s| s.as_str()) != Some(trimmed) {
+            self.cli_cmd_history.push(trimmed.to_string());
+        }
+        self.cli_history_idx = None;
     }
 }
 
 impl eframe::App for GcsApp {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
-        // Drain pending telemetry packets
+        // Drain pending telemetry packets and take the freshest state
         while let Ok(new_state) = self.rx.try_recv() {
             self.state = new_state;
         }
 
-        // Request continuous redraw for smooth attitude animation
+        // Drain pending available COM ports list
+        while let Ok(ports) = self.rx_ports.try_recv() {
+            self.available_ports = ports;
+        }
+
+        // Drain pending incoming CLI responses from Pixhawk
+        while let Ok(line) = self.rx_cli.try_recv() {
+            self.param_mgr.parse_cli_line(&line);
+            self.cli_history.push(line);
+            if self.cli_history.len() > 500 {
+                self.cli_history.remove(0);
+            }
+        }
+
+        // Apply Multi-Stage Telemetry Filter:
+        // 1. 5-tap moving median to reject single-packet serial glitches/spikes
+        // 2. Frame-rate independent exponential damping (continuous across 60/120/144/240 FPS)
+        // 3. Stationary deadband noise-floor gate to prevent sensor shaking at rest
+        // 4. Shortest-path angular wrapping on Yaw
+        self.filter.update(
+            self.state.roll_deg,
+            self.state.pitch_deg,
+            self.state.yaw_deg,
+            self.state.altitude_m,
+        );
+
+        self.display_roll = self.filter.roll;
+        self.display_pitch = self.filter.pitch;
+        self.display_yaw = self.filter.yaw;
+
+        // Maintain continuous repaint for ultra-smooth flight animation
         ctx.request_repaint();
 
-        // 1. TOP STATUS BAR (Height 40px)
+        // 1. TOP FLIGHT STATUS BAR (Height 44px - Clean Avionics Styling)
         egui::TopBottomPanel::top("top_status_bar")
-            .exact_height(40.0)
+            .exact_height(44.0_f32)
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.label(egui::RichText::new("AERO-RUST GCS").strong().color(Color32::from_rgb(0x38, 0xBD, 0xF8)));
-                    ui.separator();
+                    ui.add_space(8.0_f32);
 
-                    // Connection status
-                    let (conn_color, conn_text) = if self.state.connected {
-                        (Color32::from_rgb(0x10, 0xB9, 0x81), format!("CONNECTED: {} ({})", self.state.port_name, self.state.baud_rate))
-                    } else {
-                        (Color32::from_rgb(0xEF, 0x44, 0x44), "SCANNING COM PORTS...".to_string())
-                    };
-                    ui.colored_label(conn_color, conn_text);
-                    ui.separator();
+                    // Logo & App Name
+                    ui.label(
+                        egui::RichText::new("AERO-GCS")
+                            .strong()
+                            .size(14.0_f32)
+                            .color(Color32::from_rgb(0xF8, 0xFA, 0xFC)),
+                    );
 
-                    // Arming State
-                    let (arm_bg, arm_fg, arm_text) = if self.state.is_armed {
-                        (Color32::from_rgb(0x7F, 0x1D, 0x1D), Color32::from_rgb(0xEF, 0x44, 0x44), "ARMED")
-                    } else {
-                        (Color32::from_rgb(0x45, 0x1A, 0x03), Color32::from_rgb(0xFB, 0xBF, 0x24), "DISARMED")
+                    ui.add_space(6.0_f32);
+
+                    // Target Hardware Badge
+                    let (hw_rect, _) = ui.allocate_exact_size(vec2(100.0_f32, 22.0_f32), egui::Sense::hover());
+                    ui.painter().rect_filled(hw_rect, 3.0_f32, Color32::from_rgb(0x13, 0x1C, 0x2E));
+                    ui.painter().rect_stroke(hw_rect, 3.0_f32, Stroke::new(1.0_f32, Color32::from_rgb(0x1E, 0x29, 0x3B)));
+                    ui.painter().text(
+                        hw_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "PIXHAWK 2.4.8",
+                        egui::FontId::monospace(9.5_f32),
+                        Color32::from_rgb(0x38, 0xBD, 0xF8),
+                    );
+
+                    ui.add_space(6.0_f32);
+
+                    // Interactive Telemetry Filter Selector Pill
+                    let filter_text = format!("⚡ {}", self.filter.preset.name());
+                    let (filter_bg, filter_border, filter_fg) = match self.filter.preset {
+                        FilterPreset::UltraSmooth => (
+                            Color32::from_rgb(0x06, 0x2E, 0x20),
+                            Color32::from_rgb(0x05, 0x96, 0x69),
+                            Color32::from_rgb(0x34, 0xD3, 0x99),
+                        ),
+                        FilterPreset::Balanced => (
+                            Color32::from_rgb(0x13, 0x1C, 0x2E),
+                            Color32::from_rgb(0x02, 0x84, 0xC7),
+                            Color32::from_rgb(0x38, 0xBD, 0xF8),
+                        ),
+                        FilterPreset::Direct => (
+                            Color32::from_rgb(0x31, 0x15, 0x10),
+                            Color32::from_rgb(0xEA, 0x58, 0x0C),
+                            Color32::from_rgb(0xFB, 0x92, 0x3C),
+                        ),
                     };
-                    egui::Frame::none().fill(arm_bg).stroke(Stroke::new(1.0, arm_fg)).rounding(4.0).show(ui, |ui| {
-                        ui.label(egui::RichText::new(arm_text).strong().color(arm_fg));
+
+                    let (filter_rect, filter_resp) = ui.allocate_exact_size(vec2(92.0_f32, 22.0_f32), egui::Sense::click());
+                    if filter_resp.clicked() {
+                        self.filter.preset = self.filter.preset.next();
+                    }
+                    ui.painter().rect_filled(filter_rect, 3.0_f32, filter_bg);
+                    ui.painter().rect_stroke(filter_rect, 3.0_f32, Stroke::new(1.0_f32, filter_border));
+                    ui.painter().text(
+                        filter_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        filter_text,
+                        egui::FontId::monospace(9.5_f32),
+                        filter_fg,
+                    );
+                    filter_resp.on_hover_text("Click to toggle Attitude Filter Mode:\n• SMOOTH: Zero jitter, maximum stability (Desk/Demo)\n• BALANCED: Optimal 30ms latency with noise filtering (Default)\n• DIRECT: Raw telemetry pass-through (Acro/Tuning)");
+
+                    ui.add_space(6.0_f32);
+
+                    // Reset / Tare Yaw Button (Zero Heading to Screen Center, Betaflight Style)
+                    let (tare_rect, tare_resp) = ui.allocate_exact_size(vec2(78.0_f32, 22.0_f32), egui::Sense::click());
+                    if tare_resp.clicked() {
+                        self.yaw_tare_offset = self.display_yaw;
+                    }
+                    ui.painter().rect_filled(tare_rect, 3.0_f32, Color32::from_rgb(0x13, 0x1C, 0x2E));
+                    ui.painter().rect_stroke(tare_rect, 3.0_f32, Stroke::new(1.0_f32, Color32::from_rgb(0x33, 0x41, 0x55)));
+                    ui.painter().text(
+                        tare_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "⟲ TARE YAW",
+                        egui::FontId::monospace(9.0_f32),
+                        Color32::from_rgb(0x94, 0xA3, 0xB8),
+                    );
+                    tare_resp.on_hover_text("Reset Yaw: Zero the drone heading to point straight forward (Betaflight 'Reset Z axis' style)");
+
+                    ui.add_space(6.0_f32);
+
+                    // --- INTERACTIVE COM PORT CONTROLS ---
+                    // 1. COM Port Dropdown
+                    let current_port_label = if self.selected_port.is_empty() {
+                        "AUTO".to_string()
+                    } else {
+                        self.selected_port.clone()
+                    };
+                    egui::ComboBox::from_id_source("top_com_port_combo")
+                        .width(78.0_f32)
+                        .selected_text(
+                            egui::RichText::new(&current_port_label)
+                                .monospace()
+                                .size(9.5_f32)
+                                .color(Color32::from_rgb(0xE2, 0xE8, 0xF0)),
+                        )
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.selected_port, "AUTO".to_string(), "AUTO");
+                            for port in &self.available_ports {
+                                ui.selectable_value(&mut self.selected_port, port.clone(), port);
+                            }
+                        });
+
+                    ui.add_space(2.0_f32);
+
+                    // 2. Baud Rate Dropdown
+                    egui::ComboBox::from_id_source("top_baud_rate_combo")
+                        .width(68.0_f32)
+                        .selected_text(
+                            egui::RichText::new(format!("{}", self.selected_baud))
+                                .monospace()
+                                .size(9.5_f32)
+                                .color(Color32::from_rgb(0xE2, 0xE8, 0xF0)),
+                        )
+                        .show_ui(ui, |ui| {
+                            for &baud in &[57600, 115200, 921600, 38400] {
+                                ui.selectable_value(&mut self.selected_baud, baud, format!("{}", baud));
+                            }
+                        });
+
+                    ui.add_space(2.0_f32);
+
+                    // 3. Rescan button
+                    let rescan_btn = egui::Button::new(
+                        egui::RichText::new("⟲")
+                            .monospace()
+                            .size(11.0_f32)
+                            .color(Color32::from_rgb(0x94, 0xA3, 0xB8)),
+                    )
+                    .fill(Color32::from_rgb(0x13, 0x1C, 0x2E));
+                    if ui.add(rescan_btn).on_hover_text("Rescan available COM ports").clicked() {
+                        let _ = self.tx_ctrl.send(SerialControl::Rescan);
+                    }
+
+                    ui.add_space(2.0_f32);
+
+                    // 4. Action Button (CONNECT / DISCONNECT)
+                    if self.state.connected {
+                        let disconnect_btn = egui::Button::new(
+                            egui::RichText::new("DISCONNECT")
+                                .monospace()
+                                .size(9.0_f32)
+                                .strong()
+                                .color(Color32::from_rgb(0xFE, 0xF2, 0xF2)),
+                        )
+                        .fill(Color32::from_rgb(0x7F, 0x1D, 0x1D));
+                        if ui.add(disconnect_btn).on_hover_text("Disconnect serial port").clicked() {
+                            let _ = self.tx_ctrl.send(SerialControl::Disconnect);
+                        }
+                    } else {
+                        let connect_btn = egui::Button::new(
+                            egui::RichText::new("CONNECT")
+                                .monospace()
+                                .size(9.0_f32)
+                                .strong()
+                                .color(Color32::from_rgb(0x06, 0x2E, 0x20)),
+                        )
+                        .fill(Color32::from_rgb(0x10, 0xB9, 0x81));
+                        if ui.add(connect_btn).on_hover_text("Open selected serial port").clicked() {
+                            let port_to_connect = if self.selected_port.is_empty() {
+                                "AUTO".to_string()
+                            } else {
+                                self.selected_port.clone()
+                            };
+                            let _ = self.tx_ctrl.send(SerialControl::Connect {
+                                port: port_to_connect,
+                                baud_rate: self.selected_baud,
+                            });
+                        }
+                    }
+
+                    ui.add_space(4.0_f32);
+
+                    // 5. Live Connection Status Badge
+                    let (status_bg, status_border, status_dot, status_text) = if self.state.connected {
+                        let rate_info = if self.state.imu_rate_hz > 0 {
+                            format!(" • {}Hz", self.state.imu_rate_hz)
+                        } else {
+                            String::new()
+                        };
+                        (
+                            Color32::from_rgb(0x06, 0x2E, 0x20),
+                            Color32::from_rgb(0x05, 0x96, 0x69),
+                            Color32::from_rgb(0x10, 0xB9, 0x81),
+                            format!("● CONNECTED [{} @ {}]{}", self.state.port_name, self.state.baud_rate, rate_info),
+                        )
+                    } else {
+                        (
+                            Color32::from_rgb(0x3B, 0x0D, 0x0D),
+                            Color32::from_rgb(0xDC, 0x26, 0x26),
+                            Color32::from_rgb(0xEF, 0x44, 0x44),
+                            "○ DISCONNECTED".to_string(),
+                        )
+                    };
+
+                    let badge_w = if self.state.connected { 180.0_f32 } else { 110.0_f32 };
+                    let (stat_rect, _) = ui.allocate_exact_size(vec2(badge_w, 22.0_f32), egui::Sense::hover());
+                    ui.painter().rect_filled(stat_rect, 3.0_f32, status_bg);
+                    ui.painter().rect_stroke(stat_rect, 3.0_f32, Stroke::new(1.0_f32, status_border));
+                    ui.painter().circle_filled(
+                        pos2(stat_rect.left() + 8.0_f32, stat_rect.center().y),
+                        3.5_f32,
+                        status_dot,
+                    );
+                    ui.painter().text(
+                        pos2(stat_rect.left() + 16.0_f32, stat_rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        status_text,
+                        egui::FontId::monospace(9.0_f32),
+                        Color32::from_rgb(0xE2, 0xE8, 0xF0),
+                    );
+
+                    ui.add_space(6.0_f32);
+
+                    // Safety Supervisor / Arming State Chip (Click to Arm/Disarm)
+                    let (arm_bg, arm_border, arm_fg, arm_text) = if self.state.is_armed {
+                        (
+                            Color32::from_rgb(0x7F, 0x1D, 0x1D),
+                            Color32::from_rgb(0xEF, 0x44, 0x44),
+                            Color32::from_rgb(0xFE, 0xF2, 0xF2),
+                            "ARMED",
+                        )
+                    } else {
+                        (
+                            Color32::from_rgb(0x45, 0x1A, 0x03),
+                            Color32::from_rgb(0xF5, 0x9E, 0x0B),
+                            Color32::from_rgb(0xFE, 0xF3, 0xC7),
+                            "DISARMED",
+                        )
+                    };
+                    let (arm_rect, arm_resp) = ui.allocate_exact_size(vec2(80.0_f32, 22.0_f32), egui::Sense::click());
+                    if arm_resp.clicked() {
+                        if self.state.is_armed {
+                            self.dispatch_cmd("disarm");
+                        } else {
+                            // Bench Arm: Clear safety lock and force arm outputs
+                            self.dispatch_cmd("safety_off");
+                            self.dispatch_cmd("arm force");
+                        }
+                    }
+                    ui.painter().rect_filled(arm_rect, 3.0_f32, arm_bg);
+                    ui.painter().rect_stroke(arm_rect, 3.0_f32, Stroke::new(1.0_f32, arm_border));
+                    ui.painter().text(
+                        arm_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        arm_text,
+                        egui::FontId::monospace(10.0_f32),
+                        arm_fg,
+                    );
+                    arm_resp.on_hover_text(if self.state.is_armed {
+                        "Click to DISARM system (clamps outputs to 900µs)"
+                    } else {
+                        "Click to ARM system (unlocks safety switch & enables motor PWM outputs)"
                     });
 
-                    // Battery / SD / IO / IMU rates
+                    ui.add_space(6.0_f32);
+
+                    // Emergency Stop Button (E-STOP)
+                    let (estop_rect, estop_resp) = ui.allocate_exact_size(vec2(76.0_f32, 22.0_f32), egui::Sense::click());
+                    if estop_resp.clicked() {
+                        self.dispatch_cmd("disarm");
+                        self.dispatch_cmd("safety_on");
+                    }
+                    ui.painter().rect_filled(estop_rect, 3.0_f32, Color32::from_rgb(0x45, 0x0A, 0x0A));
+                    ui.painter().rect_stroke(estop_rect, 3.0_f32, Stroke::new(1.0_f32, Color32::from_rgb(0xDC, 0x26, 0x26)));
+                    ui.painter().text(
+                        estop_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "⛔ E-STOP",
+                        egui::FontId::monospace(9.5_f32),
+                        Color32::from_rgb(0xFE, 0xF2, 0xF2),
+                    );
+                    estop_resp.on_hover_text("EMERGENCY STOP:\nInstantly disarms all motors (disarm) and locks PX4IO safety switch (safety_on)");
+
+                    // Right-to-Left System Health Telemetry Chips
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(egui::RichText::new(format!("IMU: {}Hz | {}Hz", self.state.imu_rate_hz, self.state.baro_rate_hz)).color(Color32::from_rgb(0x38, 0xBD, 0xF8)));
+                        ui.add_space(10.0_f32);
+
+                        // Loop Rates chip
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "IMU: {}Hz • Baro: {}Hz",
+                                self.state.imu_rate_hz, self.state.baro_rate_hz
+                            ))
+                            .monospace()
+                            .size(10.0_f32)
+                            .color(Color32::from_rgb(0x94, 0xA3, 0xB8)),
+                        );
+
                         ui.separator();
-                        ui.label(format!("IO: {}", self.state.io_coprocessor));
+
+                        // Clean IO Coprocessor Info (Strip redundant prefix)
+                        let io_clean = if self.state.io_coprocessor.contains("OK") {
+                            "IO v5.2 (Safe)"
+                        } else {
+                            "IO Standby"
+                        };
+                        ui.label(
+                            egui::RichText::new(io_clean)
+                                .monospace()
+                                .size(10.0_f32)
+                                .color(Color32::from_rgb(0x94, 0xA3, 0xB8)),
+                        );
+
                         ui.separator();
-                        ui.label(format!("SD: {}", self.state.sd_card_info));
+
+                        // Clean SD Card Info (Strip redundant prefix)
+                        let sd_clean = if self.state.sd_card_info.contains("3833MB") || self.state.sd_card_info.contains("OK") {
+                            "SD 3.8GB"
+                        } else {
+                            "No SD"
+                        };
+                        ui.label(
+                            egui::RichText::new(sd_clean)
+                                .monospace()
+                                .size(10.0_f32)
+                                .color(Color32::from_rgb(0x94, 0xA3, 0xB8)),
+                        );
+
                         ui.separator();
-                        ui.label(format!("BAT: {:.2}V ({}%)", self.state.battery_volt, self.state.battery_soc));
+
+                        // Battery / USB Power Chip
+                        let (batt_col, batt_text) = if self.state.battery_volt < 5.5_f32 {
+                            (Color32::from_rgb(0xF5, 0x9E, 0x0B), format!("PWR: {:.2}V (USB)", self.state.battery_volt))
+                        } else if self.state.battery_volt >= 11.1_f32 {
+                            (Color32::from_rgb(0x10, 0xB9, 0x81), format!("BAT: {:.2}V ({}%)", self.state.battery_volt, self.state.battery_soc))
+                        } else {
+                            (Color32::from_rgb(0xEF, 0x44, 0x44), format!("BAT: {:.2}V ({}%)", self.state.battery_volt, self.state.battery_soc))
+                        };
+
+                        ui.label(
+                            egui::RichText::new(batt_text)
+                                .monospace()
+                                .size(10.5_f32)
+                                .strong()
+                                .color(batt_col),
+                        );
                     });
                 });
             });
 
-        // 2. SLIDE-OVER CONFIG DRAWER (Right Side Panel)
+        // 2. SLIDE-OVER CONFIG DRAWER (Right Side Panel - 380px)
         if self.show_config_drawer {
             egui::SidePanel::right("config_drawer")
-                .exact_width(360.0)
+                .exact_width(380.0_f32)
                 .show(ctx, |ui| {
-                    ui.heading("System Configuration");
+                    ui.add_space(8.0_f32);
+                    ui.horizontal(|ui| {
+                        ui.heading("Flight Configuration");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("✕ Close").clicked() {
+                                self.show_config_drawer = false;
+                            }
+                        });
+                    });
                     ui.separator();
-                    ui.label("PID Tuning (FRAM FM25V02A):");
-                    ui.label("• Roll Rate P / I / D");
-                    ui.label("• Pitch Rate P / I / D");
-                    ui.label("• Yaw Rate P / I / D");
+
+                    // IMU Sensor Alignment Section
+                    ui.label(
+                        egui::RichText::new("IMU Hardware Alignment (Pixhawk 2.4.8):")
+                            .strong()
+                            .color(Color32::from_rgb(0x38, 0xBD, 0xF8)),
+                    );
+                    ui.label("• Sensor IC: InvenSense MPU-6000 (U505)");
+                    ui.label("• PCB Mounting: rot=R270 (Yaw 270° CCW / 90° CW)");
+                    ui.label("• Transformation: X_fwd=+Y_sen, Y_rgt=-X_sen, Z_dwn=+Z_sen");
+                    ui.add_space(4.0_f32);
+
+                    // Real-Time Acceleration Vectors
+                    let ax_raw = self.state.accel_m_s2[0];
+                    let ay_raw = self.state.accel_m_s2[1];
+                    let az_raw = self.state.accel_m_s2[2];
+                    let ax_body = ay_raw;
+                    let ay_body = -ax_raw;
+                    let az_body = az_raw;
+
+                    ui.label(
+                        egui::RichText::new("Live Acceleration Telemetry:")
+                            .strong()
+                            .color(Color32::from_rgb(0xE2, 0xE8, 0xF0)),
+                    );
+                    ui.label(format!("• Raw Sensor: [{:+5.2}, {:+5.2}, {:+5.2}] m/s²", ax_raw, ay_raw, az_raw));
+                    ui.label(format!("• Body Frame: [{:+5.2}, {:+5.2}, {:+5.2}] m/s²", ax_body, ay_body, az_body));
+                    ui.label(format!(
+                        "• Attitude:   Roll={:+.1}°, Pitch={:+.1}°, Yaw={:+.1}°",
+                        self.state.roll_deg, self.state.pitch_deg, self.state.yaw_deg
+                    ));
                     ui.separator();
-                    ui.label("Direct Motor Test (AUX OUT 1-6):");
-                    ui.label("• Motor 1..4 slider: 900us - 2000us");
+
+                    // PID Tuning Section
+                    ui.label(
+                        egui::RichText::new("Attitude PID Controller (FRAM FM25V02A):")
+                            .strong()
+                            .color(Color32::from_rgb(0x38, 0xBD, 0xF8)),
+                    );
+                    ui.label("• Roll Rate  P=0.150  I=0.100  D=0.004");
+                    ui.label("• Pitch Rate P=0.150  I=0.100  D=0.004");
+                    ui.label("• Yaw Rate   P=0.200  I=0.050  D=0.000");
                     ui.separator();
-                    if ui.button("Close Drawer").clicked() {
+
+                    // Actuator Direct PWM & Safety Controls
+                    ui.label(
+                        egui::RichText::new("Actuator Direct PWM & Safety Controls:")
+                            .strong()
+                            .color(Color32::from_rgb(0x38, 0xBD, 0xF8)),
+                    );
+                    ui.label("• AUX 1..4 Direct Timer PWM: 900µs (Disarmed)");
+                    ui.label("• MAIN 1..8 PX4IO USART6: 50Hz Standard Servo");
+                    ui.add_space(4.0_f32);
+
+                    ui.horizontal(|ui| {
+                        if ui.button("Force Safety OFF").clicked() {
+                            self.dispatch_cmd("safety_off");
+                        }
+                        if ui.button("Lock Safety ON").clicked() {
+                            self.dispatch_cmd("safety_on");
+                        }
+                    });
+                    ui.add_space(4.0_f32);
+                    ui.horizontal(|ui| {
+                        if ui.button("Test MAIN 1 (10%)").clicked() {
+                            self.dispatch_cmd("main_test 1 0.1");
+                        }
+                        if ui.button("Test AUX 1 (10%)").clicked() {
+                            self.dispatch_cmd("aux_test 1 0.1");
+                        }
+                    });
+                    ui.add_space(4.0_f32);
+                    ui.horizontal(|ui| {
+                        if ui.button("💾 Query Parameters").clicked() {
+                            self.dispatch_cmd("param_list");
+                        }
+                        if ui.button("⛔ Disarm All").clicked() {
+                            self.dispatch_cmd("disarm");
+                        }
+                    });
+                    ui.add_space(8.0_f32);
+                    let open_prm_btn = egui::Button::new(
+                        egui::RichText::new("⚙ Open Full QGC Parameters Form")
+                            .monospace()
+                            .strong()
+                            .size(11.0_f32)
+                            .color(Color32::from_rgb(0x38, 0xBD, 0xF8)),
+                    )
+                    .fill(Color32::from_rgb(0x13, 0x1C, 0x2E))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x02, 0x84, 0xC7)))
+                    .min_size(vec2(360.0_f32, 34.0_f32));
+                    if ui.add(open_prm_btn).clicked() {
+                        self.active_tab = 4;
                         self.show_config_drawer = false;
                     }
+                    ui.add_space(8.0_f32);
                 });
         }
 
-        // 3. LEFT TOOLBAR (Width 44px)
-        egui::SidePanel::left("left_toolbar")
-            .exact_width(44.0)
+        // 3. LEFT NAVIGATION RAIL (Tactile Avionics Buttons with Vector Glyphs)
+        egui::SidePanel::left("left_nav_rail")
+            .exact_width(58.0_f32)
             .show(ctx, |ui| {
+                let nav_items = [
+                    (0, "HUD", "Flight Primary Display (HUD)"),
+                    (1, "MAP", "Waypoint Navigation Map"),
+                    (2, "MOT", "Motors & Actuators"),
+                    (3, "CLI", "Interactive MAVLink / Shell CLI"),
+                    (4, "PRM", "Vehicle Parameters & Compass (QGC Style)"),
+                ];
+
                 ui.vertical_centered(|ui| {
-                    ui.add_space(8.0);
-                    if ui.button(egui::RichText::new("✈").size(18.0)).clicked() {
-                        self.active_tab = 0;
+                    ui.add_space(8.0_f32);
+                    for (tab_idx, code, tooltip) in nav_items {
+                        let is_active = self.active_tab == tab_idx;
+                        let (btn_rect, response) = ui.allocate_exact_size(vec2(44.0_f32, 46.0_f32), egui::Sense::click());
+                        let response = response.on_hover_text(tooltip);
+
+                        if response.clicked() {
+                            self.active_tab = tab_idx;
+                        }
+
+                        let bg = if is_active {
+                            Color32::from_rgb(0x1E, 0x29, 0x3B)
+                        } else if response.hovered() {
+                            Color32::from_rgb(0x13, 0x1C, 0x2E)
+                        } else {
+                            Color32::from_rgb(0x0B, 0x0F, 0x19)
+                        };
+
+                        let border = if is_active {
+                            Color32::from_rgb(0x38, 0xBD, 0xF8)
+                        } else if response.hovered() {
+                            Color32::from_rgb(0x33, 0x41, 0x55)
+                        } else {
+                            Color32::from_rgb(0x1E, 0x29, 0x3B)
+                        };
+
+                        ui.painter().rect_filled(btn_rect, 6.0_f32, bg);
+                        ui.painter().rect_stroke(btn_rect, 6.0_f32, Stroke::new(1.0_f32, border));
+
+                        // Active Indicator Bar on left edge
+                        if is_active {
+                            ui.painter().rect_filled(
+                                Rect::from_min_size(pos2(btn_rect.left(), btn_rect.top() + 8.0_f32), vec2(3.0_f32, 30.0_f32)),
+                                1.5_f32,
+                                Color32::from_rgb(0x38, 0xBD, 0xF8),
+                            );
+                        }
+
+                        let icon_col = if is_active {
+                            Color32::from_rgb(0x38, 0xBD, 0xF8)
+                        } else if response.hovered() {
+                            Color32::from_rgb(0xF1, 0xF5, 0xF9)
+                        } else {
+                            Color32::from_rgb(0x64, 0x74, 0x8B)
+                        };
+
+                        let icon_center = pos2(btn_rect.center().x, btn_rect.top() + 16.0_f32);
+
+                        // Draw specialized vector glyphs for each tab
+                        match tab_idx {
+                            0 => {
+                                // HUD Flight Reticle
+                                ui.painter().circle_stroke(icon_center, 6.0_f32, Stroke::new(1.2_f32, icon_col));
+                                ui.painter().line_segment(
+                                    [pos2(icon_center.x - 9.0_f32, icon_center.y), pos2(icon_center.x - 4.0_f32, icon_center.y)],
+                                    Stroke::new(1.2_f32, icon_col),
+                                );
+                                ui.painter().line_segment(
+                                    [pos2(icon_center.x + 4.0_f32, icon_center.y), pos2(icon_center.x + 9.0_f32, icon_center.y)],
+                                    Stroke::new(1.2_f32, icon_col),
+                                );
+                                ui.painter().circle_filled(icon_center, 1.2_f32, icon_col);
+                            }
+                            1 => {
+                                // MAP Waypoint Route
+                                let p1 = icon_center + vec2(-6.0_f32, 4.0_f32);
+                                let p2 = icon_center + vec2(0.0_f32, -5.0_f32);
+                                let p3 = icon_center + vec2(6.0_f32, 2.0_f32);
+                                ui.painter().line_segment([p1, p2], Stroke::new(1.2_f32, icon_col));
+                                ui.painter().line_segment([p2, p3], Stroke::new(1.2_f32, icon_col));
+                                ui.painter().circle_filled(p1, 2.0_f32, icon_col);
+                                ui.painter().circle_filled(p2, 2.0_f32, icon_col);
+                                ui.painter().circle_filled(p3, 2.0_f32, icon_col);
+                            }
+                            2 => {
+                                // MOT Quadcopter Arms
+                                let arm = 6.0_f32;
+                                ui.painter().line_segment([icon_center - vec2(arm, arm), icon_center + vec2(arm, arm)], Stroke::new(1.2_f32, icon_col));
+                                ui.painter().line_segment([icon_center - vec2(arm, -arm), icon_center + vec2(arm, -arm)], Stroke::new(1.2_f32, icon_col));
+                                ui.painter().circle_stroke(icon_center - vec2(arm, arm), 2.2_f32, Stroke::new(1.0_f32, icon_col));
+                                ui.painter().circle_stroke(icon_center + vec2(arm, arm), 2.2_f32, Stroke::new(1.0_f32, icon_col));
+                                ui.painter().circle_stroke(icon_center - vec2(arm, -arm), 2.2_f32, Stroke::new(1.0_f32, icon_col));
+                                ui.painter().circle_stroke(icon_center + vec2(arm, -arm), 2.2_f32, Stroke::new(1.0_f32, icon_col));
+                            }
+                            3 => {
+                                // CLI Terminal Prompt ">_"
+                                let c_top = icon_center + vec2(-6.0_f32, -5.0_f32);
+                                let c_tip = icon_center + vec2(-1.5_f32, -1.0_f32);
+                                let c_bot = icon_center + vec2(-6.0_f32, 3.0_f32);
+                                ui.painter().line_segment([c_top, c_tip], Stroke::new(1.4_f32, icon_col));
+                                ui.painter().line_segment([c_tip, c_bot], Stroke::new(1.4_f32, icon_col));
+                                ui.painter().line_segment(
+                                    [icon_center + vec2(1.0_f32, 3.0_f32), icon_center + vec2(6.5_f32, 3.0_f32)],
+                                    Stroke::new(1.4_f32, icon_col),
+                                );
+                            }
+                            4 => {
+                                // PRM Parameters Cogwheel Icon
+                                let c = icon_center;
+                                ui.painter().circle_stroke(c, 5.0_f32, Stroke::new(1.2_f32, icon_col));
+                                ui.painter().circle_filled(c, 1.8_f32, icon_col);
+                                for angle_deg in [0.0_f32, 60.0_f32, 120.0_f32, 180.0_f32, 240.0_f32, 300.0_f32] {
+                                    let rad = angle_deg.to_radians();
+                                    let p_in = c + vec2(rad.cos() * 5.0_f32, rad.sin() * 5.0_f32);
+                                    let p_out = c + vec2(rad.cos() * 7.5_f32, rad.sin() * 7.5_f32);
+                                    ui.painter().line_segment([p_in, p_out], Stroke::new(1.3_f32, icon_col));
+                                }
+                            }
+                            _ => {}
+                        }
+
+                        // Micro-label under vector icon
+                        ui.painter().text(
+                            pos2(btn_rect.center().x, btn_rect.bottom() - 9.0_f32),
+                            egui::Align2::CENTER_CENTER,
+                            code,
+                            egui::FontId::monospace(8.0_f32),
+                            icon_col,
+                        );
+
+                        ui.add_space(6.0_f32);
                     }
-                    ui.add_space(8.0);
-                    if ui.button(egui::RichText::new("🗺").size(18.0)).clicked() {
-                        self.active_tab = 1;
-                    }
-                    ui.add_space(8.0);
-                    if ui.button(egui::RichText::new("⚡").size(18.0)).clicked() {
-                        self.active_tab = 2;
-                    }
-                    ui.add_space(8.0);
-                    if ui.button(egui::RichText::new(">_").size(15.0)).clicked() {
-                        self.active_tab = 3;
-                    }
+
                     ui.separator();
-                    if ui.button(egui::RichText::new("⚙").size(18.0)).clicked() {
+                    ui.add_space(4.0_f32);
+
+                    // Configuration Sliders Button (CFG)
+                    let (cfg_rect, cfg_resp) = ui.allocate_exact_size(vec2(44.0_f32, 46.0_f32), egui::Sense::click());
+                    let cfg_resp = cfg_resp.on_hover_text("Hardware Configuration & IMU Diagnostics");
+                    if cfg_resp.clicked() {
                         self.show_config_drawer = !self.show_config_drawer;
                     }
+                    let cfg_bg = if self.show_config_drawer {
+                        Color32::from_rgb(0x1E, 0x29, 0x3B)
+                    } else if cfg_resp.hovered() {
+                        Color32::from_rgb(0x13, 0x1C, 0x2E)
+                    } else {
+                        Color32::from_rgb(0x0B, 0x0F, 0x19)
+                    };
+                    let cfg_border = if self.show_config_drawer {
+                        Color32::from_rgb(0x38, 0xBD, 0xF8)
+                    } else if cfg_resp.hovered() {
+                        Color32::from_rgb(0x33, 0x41, 0x55)
+                    } else {
+                        Color32::from_rgb(0x1E, 0x29, 0x3B)
+                    };
+                    let cfg_col = if self.show_config_drawer {
+                        Color32::from_rgb(0x38, 0xBD, 0xF8)
+                    } else if cfg_resp.hovered() {
+                        Color32::from_rgb(0xF1, 0xF5, 0xF9)
+                    } else {
+                        Color32::from_rgb(0x64, 0x74, 0x8B)
+                    };
+
+                    ui.painter().rect_filled(cfg_rect, 6.0_f32, cfg_bg);
+                    ui.painter().rect_stroke(cfg_rect, 6.0_f32, Stroke::new(1.0_f32, cfg_border));
+
+                    // CFG Sliders Vector Icon
+                    let cfg_icon_center = pos2(cfg_rect.center().x, cfg_rect.top() + 16.0_f32);
+                    ui.painter().line_segment(
+                        [cfg_icon_center + vec2(-7.0_f32, -3.0_f32), cfg_icon_center + vec2(7.0_f32, -3.0_f32)],
+                        Stroke::new(1.2_f32, cfg_col),
+                    );
+                    ui.painter().circle_filled(cfg_icon_center + vec2(-2.0_f32, -3.0_f32), 2.2_f32, cfg_col);
+                    ui.painter().line_segment(
+                        [cfg_icon_center + vec2(-7.0_f32, 4.0_f32), cfg_icon_center + vec2(7.0_f32, 4.0_f32)],
+                        Stroke::new(1.2_f32, cfg_col),
+                    );
+                    ui.painter().circle_filled(cfg_icon_center + vec2(3.0_f32, 4.0_f32), 2.2_f32, cfg_col);
+
+                    ui.painter().text(
+                        pos2(cfg_rect.center().x, cfg_rect.bottom() - 9.0_f32),
+                        egui::Align2::CENTER_CENTER,
+                        "CFG",
+                        egui::FontId::monospace(8.0_f32),
+                        cfg_col,
+                    );
                 });
             });
 
-        // 4. CENTRAL CANVAS (3D Drone + Gauges + Telemetry Strip + PIP)
+        // 4. CENTRAL VIEWPORT ROUTER
+        match self.active_tab {
+            0 => {
+                self.render_hud_view(ctx);
+            }
+            1 => {
+                self.render_map_view(ctx);
+            }
+            2 => {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    crate::ui::actuator_view::render_actuator_view(
+                        ui,
+                        &mut self.actuator_config,
+                        &self.state,
+                        &self.tx_cmd,
+                    );
+                });
+            }
+            3 => {
+                self.render_cli_view(ctx);
+            }
+            4 => {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::default().fill(Color32::from_rgb(0x08, 0x0B, 0x11)).inner_margin(8.0_f32))
+                    .show(ctx, |ui| {
+                        crate::ui::param_view::render_param_view(
+                            ui,
+                            &mut self.param_mgr,
+                            &self.tx_cmd,
+                        );
+                    });
+            }
+            _ => {
+                self.render_hud_view(ctx);
+            }
+        }
+    }
+}
+
+impl GcsApp {
+    fn render_hud_view(&mut self, ctx: &Context) {
         egui::CentralPanel::default().show(ctx, |ui| {
             let (response, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::hover());
             let rect = response.rect;
 
-            // Background Deep Space
-            painter.rect_filled(rect, 0.0, Color32::from_rgb(0x07, 0x0A, 0x11));
+            // Deep Abyss Background (#080B11)
+            painter.rect_filled(rect, 0.0_f32, Color32::from_rgb(0x08, 0x0B, 0x11));
 
-            // Perspective Grid Floor
-            let center_vanish = pos2(rect.center().x, rect.center().y);
-            for i in -4..=4 {
-                let x_floor = rect.center().x + (i as f32) * 160.0;
+            // 3D Quadcopter Hero Positioning (Using 60 FPS Smoothed Attitude)
+            let roll = self.display_roll;
+            let pitch = self.display_pitch;
+            // Invert yaw sign so external 3D observer view matches physical clockwise board rotation 1:1
+            let yaw = if self.yaw_lock_mode {
+                0.0_f32
+            } else {
+                -(self.display_yaw - self.yaw_tare_offset)
+            };
+
+            let roll_rad = roll.to_radians();
+            let pitch_rad = pitch.to_radians();
+            let yaw_rad = yaw.to_radians();
+
+            // Center of drone body
+            let center_3d = pos2(rect.center().x, rect.center().y + 15.0_f32);
+
+            // Ground-Level Eye Perspective Projection (Elevation 16°, Azimuth 18°)
+            let elev_rad = 16.0_f32.to_radians();
+            let azim_rad = 18.0_f32.to_radians();
+            let cos_e = elev_rad.cos();
+            let sin_e = elev_rad.sin();
+            let cos_a = azim_rad.cos();
+            let sin_a = azim_rad.sin();
+
+            let cos_y = yaw_rad.cos();
+            let sin_y = yaw_rad.sin();
+            let cos_p = pitch_rad.cos();
+            let sin_p = pitch_rad.sin();
+            let cos_r = roll_rad.cos();
+            let sin_r = roll_rad.sin();
+
+            // Full 3D Aircraft Rigid Body -> Eye-Level Screen Projection with Real-Time Yaw Rotation
+            // Body Coordinate System (Right-Handed Aircraft Standard):
+            //   bx: Forward (+X = Nose, -X = Tail)
+            //   by: Lateral (+Y = Starboard/Right, -Y = Port/Left)
+            //   bz: Vertical (+Z = Downward toward ground, -Z = Upward toward sky)
+            let project_3d = |bx: f32, by: f32, bz: f32| -> Pos2 {
+                // 1. Roll rotation around longitudinal X-axis
+                let x1 = bx;
+                let y1 = by * cos_r - bz * sin_r;
+                let z1 = by * sin_r + bz * cos_r;
+
+                // 2. Pitch rotation around lateral Y-axis
+                let x2 = x1 * cos_p + z1 * sin_p;
+                let y2 = y1;
+                let z2 = -x1 * sin_p + z1 * cos_p;
+
+                // 3. Yaw rotation around vertical Z-axis (Rotates drone heading/nose in 3D!)
+                let x3 = x2 * cos_y - y2 * sin_y;
+                let y3 = x2 * sin_y + y2 * cos_y;
+                let z3 = z2;
+
+                // 4. Camera Azimuth rotation
+                let x_cam = x3 * cos_a + y3 * sin_a;
+                let y_cam = -x3 * sin_a + y3 * cos_a;
+                let z_cam = z3;
+
+                // 5. Camera Elevation projection to 2D screen
+                let screen_x = center_3d.x + y_cam;
+                let screen_y = center_3d.y - (x_cam * sin_e - z_cam * cos_e);
+                pos2(screen_x, screen_y)
+            };
+
+            // World Ground Plane Projection (Fixed horizontal ground surface at bz = 28.0)
+            let project_ground = |gx: f32, gy: f32, gz: f32| -> Pos2 {
+                let x_cam = gx * cos_a + gy * sin_a;
+                let y_cam = -gx * sin_a + gy * cos_a;
+                let z_cam = gz;
+                let screen_x = center_3d.x + y_cam;
+                let screen_y = center_3d.y - (x_cam * sin_e - z_cam * cos_e);
+                pos2(screen_x, screen_y)
+            };
+
+            // Tactical Perspective Ground Grid at Z = 28.0 (Landing surface)
+            let grid_spacing = 90.0_f32;
+            let grid_range = 360.0_f32;
+            let mut gy = -grid_range;
+            while gy <= grid_range + 0.1_f32 {
+                let p1 = project_ground(grid_range, gy, 28.0_f32);
+                let p2 = project_ground(-grid_range, gy, 28.0_f32);
+                painter.line_segment([p1, p2], Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0x1E, 0x29, 0x3B, 0x25)));
+                gy += grid_spacing;
+            }
+            let mut gx = -grid_range;
+            while gx <= grid_range + 0.1_f32 {
+                let p1 = project_ground(gx, -grid_range, 28.0_f32);
+                let p2 = project_ground(gx, grid_range, 28.0_f32);
+                painter.line_segment([p1, p2], Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0x1E, 0x29, 0x3B, 0x25)));
+                gx += grid_spacing;
+            }
+
+            // Ambient ground contact shadow (Perspective projected ellipse on ground)
+            let mut shadow_pts = Vec::with_capacity(16);
+            for i in 0..16 {
+                let theta = (i as f32) * std::f32::consts::TAU / 16.0_f32;
+                shadow_pts.push(project_ground(210.0_f32 * theta.cos(), 210.0_f32 * theta.sin(), 28.0_f32));
+            }
+            painter.add(egui::Shape::convex_polygon(
+                shadow_pts,
+                Color32::from_rgba_unmultiplied(0x05, 0x08, 0x0E, 0x88),
+                Stroke::NONE,
+            ));
+
+            // Quad-X Motor Endpoints (FR, RL, FL, RR) in 3D Body Frame (Span = 175px)
+            let arm_span = 175.0_f32;
+            let p_m1 = project_3d(arm_span, arm_span, 0.0_f32);   // M1: Front Right (Starboard)
+            let p_m2 = project_3d(-arm_span, -arm_span, 0.0_f32); // M2: Rear Left
+            let p_m3 = project_3d(arm_span, -arm_span, 0.0_f32);  // M3: Front Left (Port)
+            let p_m4 = project_3d(-arm_span, arm_span, 0.0_f32);  // M4: Rear Right
+
+            // Carbon-Fiber Boom Arms (Dual-truss structural shading)
+            for (p_a, p_b) in [(p_m3, p_m4), (p_m2, p_m1)] {
+                painter.line_segment([p_a, p_b], Stroke::new(14.0_f32, Color32::from_rgb(0x13, 0x1A, 0x26)));
+                painter.line_segment([p_a, p_b], Stroke::new(8.0_f32, Color32::from_rgb(0x1F, 0x29, 0x3D)));
+                painter.line_segment([p_a, p_b], Stroke::new(2.0_f32, Color32::from_rgb(0x38, 0xBD, 0xF8)));
+            }
+
+            // 4 Landing Gear Skids/Legs extending down to ground plane (bz = 28.0)
+            for (bx, by) in [(arm_span, arm_span), (-arm_span, -arm_span), (arm_span, -arm_span), (-arm_span, arm_span)] {
+                let leg_top = project_3d(bx, by, 0.0_f32);
+                let leg_foot = project_3d(bx, by, 28.0_f32);
+                painter.line_segment([leg_top, leg_foot], Stroke::new(3.0_f32, Color32::from_rgb(0x33, 0x41, 0x55)));
+                painter.circle_filled(leg_foot, 3.5_f32, Color32::from_rgb(0x0F, 0x17, 0x2A));
+                painter.circle_stroke(leg_foot, 3.5_f32, Stroke::new(1.0_f32, Color32::from_rgb(0x47, 0x55, 0x69)));
+            }
+
+            // 1. Center Aerodynamic Carbon Fuselage Baseplate (Full 3D Rotated Polygon)
+            let f_w = 48.0_f32;
+            let f_l = 68.0_f32;
+            let base_c1 = project_3d(f_l, f_w, 0.0_f32);
+            let base_c2 = project_3d(-f_l, f_w, 0.0_f32);
+            let base_c3 = project_3d(-f_l, -f_w, 0.0_f32);
+            let base_c4 = project_3d(f_l, -f_w, 0.0_f32);
+
+            painter.add(egui::Shape::convex_polygon(
+                vec![base_c1, base_c2, base_c3, base_c4],
+                Color32::from_rgb(0x0C, 0x12, 0x1E),
+                Stroke::new(1.8_f32, Color32::from_rgb(0x1E, 0x29, 0x3B)),
+            ));
+
+            // 2. Pixhawk 2.4.8 Internal Controller Casing (3D Extruded Box: Height = 16px)
+            let fc_w = 34.0_f32;
+            let fc_l = 50.0_f32;
+            let fc_h = -16.0_f32;
+
+            // Top Face Corners (bz = -16.0)
+            let top_c1 = project_3d(fc_l, fc_w, fc_h);
+            let top_c2 = project_3d(-fc_l, fc_w, fc_h);
+            let top_c3 = project_3d(-fc_l, -fc_w, fc_h);
+            let top_c4 = project_3d(fc_l, -fc_w, fc_h);
+
+            // Bottom Face Corners (bz = 0.0)
+            let bot_c1 = project_3d(fc_l, fc_w, 0.0_f32);
+            let bot_c2 = project_3d(-fc_l, fc_w, 0.0_f32);
+            let bot_c3 = project_3d(-fc_l, -fc_w, 0.0_f32);
+            let bot_c4 = project_3d(fc_l, -fc_w, 0.0_f32);
+
+            // 3D Shaded Side Walls for authentic physical depth
+            painter.add(egui::Shape::convex_polygon(
+                vec![bot_c4, bot_c1, top_c1, top_c4],
+                Color32::from_rgb(0x10, 0x16, 0x22),
+                Stroke::new(1.0_f32, Color32::from_rgb(0x1E, 0x29, 0x3B)),
+            ));
+            painter.add(egui::Shape::convex_polygon(
+                vec![bot_c1, bot_c2, top_c2, top_c1],
+                Color32::from_rgb(0x0A, 0x0F, 0x18),
+                Stroke::new(1.0_f32, Color32::from_rgb(0x1E, 0x29, 0x3B)),
+            ));
+            painter.add(egui::Shape::convex_polygon(
+                vec![bot_c3, bot_c4, top_c4, top_c3],
+                Color32::from_rgb(0x12, 0x1A, 0x26),
+                Stroke::new(1.0_f32, Color32::from_rgb(0x1E, 0x29, 0x3B)),
+            ));
+            painter.add(egui::Shape::convex_polygon(
+                vec![bot_c2, bot_c3, top_c3, top_c2],
+                Color32::from_rgb(0x0E, 0x14, 0x1F),
+                Stroke::new(1.0_f32, Color32::from_rgb(0x1E, 0x29, 0x3B)),
+            ));
+
+            // 3D Top Deck Plate (Dark Charcoal Matte)
+            painter.add(egui::Shape::convex_polygon(
+                vec![top_c1, top_c2, top_c3, top_c4],
+                Color32::from_rgb(0x16, 0x20, 0x30),
+                Stroke::new(1.5_f32, Color32::from_rgb(0x33, 0x41, 0x55)),
+            ));
+
+            // 3. Forward Flight Direction Nose Chevron (3D Amber Arrow on Top Face)
+            let arr_tip = project_3d(fc_l - 12.0_f32, 0.0_f32, fc_h - 0.5_f32);
+            let arr_left = project_3d(fc_l - 26.0_f32, -9.0_f32, fc_h - 0.5_f32);
+            let arr_right = project_3d(fc_l - 26.0_f32, 9.0_f32, fc_h - 0.5_f32);
+            painter.add(egui::Shape::convex_polygon(
+                vec![arr_tip, arr_left, arr_right],
+                Color32::from_rgb(0xF5, 0x9E, 0x0B),
+                Stroke::NONE,
+            ));
+
+            // 4. Flight Controller Heartbeat LED (PE12 active on 3D Top Deck)
+            let led_pos = project_3d(-2.0_f32, 0.0_f32, fc_h - 0.5_f32);
+            painter.circle_filled(led_pos, 4.0_f32, Color32::from_rgb(0x10, 0xB9, 0x81));
+
+            // 5. FMUv3 Hardware Label (Projected onto 3D Deck)
+            let lbl_pos = project_3d(-22.0_f32, 0.0_f32, fc_h - 0.5_f32);
+            painter.text(
+                lbl_pos,
+                egui::Align2::CENTER_CENTER,
+                "FMUv3",
+                egui::FontId::monospace(8.5_f32),
+                Color32::from_rgb(0x94, 0xA3, 0xB8),
+            );
+
+            // Draw Brushless Motor Pod & FAA Navigation Lights Helper
+            let draw_motor_pod = |bx: f32, by: f32, label: &str, is_front: bool, is_starboard: bool, is_cw: bool| {
+                let bot_m = project_3d(bx, by, 0.0_f32);
+                let top_m = project_3d(bx, by, -10.0_f32);
+
+                // Motor Vertical Stator Cylinder (CNC Aluminum)
+                painter.line_segment([bot_m, top_m], Stroke::new(14.0_f32, Color32::from_rgb(0x33, 0x41, 0x55)));
+                painter.line_segment([bot_m, top_m], Stroke::new(10.0_f32, Color32::from_rgb(0x13, 0x1C, 0x2E)));
+
+                // Perspective Horizontal Rotor Sweep Disc (3D Circle projected in camera view)
+                let mut disc_pts = Vec::with_capacity(16);
+                for i in 0..16 {
+                    let theta = (i as f32) * std::f32::consts::TAU / 16.0_f32;
+                    disc_pts.push(project_3d(bx + 42.0_f32 * theta.cos(), by + 42.0_f32 * theta.sin(), -10.0_f32));
+                }
+                painter.add(egui::Shape::convex_polygon(
+                    disc_pts,
+                    Color32::from_rgba_unmultiplied(0x38, 0xBD, 0xF8, 0x10),
+                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0x38, 0xBD, 0xF8, 0x38)),
+                ));
+
+                // Motor Top Cap / Hub (Projected 3D Ring)
+                let mut hub_pts = Vec::with_capacity(12);
+                for i in 0..12 {
+                    let theta = (i as f32) * std::f32::consts::TAU / 12.0_f32;
+                    hub_pts.push(project_3d(bx + 16.0_f32 * theta.cos(), by + 16.0_f32 * theta.sin(), -10.0_f32));
+                }
+                painter.add(egui::Shape::convex_polygon(
+                    hub_pts,
+                    Color32::from_rgb(0x0F, 0x17, 0x2A),
+                    Stroke::new(1.0_f32, Color32::from_rgb(0x33, 0x41, 0x55)),
+                ));
+
+                // Rotor direction indicator (CW vs CCW)
+                let dir_text = if is_cw { "CW" } else { "CCW" };
+                let dir_col = if is_cw { Color32::from_rgb(0x38, 0xBD, 0xF8) } else { Color32::from_rgb(0x94, 0xA3, 0xB8) };
+                painter.text(
+                    top_m + vec2(0.0_f32, -22.0_f32),
+                    egui::Align2::CENTER_CENTER,
+                    dir_text,
+                    egui::FontId::monospace(8.0_f32),
+                    dir_col,
+                );
+
+                // FAA Navigation Wingtip Light (Front-Right=Green, Front-Left=Red, Rear=White)
+                let nav_light_col = if is_front {
+                    if is_starboard {
+                        Color32::from_rgb(0x10, 0xB9, 0x81) // Starboard Green
+                    } else {
+                        Color32::from_rgb(0xEF, 0x44, 0x44) // Port Red
+                    }
+                } else {
+                    Color32::from_rgb(0xF8, 0xFA, 0xFC) // Rear Position White
+                };
+                painter.circle_filled(top_m + vec2(0.0_f32, 11.0_f32), 3.5_f32, nav_light_col);
+
+                // Motor Label (M1..M4)
+                let lbl_col = if is_front { Color32::from_rgb(0x38, 0xBD, 0xF8) } else { Color32::from_rgb(0xF8, 0xFA, 0xFC) };
+                painter.text(
+                    top_m + vec2(0.0_f32, -1.0_f32),
+                    egui::Align2::CENTER_CENTER,
+                    label,
+                    egui::FontId::monospace(10.5_f32),
+                    lbl_col,
+                );
+            };
+
+            // 4 Motors with exact physical flight rotation (Quad-X):
+            // M1: Front Right (CW)
+            // M2: Rear Left   (CW)
+            // M3: Front Left  (CCW)
+            // M4: Rear Right  (CCW)
+            draw_motor_pod(arm_span, arm_span, "M1", true, true, true);
+            draw_motor_pod(-arm_span, -arm_span, "M2", false, false, true);
+            draw_motor_pod(arm_span, -arm_span, "M3", true, false, false);
+            draw_motor_pod(-arm_span, arm_span, "M4", false, true, false);
+
+            // 5. UPPER-RIGHT INTEGRATED AVIONICS GLASS CLUSTER (PFD Horizon + Compass Rose)
+            let pfd_w = 264.0_f32;
+            let pfd_h = 176.0_f32;
+            let pfd_rect = Rect::from_min_size(
+                pos2(rect.right() - pfd_w - 16.0_f32, rect.top() + 16.0_f32),
+                vec2(pfd_w, pfd_h),
+            );
+
+            // Frosted Glass Pod Backing
+            painter.rect_filled(pfd_rect, 8.0_f32, Color32::from_rgba_unmultiplied(0x0C, 0x12, 0x1E, 0xEE));
+            painter.rect_stroke(pfd_rect, 8.0_f32, Stroke::new(1.0_f32, Color32::from_rgb(0x1E, 0x29, 0x3B)));
+
+            // Pod Title Bar
+            painter.text(
+                pos2(pfd_rect.left() + 10.0_f32, pfd_rect.top() + 12.0_f32),
+                egui::Align2::LEFT_CENTER,
+                "PRIMARY FLIGHT DISPLAY (PFD)",
+                egui::FontId::monospace(8.5_f32),
+                Color32::from_rgb(0x64, 0x74, 0x8B),
+            );
+
+            // Dual Gauges inside the Pod
+            let gauge_r = 44.0_f32;
+            let horizon_center = pos2(pfd_rect.left() + 66.0_f32, pfd_rect.top() + 82.0_f32);
+            let compass_center = pos2(pfd_rect.right() - 66.0_f32, pfd_rect.top() + 82.0_f32);
+
+            render_artificial_horizon(&painter, horizon_center, gauge_r, roll, pitch);
+            render_compass_rose(&painter, compass_center, gauge_r, self.display_yaw);
+
+            // Digital Readout Chips under Gauges
+            painter.text(
+                pos2(horizon_center.x, pfd_rect.bottom() - 12.0_f32),
+                egui::Align2::CENTER_CENTER,
+                format!("R:{:+.0}° P:{:+.0}°", roll, pitch),
+                egui::FontId::monospace(9.5_f32),
+                Color32::from_rgb(0x38, 0xBD, 0xF8),
+            );
+
+            painter.text(
+                pos2(compass_center.x, pfd_rect.bottom() - 12.0_f32),
+                egui::Align2::CENTER_CENTER,
+                format!("{:03.0}° ({})", self.display_yaw, self.state.heading_cardinal),
+                egui::FontId::monospace(9.5_f32),
+                Color32::from_rgb(0xF5, 0x9E, 0x0B),
+            );
+
+            // 6. BOTTOM TELEMETRY FLIGHT DOCK (4 Discrete Tactical Cards)
+            let dock_h = 62.0_f32;
+            let dock_w = 720.0_f32.min(rect.width() - 80.0_f32);
+            let dock_rect = Rect::from_center_size(
+                pos2(rect.center().x, rect.bottom() - 42.0_f32),
+                vec2(dock_w, dock_h),
+            );
+
+            painter.rect_filled(dock_rect, 8.0_f32, Color32::from_rgba_unmultiplied(0x0C, 0x12, 0x1E, 0xF5));
+            painter.rect_stroke(dock_rect, 8.0_f32, Stroke::new(1.0_f32, Color32::from_rgb(0x1E, 0x29, 0x3B)));
+
+            let card_w = dock_w / 4.0_f32;
+            let cards = [
+                (
+                    "FLIGHT DYNAMICS",
+                    format!("R:{:+.0}°  P:{:+.0}°", roll, pitch),
+                    format!("Yaw {:03.0}° • Level", self.display_yaw),
+                    Color32::from_rgb(0x38, 0xBD, 0xF8),
+                ),
+                (
+                    "ALTIMETER (MSL)",
+                    format!("{:+.2} m", self.filter.altitude),
+                    format!("VSI {:+.1} m/s • MS5611", self.filter.climb_rate),
+                    Color32::from_rgb(0x10, 0xB9, 0x81),
+                ),
+                (
+                    "GPS POSITIONING",
+                    if self.state.gps_has_fix { "3D FIX".to_string() } else { "NO FIX".to_string() },
+                    format!("Sats: {} • {:.1} m/s", self.state.gps_satellites, self.state.ground_speed_mps),
+                    if self.state.gps_has_fix { Color32::from_rgb(0x10, 0xB9, 0x81) } else { Color32::from_rgb(0x94, 0xA3, 0xB8) },
+                ),
+                (
+                    "POWER SYSTEM",
+                    if self.state.battery_volt < 5.5_f32 { format!("{:.2} V (USB)", self.state.battery_volt) } else { format!("{:.2} V", self.state.battery_volt) },
+                    format!("SOC {}% • {:.1} A", self.state.battery_soc, self.state.battery_curr_a),
+                    if self.state.battery_volt >= 11.0_f32 { Color32::from_rgb(0x10, 0xB9, 0x81) } else { Color32::from_rgb(0xF5, 0x9E, 0x0B) },
+                ),
+            ];
+
+            for (idx, (header, primary_val, sub_val, val_color)) in cards.iter().enumerate() {
+                let card_x = dock_rect.left() + (idx as f32) * card_w;
+                let card_center_x = card_x + card_w / 2.0_f32;
+
+                // Vertical card divider
+                if idx > 0 {
+                    painter.line_segment(
+                        [pos2(card_x, dock_rect.top() + 10.0_f32), pos2(card_x, dock_rect.bottom() - 10.0_f32)],
+                        Stroke::new(1.0_f32, Color32::from_rgb(0x1E, 0x29, 0x3B)),
+                    );
+                }
+
+                // Card Header Tag
+                painter.text(
+                    pos2(card_center_x, dock_rect.top() + 12.0_f32),
+                    egui::Align2::CENTER_CENTER,
+                    *header,
+                    egui::FontId::monospace(8.0_f32),
+                    Color32::from_rgb(0x64, 0x74, 0x8B),
+                );
+
+                // Primary Value (Large, Crisp Monospace)
+                painter.text(
+                    pos2(card_center_x, dock_rect.top() + 29.0_f32),
+                    egui::Align2::CENTER_CENTER,
+                    primary_val,
+                    egui::FontId::monospace(13.0_f32),
+                    *val_color,
+                );
+
+                // Subtitle Meta Info
+                painter.text(
+                    pos2(card_center_x, dock_rect.top() + 48.0_f32),
+                    egui::Align2::CENTER_CENTER,
+                    sub_val,
+                    egui::FontId::monospace(9.0_f32),
+                    Color32::from_rgb(0x94, 0xA3, 0xB8),
+                );
+            }
+        });
+    }
+
+    fn render_map_view(&mut self, ctx: &Context) {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let (response, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::hover());
+            let rect = response.rect;
+
+            // Deep Abyss Background (#080B11)
+            painter.rect_filled(rect, 0.0_f32, Color32::from_rgb(0x08, 0x0B, 0x11));
+
+            // Grid background
+            let grid_step = 60.0_f32;
+            let mut x = rect.left();
+            while x < rect.right() {
                 painter.line_segment(
-                    [center_vanish, pos2(x_floor, rect.bottom())],
-                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x38, 0xBD, 0xF8, 0x20)),
+                    [pos2(x, rect.top()), pos2(x, rect.bottom())],
+                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0x1E, 0x29, 0x3B, 0x40)),
+                );
+                x += grid_step;
+            }
+            let mut y = rect.top();
+            while y < rect.bottom() {
+                painter.line_segment(
+                    [pos2(rect.left(), y), pos2(rect.right(), y)],
+                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0x1E, 0x29, 0x3B, 0x40)),
+                );
+                y += grid_step;
+            }
+
+            let center = rect.center();
+
+            // Concentric range rings (50m, 100m, 200m)
+            for (r, label) in [(80.0_f32, "50m"), (160.0_f32, "100m"), (240.0_f32, "200m")] {
+                painter.circle_stroke(center, r, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0x38, 0xBD, 0xF8, 0x30)));
+                painter.text(
+                    pos2(center.x + r - 14.0_f32, center.y - 8.0_f32),
+                    egui::Align2::LEFT_BOTTOM,
+                    label,
+                    egui::FontId::monospace(8.5_f32),
+                    Color32::from_rgb(0x64, 0x74, 0x8B),
                 );
             }
 
-            // Draw 3D Quadcopter Representation at center
-            let center_3d = rect.center();
-            let roll = self.state.roll_deg;
-            let pitch = self.state.pitch_deg;
-
-            // Quad Arms
-            let arm_len = 120.0;
-            let roll_rad = roll.to_radians();
-            let pitch_rad = pitch.to_radians();
-
-            let draw_motor = |cx: f32, cy: f32, label: &str, is_front: bool| {
-                let pos = center_3d + vec2(cx * roll_rad.cos() - cy * roll_rad.sin(), cy * roll_rad.cos() + cx * roll_rad.sin());
-                let stroke_color = if is_front { Color32::from_rgb(0x0E, 0xA5, 0xE9) } else { Color32::from_rgb(0x64, 0x74, 0x8B) };
-                painter.circle_stroke(pos, 16.0, Stroke::new(2.5, stroke_color));
-                painter.circle_filled(pos, 14.0, Color32::from_rgb(0x1E, 0x29, 0x3B));
-                painter.text(pos, egui::Align2::CENTER_CENTER, label, egui::FontId::monospace(10.0), Color32::WHITE);
-            };
-
-            // Carbon Arms
-            painter.line_segment(
-                [center_3d + vec2(-arm_len, -arm_len * 0.7), center_3d + vec2(arm_len, arm_len * 0.7)],
-                Stroke::new(12.0, Color32::from_rgb(0x1E, 0x29, 0x3B)),
-            );
-            painter.line_segment(
-                [center_3d + vec2(-arm_len, arm_len * 0.7), center_3d + vec2(arm_len, -arm_len * 0.7)],
-                Stroke::new(12.0, Color32::from_rgb(0x1E, 0x29, 0x3B)),
+            // Home marker
+            painter.circle_filled(center, 4.0_f32, Color32::from_rgb(0x10, 0xB9, 0x81));
+            painter.circle_stroke(center, 8.0_f32, Stroke::new(1.2_f32, Color32::from_rgb(0x10, 0xB9, 0x81)));
+            painter.text(
+                pos2(center.x, center.y + 14.0_f32),
+                egui::Align2::CENTER_TOP,
+                "HOME",
+                egui::FontId::monospace(9.0_f32),
+                Color32::from_rgb(0x10, 0xB9, 0x81),
             );
 
-            // 4 Motors
-            draw_motor(arm_len, -arm_len * 0.7, "M1", true);
-            draw_motor(-arm_len, arm_len * 0.7, "M2", false);
-            draw_motor(-arm_len, -arm_len * 0.7, "M3", true);
-            draw_motor(arm_len, arm_len * 0.7, "M4", false);
+            // UAV Position & Heading chevron
+            let yaw_rad = self.display_yaw.to_radians();
+            let uav_pos = center + vec2(yaw_rad.sin() * 40.0_f32, -yaw_rad.cos() * 40.0_f32);
+            let tip = uav_pos + vec2(yaw_rad.sin() * 14.0_f32, -yaw_rad.cos() * 14.0_f32);
+            let left_wing = uav_pos + vec2((yaw_rad + 2.4).sin() * 12.0_f32, -(yaw_rad + 2.4).cos() * 12.0_f32);
+            let right_wing = uav_pos + vec2((yaw_rad - 2.4).sin() * 12.0_f32, -(yaw_rad - 2.4).cos() * 12.0_f32);
 
-            // Pixhawk 2.4.8 Case at Center
-            let case_rect = Rect::from_center_size(center_3d, vec2(70.0, 100.0));
-            painter.rect_filled(case_rect, 6.0, Color32::from_rgb(0x18, 0x18, 0x1B));
-            painter.rect_stroke(case_rect, 6.0, Stroke::new(2.0, Color32::from_rgb(0x52, 0x52, 0x5B)));
-            // LED PE12 Green Heartbeat
-            painter.circle_filled(center_3d + vec2(0.0, 10.0), 5.0, Color32::from_rgb(0x10, 0xB9, 0x81));
-            painter.text(center_3d + vec2(0.0, 30.0), egui::Align2::CENTER_CENTER, "PIXHAWK 2.4.8", egui::FontId::proportional(8.5), Color32::from_rgb(0xA1, 0xA1, 0xAA));
+            painter.add(egui::Shape::convex_polygon(
+                vec![tip, left_wing, uav_pos, right_wing],
+                Color32::from_rgb(0x38, 0xBD, 0xF8),
+                Stroke::new(1.0_f32, Color32::from_rgb(0xBA, 0xE6, 0xFD)),
+            ));
 
-            // TOP-RIGHT DUAL AEROSPACE GAUGES
-            let gauge_r = 50.0;
-            let horizon_center = pos2(rect.right() - 180.0, rect.top() + 70.0);
-            let compass_center = pos2(rect.right() - 65.0, rect.top() + 70.0);
-            render_artificial_horizon(&painter, horizon_center, gauge_r, roll, pitch);
-            render_compass_rose(&painter, compass_center, gauge_r, self.state.yaw_deg);
+            // GPS Telemetry Overlay Card in top-left
+            let card_rect = Rect::from_min_size(pos2(rect.left() + 20.0_f32, rect.top() + 20.0_f32), vec2(280.0_f32, 110.0_f32));
+            painter.rect_filled(card_rect, 6.0_f32, Color32::from_rgba_unmultiplied(0x0C, 0x12, 0x1E, 0xF0));
+            painter.rect_stroke(card_rect, 6.0_f32, Stroke::new(1.0_f32, Color32::from_rgb(0x1E, 0x29, 0x3B)));
 
-            // BOTTOM TELEMETRY STRIP (Centered at bottom)
-            let strip_rect = Rect::from_center_size(pos2(rect.center().x, rect.bottom() - 32.0), vec2(480.0, 44.0));
-            painter.rect_filled(strip_rect, 8.0, Color32::from_rgba_unmultiplied(0x0B, 0x0F, 0x19, 0xF0));
-            painter.rect_stroke(strip_rect, 8.0, Stroke::new(1.2, Color32::from_rgb(0x33, 0x41, 0x55)));
-
-            let items = [
-                ("SPEED", format!("{:.1} m/s", self.state.ground_speed_mps), Color32::WHITE),
-                ("ALTITUDE", format!("{:+.2} m", self.state.altitude_m), Color32::from_rgb(0x38, 0xBD, 0xF8)),
-                ("CLIMB RATE", format!("{:+.2} m/s", self.state.climb_rate_mps), Color32::from_rgb(0x10, 0xB9, 0x81)),
-                ("ROLL/PITCH", format!("{:+.0}°/{:+.0}°", roll, pitch), Color32::from_rgb(0xFB, 0xBF, 0x24)),
-            ];
-
-            let col_w = strip_rect.width() / 4.0;
-            for (idx, (label, val, col)) in items.iter().enumerate() {
-                let x = strip_rect.left() + (idx as f32) * col_w + col_w / 2.0;
-                painter.text(pos2(x, strip_rect.top() + 12.0), egui::Align2::CENTER_CENTER, *label, egui::FontId::proportional(9.0), Color32::from_rgb(0x94, 0xA3, 0xB8));
-                painter.text(pos2(x, strip_rect.top() + 28.0), egui::Align2::CENTER_CENTER, val, egui::FontId::monospace(12.0), *col);
-            }
-
-            // BOTTOM-LEFT PIP MINI-MAP (Offset 16px from toolbar)
-            let pip_rect = Rect::from_min_size(pos2(rect.left() + 16.0, rect.bottom() - 145.0), vec2(200.0, 120.0));
-            painter.rect_filled(pip_rect, 6.0, Color32::from_rgb(0x0B, 0x13, 0x2B));
-            painter.rect_stroke(pip_rect, 6.0, Stroke::new(1.5, Color32::from_rgb(0x0E, 0xA5, 0xE9)));
-            painter.circle_filled(pip_rect.center(), 5.0, Color32::from_rgb(0x10, 0xB9, 0x81));
-            painter.text(pip_rect.center() + vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, "HOME / SATELLITE", egui::FontId::proportional(9.0), Color32::from_rgb(0xE2, 0xE8, 0xF0));
+            painter.text(
+                pos2(card_rect.left() + 12.0_f32, card_rect.top() + 12.0_f32),
+                egui::Align2::LEFT_TOP,
+                "GNSS TACTICAL MAP",
+                egui::FontId::monospace(10.0_f32),
+                Color32::from_rgb(0x38, 0xBD, 0xF8),
+            );
+            painter.text(
+                pos2(card_rect.left() + 12.0_f32, card_rect.top() + 32.0_f32),
+                egui::Align2::LEFT_TOP,
+                format!("• Fix: {} (Sats: {})", if self.state.gps_has_fix { "3D FIX" } else { "NO FIX" }, self.state.gps_satellites),
+                egui::FontId::monospace(9.5_f32),
+                if self.state.gps_has_fix { Color32::from_rgb(0x10, 0xB9, 0x81) } else { Color32::from_rgb(0xEF, 0x44, 0x44) },
+            );
+            painter.text(
+                pos2(card_rect.left() + 12.0_f32, card_rect.top() + 52.0_f32),
+                egui::Align2::LEFT_TOP,
+                format!("• Lat: {:.6}°  Lon: {:.6}°", self.state.gps_lat, self.state.gps_lon),
+                egui::FontId::monospace(9.5_f32),
+                Color32::from_rgb(0xE2, 0xE8, 0xF0),
+            );
+            painter.text(
+                pos2(card_rect.left() + 12.0_f32, card_rect.top() + 72.0_f32),
+                egui::Align2::LEFT_TOP,
+                format!("• MSL Alt: {:.1}m  Speed: {:.1}m/s", self.state.altitude_m, self.state.ground_speed_mps),
+                egui::FontId::monospace(9.5_f32),
+                Color32::from_rgb(0x94, 0xA3, 0xB8),
+            );
         });
+    }
+
+    fn render_cli_view(&mut self, ctx: &Context) {
+        egui::CentralPanel::default()
+            .frame(egui::Frame::default().fill(Color32::from_rgb(0x09, 0x0D, 0x16)).inner_margin(12.0_f32))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Interactive Pixhawk 2.4.8 CLI Shell")
+                            .monospace()
+                            .strong()
+                            .size(13.5_f32)
+                            .color(Color32::from_rgb(0x38, 0xBD, 0xF8)),
+                    );
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(egui::RichText::new("Clear").monospace().size(10.5_f32)).clicked() {
+                            self.cli_history.clear();
+                        }
+
+                        if ui.button(egui::RichText::new("Export Log").monospace().size(10.5_f32)).clicked() {
+                            let text = self.cli_history.join("\n");
+                            ui.output_mut(|o| o.copied_text = text.clone());
+                            if let Ok(_) = std::fs::write("pixhawk_cli_log.txt", &text) {
+                                self.cli_history.push("[SYSTEM] Log exported to pixhawk_cli_log.txt and copied to clipboard.".to_string());
+                            } else {
+                                self.cli_history.push("[SYSTEM] Log copied to clipboard.".to_string());
+                            }
+                        }
+
+                        let count_text = format!("{} lines", self.cli_history.len());
+                        ui.label(egui::RichText::new(count_text).monospace().size(10.0_f32).color(Color32::from_rgb(0x64, 0x74, 0x8B)));
+                    });
+                });
+
+                ui.add_space(4.0_f32);
+                ui.separator();
+                ui.add_space(4.0_f32);
+
+                // Quick command chips
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        egui::RichText::new("Quick Commands:")
+                            .monospace()
+                            .size(10.0_f32)
+                            .color(Color32::from_rgb(0x64, 0x74, 0x8B)),
+                    );
+                    let quick_cmds = [
+                        "help", "safety", "mag_info", "io_info", "sd_info", "log_list",
+                        "param_list", "batt_info", "gps_info", "telem_info", "boot_info",
+                        "esc_cal", "esc_cal auto", "i2c_scan",
+                        "safety_off", "safety_on", "disarm", "reboot",
+                    ];
+                    for cmd in quick_cmds {
+                        let btn = egui::Button::new(
+                            egui::RichText::new(cmd)
+                                .monospace()
+                                .size(10.0_f32)
+                                .color(Color32::from_rgb(0xE2, 0xE8, 0xF0)),
+                        )
+                        .fill(Color32::from_rgb(0x13, 0x1C, 0x2E))
+                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x1E, 0x29, 0x3B)));
+
+                        if ui.add(btn).clicked() {
+                            self.dispatch_cmd(cmd);
+                        }
+                    }
+                });
+
+                ui.add_space(4.0_f32);
+                ui.separator();
+                ui.add_space(4.0_f32);
+
+                // Up / Down key navigation in history
+                let up_pressed = ui.input(|i| i.key_pressed(egui::Key::ArrowUp));
+                let down_pressed = ui.input(|i| i.key_pressed(egui::Key::ArrowDown));
+
+                if up_pressed && !self.cli_cmd_history.is_empty() {
+                    let next_idx = match self.cli_history_idx {
+                        None => self.cli_cmd_history.len().saturating_sub(1),
+                        Some(idx) => idx.saturating_sub(1),
+                    };
+                    self.cli_history_idx = Some(next_idx);
+                    if let Some(cmd) = self.cli_cmd_history.get(next_idx) {
+                        self.cli_input = cmd.clone();
+                    }
+                } else if down_pressed {
+                    if let Some(idx) = self.cli_history_idx {
+                        if idx + 1 < self.cli_cmd_history.len() {
+                            let next_idx = idx + 1;
+                            self.cli_history_idx = Some(next_idx);
+                            if let Some(cmd) = self.cli_cmd_history.get(next_idx) {
+                                self.cli_input = cmd.clone();
+                            }
+                        } else {
+                            self.cli_history_idx = None;
+                            self.cli_input.clear();
+                        }
+                    }
+                }
+
+                // Console output area
+                let available_height = (ui.available_height() - 48.0_f32).max(100.0_f32);
+                egui::Frame::default()
+                    .fill(Color32::from_rgb(0x05, 0x08, 0x0F))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x1E, 0x29, 0x3B)))
+                    .rounding(4.0_f32)
+                    .inner_margin(8.0_f32)
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .max_height(available_height)
+                            .stick_to_bottom(true)
+                            .show(ui, |ui| {
+                                for entry in &self.cli_history {
+                                    let col = if entry.starts_with('>') {
+                                        Color32::from_rgb(0x38, 0xBD, 0xF8) // Sent command (Cyan)
+                                    } else if entry.starts_with("[ERROR]") || entry.starts_with("[SAFETY") || entry.contains("FAIL") {
+                                        Color32::from_rgb(0xEF, 0x44, 0x44) // Error (Red)
+                                    } else if entry.starts_with("[OK]") || entry.starts_with("[ARM]") || entry.starts_with("[PARAM]") || entry.starts_with("[IO]") || entry.contains("SUCCESS") {
+                                        Color32::from_rgb(0x10, 0xB9, 0x81) // Success (Emerald)
+                                    } else if entry.starts_with("[WARN]") || entry.contains("WARNING") {
+                                        Color32::from_rgb(0xF5, 0x9E, 0x0B) // Warning (Amber)
+                                    } else if entry.starts_with("[SYSTEM]") {
+                                        Color32::from_rgb(0x94, 0xA3, 0xB8) // System (Slate)
+                                    } else {
+                                        Color32::from_rgb(0xCB, 0xD5, 0xE1) // Normal text
+                                    };
+                                    ui.label(egui::RichText::new(entry).monospace().size(10.5_f32).color(col));
+                                }
+                            });
+                    });
+
+                ui.add_space(6.0_f32);
+
+                // Console input row
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(">")
+                            .monospace()
+                            .strong()
+                            .size(13.0_f32)
+                            .color(Color32::from_rgb(0x38, 0xBD, 0xF8)),
+                    );
+                    let text_resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.cli_input)
+                            .hint_text("Enter Pixhawk CLI command (e.g. 'help', 'io_info', 'safety_off')...")
+                            .font(egui::TextStyle::Monospace)
+                            .desired_width(ui.available_width() - 85.0_f32),
+                    );
+
+                    let enter_pressed = text_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let send_clicked = ui.button(egui::RichText::new("Send").monospace().size(11.0_f32)).clicked();
+
+                    if (enter_pressed || send_clicked) && !self.cli_input.trim().is_empty() {
+                        let cmd = self.cli_input.clone();
+                        self.cli_input.clear();
+                        self.dispatch_cmd(&cmd);
+                        text_resp.request_focus();
+                    }
+                });
+            });
     }
 }

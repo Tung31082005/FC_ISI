@@ -1,0 +1,390 @@
+/// Parameter data model, catalog, and synchronization for Pixhawk 2.4.8 (FRAM FM25V02A).
+/// Provides a QGroundControl-style parameter management experience in native Rust.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParamCategory {
+    All,
+    Sensors,
+    Attitude,
+    Rate,
+    Safety,
+}
+
+impl ParamCategory {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::All => "All Parameters",
+            Self::Sensors => "Sensors / Compass",
+            Self::Attitude => "Attitude PID",
+            Self::Rate => "Rate PID",
+            Self::Safety => "Safety & Battery",
+        }
+    }
+
+    pub fn icon(&self) -> &'static str {
+        match self {
+            Self::All => "☰",
+            Self::Sensors => "🧭",
+            Self::Attitude => "📐",
+            Self::Rate => "⚡",
+            Self::Safety => "🔋",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ParamOption {
+    pub value: f32,
+    pub label: &'static str,
+}
+
+#[derive(Debug, Clone)]
+pub struct ParamItem {
+    pub id: usize,
+    pub name: String,
+    pub val: f32,
+    pub edit_str: String,
+    pub default_val: f32,
+    pub min_val: f32,
+    pub max_val: f32,
+    pub category: ParamCategory,
+    pub description: &'static str,
+    pub unit: &'static str,
+    pub options: Vec<ParamOption>,
+    pub pending_set: bool,
+}
+
+impl ParamItem {
+    pub fn new(
+        id: usize,
+        name: &str,
+        default_val: f32,
+        min_val: f32,
+        max_val: f32,
+        category: ParamCategory,
+        description: &'static str,
+        unit: &'static str,
+        options: Vec<(f32, &'static str)>,
+    ) -> Self {
+        Self {
+            id,
+            name: name.to_string(),
+            val: default_val,
+            edit_str: format!("{:.4}", default_val),
+            default_val,
+            min_val,
+            max_val,
+            category,
+            description,
+            unit,
+            options: options.into_iter().map(|(value, label)| ParamOption { value, label }).collect(),
+            pending_set: false,
+        }
+    }
+
+    pub fn set_value(&mut self, new_val: f32) {
+        let clamped = new_val.clamp(self.min_val, self.max_val);
+        self.val = clamped;
+        self.edit_str = if self.options.is_empty() {
+            format!("{:.4}", clamped)
+        } else {
+            format!("{:.0}", clamped)
+        };
+        self.pending_set = false;
+    }
+
+    pub fn is_modified(&self) -> bool {
+        (self.val - self.default_val).abs() > 0.0001
+    }
+}
+
+pub struct ParamManager {
+    pub params: Vec<ParamItem>,
+    pub selected_category: ParamCategory,
+    pub search_query: String,
+    pub status_msg: String,
+    pub status_is_err: bool,
+}
+
+impl Default for ParamManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ParamManager {
+    pub fn new() -> Self {
+        let mut mgr = Self {
+            params: Vec::new(),
+            selected_category: ParamCategory::All,
+            search_query: String::new(),
+            status_msg: "Ready. Click 'Refresh from FC' to sync with Pixhawk FRAM.".to_string(),
+            status_is_err: false,
+        };
+        mgr.init_default_catalog();
+        mgr
+    }
+
+    fn init_default_catalog(&mut self) {
+        let p = &mut self.params;
+        p.clear();
+
+        // 0..3: Roll Rate PID
+        p.push(ParamItem::new(
+            0, "MC_RR_P", 0.150, 0.01, 1.00, ParamCategory::Rate,
+            "Roll rate PID Proportional gain.", "", vec![]
+        ));
+        p.push(ParamItem::new(
+            1, "MC_RR_I", 0.050, 0.00, 0.50, ParamCategory::Rate,
+            "Roll rate PID Integral gain.", "", vec![]
+        ));
+        p.push(ParamItem::new(
+            2, "MC_RR_D", 0.003, 0.00, 0.05, ParamCategory::Rate,
+            "Roll rate PID Derivative gain.", "", vec![]
+        ));
+        p.push(ParamItem::new(
+            3, "MC_RR_MAX", 220.0, 50.0, 500.0, ParamCategory::Rate,
+            "Maximum roll angular rate limit.", "deg/s", vec![]
+        ));
+
+        // 4..7: Pitch Rate PID
+        p.push(ParamItem::new(
+            4, "MC_PR_P", 0.150, 0.01, 1.00, ParamCategory::Rate,
+            "Pitch rate PID Proportional gain.", "", vec![]
+        ));
+        p.push(ParamItem::new(
+            5, "MC_PR_I", 0.050, 0.00, 0.50, ParamCategory::Rate,
+            "Pitch rate PID Integral gain.", "", vec![]
+        ));
+        p.push(ParamItem::new(
+            6, "MC_PR_D", 0.003, 0.00, 0.05, ParamCategory::Rate,
+            "Pitch rate PID Derivative gain.", "", vec![]
+        ));
+        p.push(ParamItem::new(
+            7, "MC_PR_MAX", 220.0, 50.0, 500.0, ParamCategory::Rate,
+            "Maximum pitch angular rate limit.", "deg/s", vec![]
+        ));
+
+        // 8..11: Yaw Rate PID
+        p.push(ParamItem::new(
+            8, "MC_YR_P", 0.200, 0.01, 1.00, ParamCategory::Rate,
+            "Yaw rate PID Proportional gain.", "", vec![]
+        ));
+        p.push(ParamItem::new(
+            9, "MC_YR_I", 0.100, 0.00, 0.50, ParamCategory::Rate,
+            "Yaw rate PID Integral gain.", "", vec![]
+        ));
+        p.push(ParamItem::new(
+            10, "MC_YR_D", 0.000, 0.00, 0.05, ParamCategory::Rate,
+            "Yaw rate PID Derivative gain.", "", vec![]
+        ));
+        p.push(ParamItem::new(
+            11, "MC_YR_MAX", 180.0, 50.0, 360.0, ParamCategory::Rate,
+            "Maximum yaw angular rate limit.", "deg/s", vec![]
+        ));
+
+        // 12..15: Attitude Angle PID
+        p.push(ParamItem::new(
+            12, "MC_ROLL_P", 6.500, 1.00, 15.00, ParamCategory::Attitude,
+            "Attitude outer-loop Roll angle tracking P-gain.", "1/s", vec![]
+        ));
+        p.push(ParamItem::new(
+            13, "MC_PITCH_P", 6.500, 1.00, 15.00, ParamCategory::Attitude,
+            "Attitude outer-loop Pitch angle tracking P-gain.", "1/s", vec![]
+        ));
+        p.push(ParamItem::new(
+            14, "MC_YAW_P", 2.500, 0.50, 10.00, ParamCategory::Attitude,
+            "Attitude outer-loop Yaw angle tracking P-gain.", "1/s", vec![]
+        ));
+        p.push(ParamItem::new(
+            15, "MC_MAX_ANG", 35.0, 10.0, 60.0, ParamCategory::Attitude,
+            "Maximum tilt angle limit in angle-stabilized flight modes.", "deg", vec![]
+        ));
+
+        // 16..18: Safety & Battery Limits
+        p.push(ParamItem::new(
+            16, "BAT_WARN_V", 10.80, 6.00, 25.00, ParamCategory::Safety,
+            "Battery low voltage threshold for warning buzzer/LED notifications.", "V", vec![]
+        ));
+        p.push(ParamItem::new(
+            17, "BAT_CRIT_V", 10.20, 6.00, 25.00, ParamCategory::Safety,
+            "Battery critical voltage threshold for automated Failsafe RTL/landing.", "V", vec![]
+        ));
+        p.push(ParamItem::new(
+            18, "RC_DEADBAND", 0.040, 0.01, 0.15, ParamCategory::Safety,
+            "RC stick center deadband threshold (+/- 4%).", "ratio", vec![]
+        ));
+
+        // 19..25: Compass & Sensors (QGC Style Manual Selection)
+        p.push(ParamItem::new(
+            19, "CAL_MAG_PRIO", 1.0, 0.0, 2.0, ParamCategory::Sensors,
+            "Primary active magnetometer source selection. 1=Force External HMC5883L (GPS Mast), 2=Force Internal IST8310 (Onboard), 0=Auto Fallback.", "enum",
+            vec![
+                (1.0, "1: External HMC5883L (GPS Mast - Primary)"),
+                (2.0, "2: Internal IST8310 (Onboard - Secondary)"),
+                (0.0, "0: Auto Fallback (Ext -> Int)"),
+            ]
+        ));
+        p.push(ParamItem::new(
+            20, "CAL_MAG_ROT", 1.0, 0.0, 5.0, ParamCategory::Sensors,
+            "External magnetometer orientation relative to aircraft body frame.", "enum",
+            vec![
+                (0.0, "0: ROTATION_NONE"),
+                (1.0, "1: ROTATION_ROLL_180 (GPS Mast Standard)"),
+                (2.0, "2: ROTATION_ROLL_180_YAW_90"),
+                (3.0, "3: ROTATION_YAW_90"),
+                (4.0, "4: ROTATION_YAW_180"),
+                (5.0, "5: ROTATION_YAW_270"),
+            ]
+        ));
+        p.push(ParamItem::new(
+            21, "CAL_MAG0_EN", 1.0, 0.0, 1.0, ParamCategory::Sensors,
+            "Enable External Magnetometer on I2C1 (Honeywell HMC5883L / LIS3MDL).", "bool",
+            vec![
+                (1.0, "1: Enabled"),
+                (0.0, "0: Disabled"),
+            ]
+        ));
+        p.push(ParamItem::new(
+            22, "CAL_MAG1_EN", 1.0, 0.0, 1.0, ParamCategory::Sensors,
+            "Enable Internal Magnetometer on I2C2 (iSentek IST8310).", "bool",
+            vec![
+                (1.0, "1: Enabled"),
+                (0.0, "0: Disabled"),
+            ]
+        ));
+        p.push(ParamItem::new(
+            23, "CAL_MAG0_XOFF", 0.000, -2.00, 2.00, ParamCategory::Sensors,
+            "External magnetometer Hard-Iron bias offset on X axis.", "Gauss", vec![]
+        ));
+        p.push(ParamItem::new(
+            24, "CAL_MAG0_YOFF", 0.000, -2.00, 2.00, ParamCategory::Sensors,
+            "External magnetometer Hard-Iron bias offset on Y axis.", "Gauss", vec![]
+        ));
+        p.push(ParamItem::new(
+            25, "CAL_MAG0_ZOFF", 0.000, -2.00, 2.00, ParamCategory::Sensors,
+            "External magnetometer Hard-Iron bias offset on Z axis.", "Gauss", vec![]
+        ));
+    }
+
+    /// Parse machine-parseable `[PARAM_VAL] <id> <name> <val> <def> <min> <max>` from Pixhawk CLI
+    pub fn parse_cli_line(&mut self, line: &str) -> bool {
+        let trimmed = line.trim();
+        if trimmed.starts_with("[PARAM_VAL]") {
+            let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+            if tokens.len() >= 4 {
+                let id_res = tokens[1].parse::<usize>();
+                let name = tokens[2];
+                let val_res = tokens[3].parse::<f32>();
+
+                if let (Ok(id), Ok(val)) = (id_res, val_res) {
+                    if let Some(param) = self.params.iter_mut().find(|p| p.id == id || p.name.eq_ignore_ascii_case(name)) {
+                        param.set_value(val);
+                        if tokens.len() >= 7 {
+                            if let (Ok(def), Ok(min), Ok(max)) = (tokens[4].parse::<f32>(), tokens[5].parse::<f32>(), tokens[6].parse::<f32>()) {
+                                param.default_val = def;
+                                param.min_val = min;
+                                param.max_val = max;
+                            }
+                        }
+                        self.status_msg = format!("Synced parameter [{:02}] {} = {:.4}", id, name, val);
+                        self.status_is_err = false;
+                        return true;
+                    }
+                }
+            }
+        } else if trimmed.starts_with("[OK] Parameter") || trimmed.starts_with("[PARAM]") {
+            self.status_msg = trimmed.to_string();
+            self.status_is_err = false;
+            return true;
+        } else if trimmed.starts_with("[ERROR] Failed to save") || trimmed.starts_with("[ERROR] Parameter") {
+            self.status_msg = trimmed.to_string();
+            self.status_is_err = true;
+            return true;
+        }
+        false
+    }
+
+    pub fn get_filtered_params(&self) -> Vec<usize> {
+        let query = self.search_query.trim().to_lowercase();
+        self.params
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| {
+                // Category match
+                let cat_match = match self.selected_category {
+                    ParamCategory::All => true,
+                    cat => p.category == cat,
+                };
+                if !cat_match {
+                    return false;
+                }
+                // Search query match
+                if query.is_empty() {
+                    true
+                } else {
+                    p.name.to_lowercase().contains(&query)
+                        || p.description.to_lowercase().contains(&query)
+                        || p.id.to_string() == query
+                }
+            })
+            .map(|(idx, _)| idx)
+            .collect()
+    }
+
+    pub fn category_count(&self, cat: ParamCategory) -> usize {
+        match cat {
+            ParamCategory::All => self.params.len(),
+            _ => self.params.iter().filter(|p| p.category == cat).count(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_param_default_catalog_initialization() {
+        let mgr = ParamManager::new();
+        assert_eq!(mgr.params.len(), 26);
+        assert_eq!(mgr.category_count(ParamCategory::Sensors), 7);
+        assert_eq!(mgr.category_count(ParamCategory::Attitude), 4);
+        assert_eq!(mgr.category_count(ParamCategory::Rate), 12);
+        assert_eq!(mgr.category_count(ParamCategory::Safety), 3);
+
+        // Verify Compass parameters exist
+        let mag_prio = mgr.params.iter().find(|p| p.name == "CAL_MAG_PRIO").unwrap();
+        assert_eq!(mag_prio.val, 1.0);
+        assert_eq!(mag_prio.options.len(), 3);
+
+        let mag_rot = mgr.params.iter().find(|p| p.name == "CAL_MAG_ROT").unwrap();
+        assert_eq!(mag_rot.val, 1.0);
+        assert_eq!(mag_rot.options.len(), 6);
+    }
+
+    #[test]
+    fn test_parse_cli_param_val_line() {
+        let mut mgr = ParamManager::new();
+        let test_line = "[PARAM_VAL] 19 CAL_MAG_PRIO 2.0000 1.0000 0.0000 2.0000";
+        assert!(mgr.parse_cli_line(test_line));
+
+        let mag_prio = mgr.params.iter().find(|p| p.name == "CAL_MAG_PRIO").unwrap();
+        assert_eq!(mag_prio.val, 2.0);
+        assert!(mag_prio.is_modified());
+    }
+
+    #[test]
+    fn test_param_search_and_category_filtering() {
+        let mut mgr = ParamManager::new();
+        mgr.selected_category = ParamCategory::Sensors;
+        let sensor_indices = mgr.get_filtered_params();
+        assert_eq!(sensor_indices.len(), 7);
+
+        mgr.search_query = "ROT".to_string();
+        let rot_indices = mgr.get_filtered_params();
+        assert_eq!(rot_indices.len(), 1);
+        assert_eq!(mgr.params[rot_indices[0]].name, "CAL_MAG_ROT");
+    }
+}
+

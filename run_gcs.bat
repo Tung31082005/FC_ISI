@@ -1,18 +1,14 @@
 @echo off
 rem ========================================================
-rem  Khoi dong Web GCS Local Server (Port 8080)
+rem  Aero-Rust Ground Control Station for Pixhawk 2.4.8
 rem ========================================================
 
-echo ========================================================
-echo  FC_ISI Ground Control Station - Web Local Server
-echo ========================================================
-echo.
-echo Dang khoi dong Web Server tai http://localhost:8080...
-echo Trinh duyet Chrome/Edge se tu dong mo len trong giay lat.
-echo Nhan Ctrl + C de dung server.
-echo.
+set PATH=C:\Users\TungNguyen\mingw64\bin;C:\Users\TungNguyen\.cargo\bin;%PATH%
 
-cd /d "%~dp0web_gcs"
-
-start "" "http://localhost:8080"
-python -m http.server 8080
+if exist "%~dp0gcs\target\release\aero-rust-gcs.exe" (
+    echo [OK] Dang khoi dong Aero-Rust GCS (Release 60FPS)...
+    start "" "%~dp0gcs\target\release\aero-rust-gcs.exe"
+) else (
+    echo Dang bien dich va khoi dong GCS...
+    call "%~dp0gcs\run_gcs.bat"
+)

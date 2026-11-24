@@ -2,6 +2,7 @@ use std::time::Instant;
 
 /// Central flight state structure updated by telemetry and consumed by UI
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct FlightState {
     // Connection
     pub connected: bool,

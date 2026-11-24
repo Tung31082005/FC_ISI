@@ -1,3 +1,6 @@
+mod actuator;
+mod filter;
+mod param;
 mod state;
 mod telemetry;
 mod ui;
@@ -5,7 +8,7 @@ mod ui;
 use crossbeam_channel::unbounded;
 use eframe::egui;
 use state::FlightState;
-use telemetry::SerialReader;
+use telemetry::{SerialControl, SerialReader};
 use ui::GcsApp;
 
 fn main() -> eframe::Result<()> {
@@ -13,11 +16,23 @@ fn main() -> eframe::Result<()> {
     log::info!("Starting Aero-Rust GCS for Pixhawk 2.4.8...");
 
     // Channel for decoupled telemetry communication (Thread-safe, non-blocking UI)
-    let (tx, rx) = unbounded::<FlightState>();
+    let (tx_state, rx_state) = unbounded::<FlightState>();
 
-    // Start background serial reader on TELEM/USB default baud 57600
+    // Bidirectional serial command dispatch channel
+    let (tx_cmd, rx_cmd) = unbounded::<String>();
+
+    // Bidirectional CLI text response channel (Pixhawk CLI -> GCS Terminal)
+    let (tx_cli, rx_cli) = unbounded::<String>();
+
+    // Dynamic serial connection control channel
+    let (tx_ctrl, rx_ctrl) = unbounded::<SerialControl>();
+
+    // Available COM ports broadcast channel
+    let (tx_ports, rx_ports) = unbounded::<Vec<String>>();
+
+    // Start background serial reader with dynamic COM port management and bidirectional CLI streaming
     let reader = SerialReader::new();
-    reader.start(tx, 57600);
+    reader.start(tx_state, tx_cli, rx_cmd, rx_ctrl, tx_ports);
 
     // Native window viewport configuration
     let native_options = eframe::NativeOptions {
@@ -31,6 +46,10 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "aero_rust_gcs",
         native_options,
-        Box::new(|_cc| Ok(Box::new(GcsApp::new(rx)))),
+        Box::new(|_cc| {
+            Ok(Box::new(GcsApp::new(
+                rx_state, tx_cmd, rx_cli, tx_ctrl, rx_ports,
+            )))
+        }),
     )
 }

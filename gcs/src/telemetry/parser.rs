@@ -28,7 +28,7 @@ impl TelemetryParser {
             let p = part.trim();
             if p.starts_with("MS56") {
                 Self::parse_baro(p, state);
-            } else if p.starts_with("IST8310:") {
+            } else if p.starts_with("IST8310:") || p.starts_with("MAG:") || p.starts_with("HMC") {
                 Self::parse_mag_yaw(p, state);
             } else if p.starts_with("SAFE:") {
                 Self::parse_safety(p, state);
@@ -43,14 +43,26 @@ impl TelemetryParser {
             }
         }
 
-        // Derive Roll and Pitch angles from accelerometer (gravity vector)
-        // Roll = atan2(ay, az), Pitch = atan2(-ax, sqrt(ay^2 + az^2))
-        let ax = state.accel_m_s2[0];
-        let ay = state.accel_m_s2[1];
-        let az = state.accel_m_s2[2];
-        if (ay * ay + az * az) > 0.001 {
-            let roll_rad = ay.atan2(az);
-            let pitch_rad = (-ax).atan2((ay * ay + az * az).sqrt());
+        // Pixhawk 2.4.8 Physical IMU Orientation (Eagle CAD: U505 MPU-6000 rot="R270"):
+        // The MPU-6000 IC is physically soldered rotated 270° counter-clockwise (90° clockwise) on the PCB:
+        //   Body X (Forward) =  Sensor Y  (state.accel_m_s2[1])
+        //   Body Y (Right)   = -Sensor X (-state.accel_m_s2[0])
+        //   Body Z (Down)    =  Sensor Z  (state.accel_m_s2[2])
+        //
+        // Level resting on table: ax_b ≈ 0, ay_b ≈ 0, az_b ≈ -9.81 m/s² (upward reaction = -az_b)
+        // Roll (bank right/left):   roll = atan2(-ay_b, -az_b) = atan2(ax_raw, -az_raw)
+        // Pitch (nose up/down):     pitch = atan2(ax_b, hypot(-az_b, ay_b)) = atan2(ay_raw, hypot(-az_raw, -ax_raw))
+        let ax_raw = state.accel_m_s2[0];
+        let ay_raw = state.accel_m_s2[1];
+        let az_raw = state.accel_m_s2[2];
+
+        let ax_body = ay_raw;
+        let ay_body = -ax_raw;
+        let az_body = az_raw;
+
+        if (ax_raw * ax_raw + ay_raw * ay_raw + az_raw * az_raw) > 1.0 {
+            let roll_rad = (-ay_body).atan2(-az_body);
+            let pitch_rad = ax_body.atan2((-az_body).hypot(ay_body));
             state.roll_deg = roll_rad.to_degrees();
             state.pitch_deg = pitch_rad.to_degrees();
         }

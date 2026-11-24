@@ -1,5 +1,7 @@
+pub mod actuator_view;
 pub mod app;
 pub mod compass;
 pub mod horizon;
+pub mod param_view;
 
 pub use app::GcsApp;
