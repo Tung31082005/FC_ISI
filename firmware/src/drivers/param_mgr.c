@@ -46,6 +46,15 @@ static param_entry_t param_table[PARAM_COUNT] = {
   [PARAM_BAT_WARN_VOLT]     = {"BAT_WARN_V",  10.800f, 6.00f, 25.00f, 10.8f},
   [PARAM_BAT_CRIT_VOLT]     = {"BAT_CRIT_V",  10.200f, 6.00f, 25.00f, 10.2f},
   [PARAM_RC_DEADBAND]       = {"RC_DEADBAND",  0.040f, 0.01f, 0.15f, 0.040f},
+
+  /* Compass / Magnetometer Configuration (QGC Style) */
+  [PARAM_CAL_MAG_PRIO]      = {"CAL_MAG_PRIO",  1.000f, 0.00f, 2.00f, 1.000f},
+  [PARAM_CAL_MAG_ROT]       = {"CAL_MAG_ROT",   1.000f, 0.00f, 5.00f, 1.000f},
+  [PARAM_CAL_MAG0_EN]       = {"CAL_MAG0_EN",   1.000f, 0.00f, 1.00f, 1.000f},
+  [PARAM_CAL_MAG1_EN]       = {"CAL_MAG1_EN",   1.000f, 0.00f, 1.00f, 1.000f},
+  [PARAM_CAL_MAG0_XOFF]     = {"CAL_MAG0_XOFF", 0.000f, -2.00f, 2.00f, 0.000f},
+  [PARAM_CAL_MAG0_YOFF]     = {"CAL_MAG0_YOFF", 0.000f, -2.00f, 2.00f, 0.000f},
+  [PARAM_CAL_MAG0_ZOFF]     = {"CAL_MAG0_ZOFF", 0.000f, -2.00f, 2.00f, 0.000f},
 };
 
 /**
@@ -242,4 +251,23 @@ const char* param_get_name(param_id_t id) {
     return param_table[id].name;
   }
   return "UNKNOWN";
+}
+
+int param_find_by_name(const char *name) {
+  if (name == NULL || *name == '\0') {
+    return -1;
+  }
+  for (int i = 0; i < PARAM_COUNT; i++) {
+    if (strcasecmp(name, param_table[i].name) == 0) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+const param_entry_t* param_get_entry(param_id_t id) {
+  if (id < PARAM_COUNT) {
+    return &param_table[id];
+  }
+  return NULL;
 }

@@ -28,6 +28,8 @@
 #include "gps.h"
 #include "buzzer.h"
 #include "safety.h"
+#include "i2c_bus.h"
+#include "hmc5883l.h"
 
 /*
  * FMU B/E LED Blinker Thread (PE12, Active LOW, Open-Drain).
@@ -121,6 +123,13 @@ int main(void) {
   usbConnectBus(serusbcfg.usbp);
 
   /*
+   * Initialize Unified I2C Buses:
+   *  - I2C1: External GPS / I2C Port (PB8 SCL / PB9 SDA)
+   *  - I2C2: Internal Sensors (PB10 SCL / PB11 SDA)
+   */
+  i2c_bus_init();
+
+  /*
    * Initialize Toshiba TCA62724 RGB LED Driver on I2C2 (PB10 SCL / PB11 SDA).
    * Spawns autonomous 50Hz animation thread and sets initial state to BOOTING.
    */
@@ -164,8 +173,17 @@ int main(void) {
    */
   msg_t ist_status = ist8310_init();
   uint8_t ist_id = ist8310_get_device_id();
+  (void)ist_id;
   ist8310_data_t mag_data;
   memset(&mag_data, 0, sizeof(mag_data));
+
+  /*
+   * Probe and initialize Honeywell HMC5883L External Magnetometer on I2C1 (Address 0x1E).
+   * Typically mounted on external GPS mast with ROTATION_ROLL_180.
+   */
+  msg_t hmc_status = hmc5883l_init();
+  hmc5883l_data_t hmc_data;
+  memset(&hmc_data, 0, sizeof(hmc_data));
 
   /*
    * Probe and initialize ST L3GD20 / L3GD20H Auxiliary Gyroscope on SPI1 (PC13 CS).
@@ -262,7 +280,6 @@ int main(void) {
   uint32_t imu_rate_hz = 0;
   uint32_t baro_rate_hz = 0;
   uint32_t mag_rate_hz = 0;
-  uint8_t  tele_divider = 0;
   mpu6000_data_t imu;
   mpu6000_health_t health;
 
@@ -290,6 +307,17 @@ int main(void) {
     /* Thread-safe atomic snapshot retrieval from 50 Hz AltitudeThread (< 100ns) */
     if (baro_status == MSG_OK) {
       ms5611_get_data(&baro_data);
+    }
+
+    /* Read External HMC5883L Magnetometer on I2C1 */
+    if (hmc_status == MSG_OK) {
+      hmc5883l_read(&hmc_data);
+    } else {
+      static uint8_t hmc_retry = 0;
+      if (++hmc_retry >= 50) {
+        hmc_retry = 0;
+        hmc_status = hmc5883l_init();
+      }
     }
 
     /* Read IST8310 3-Axis Magnetometer on I2C2 */
@@ -324,9 +352,15 @@ int main(void) {
       pkt.gyro[0] = imu.gyro_rad_s[0];
       pkt.gyro[1] = imu.gyro_rad_s[1];
       pkt.gyro[2] = imu.gyro_rad_s[2];
-      pkt.mag[0] = mag_data.mag_gauss[0];
-      pkt.mag[1] = mag_data.mag_gauss[1];
-      pkt.mag[2] = mag_data.mag_gauss[2];
+      if (hmc_status == MSG_OK && hmc_data.healthy) {
+        pkt.mag[0] = hmc_data.mag_gauss[0];
+        pkt.mag[1] = hmc_data.mag_gauss[1];
+        pkt.mag[2] = hmc_data.mag_gauss[2];
+      } else {
+        pkt.mag[0] = mag_data.mag_gauss[0];
+        pkt.mag[1] = mag_data.mag_gauss[1];
+        pkt.mag[2] = mag_data.mag_gauss[2];
+      }
       pkt.pressure = baro_data.pressure_hpa;
       pkt.altitude = baro_data.altitude_m;
       pkt.temperature = baro_data.temperature_c;
@@ -349,7 +383,11 @@ int main(void) {
         last_baro_count = cur_baro_count;
       }
 
-      if (ist_status == MSG_OK) {
+      if (hmc_status == MSG_OK && hmc_data.healthy) {
+        uint32_t cur_mag_count = hmc_data.sample_count;
+        mag_rate_hz = cur_mag_count - last_mag_count;
+        last_mag_count = cur_mag_count;
+      } else if (ist_status == MSG_OK) {
         uint32_t cur_mag_count = ist8310_get_sample_count();
         mag_rate_hz = cur_mag_count - last_mag_count;
         last_mag_count = cur_mag_count;
@@ -358,23 +396,20 @@ int main(void) {
       last_rate_time = now;
     }
 
-    /* Telemetry streaming throttled to 10 Hz (every 5 cycles) */
-    if (++tele_divider >= 5) {
-      tele_divider = 0;
-
-      if (!cli_is_dumping()) {
-        static char msg_buf[768];
-        char l3g_str[64];
-        char sd_str[32];
-        char fram_str[32];
-        char log_str[36];
-        char io_str[36];
-        char telem_str[36];
-        char batt_str[36];
-        char rc_str[32];
-        char gps_str[36];
-        char safety_str[32];
-        int len;
+    /* Full 50 Hz High-Speed Telemetry Streaming (Every 20ms cycle - PX4 Native USB Rate) */
+    if (!cli_is_dumping()) {
+      static char msg_buf[768];
+      char l3g_str[64];
+      char sd_str[32];
+      char fram_str[32];
+      char log_str[36];
+      char io_str[36];
+      char telem_str[36];
+      char batt_str[36];
+      char rc_str[32];
+      char gps_str[36];
+      char safety_str[32];
+      int len;
 
         /* Flight Safety Status Snapshot */
         safety_status_t safety;
@@ -502,71 +537,90 @@ int main(void) {
           chsnprintf(log_str, sizeof(log_str), "LOG:[NO_SD]");
         }
 
-        if (baro_status == MSG_OK && baro_data.healthy) {
-          if (ist_status == MSG_OK && mag_data.healthy) {
-            float heading_rad = atan2f(-mag_data.mag_gauss[1], mag_data.mag_gauss[0]);
-            float heading_deg = heading_rad * (180.0f / 3.1415926535f);
-            if (heading_deg < 0.0f) {
-              heading_deg += 360.0f;
-            }
-            const char *dir_str = get_heading_direction(heading_deg);
+        float mag_prio = param_get(PARAM_CAL_MAG_PRIO);
+        bool ext_en = (param_get(PARAM_CAL_MAG0_EN) >= 0.5f);
+        bool int_en = (param_get(PARAM_CAL_MAG1_EN) >= 0.5f);
 
-            len = chsnprintf(msg_buf, sizeof(msg_buf),
-                             "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[B:[%+5.2f,%+5.2f,%+5.2f]G, Yaw:%5.1f deg %s] | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s\r\n",
-                             (unsigned int)imu_rate_hz,
-                             (unsigned int)baro_rate_hz,
-                             (unsigned int)mag_rate_hz,
-                             imu.accel_m_s2[0], imu.accel_m_s2[1], imu.accel_m_s2[2],
-                             ms5611_get_type_name(),
-                             baro_data.pressure_hpa,
-                             baro_data.altitude_m,
-                             mag_data.mag_gauss[0],
-                             mag_data.mag_gauss[1],
-                             mag_data.mag_gauss[2],
-                             heading_deg,
-                             dir_str,
-                             safety_str,
-                             l3g_str,
-                             sd_str,
-                             fram_str,
-                             log_str,
-                             io_str,
-                             telem_str,
-                             batt_str,
-                             rc_str,
-                             gps_str);
-          } else {
-            const ist8310_diag_t *d = ist8310_get_diag();
-            len = chsnprintf(msg_buf, sizeof(msg_buf),
-                             "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | IST8310:[FAULT, ID:0x%02X, St:%u, Err:%d] | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s\r\n",
-                             (unsigned int)imu_rate_hz,
-                             (unsigned int)baro_rate_hz,
-                             (unsigned int)mag_rate_hz,
-                             imu.accel_m_s2[0], imu.accel_m_s2[1], imu.accel_m_s2[2],
-                             ms5611_get_type_name(),
-                             baro_data.pressure_hpa,
-                             baro_data.altitude_m,
-                             (unsigned int)ist_id,
-                             (unsigned int)d->stage,
-                             (int)d->err,
-                             safety_str,
-                             l3g_str,
-                             sd_str,
-                             fram_str,
-                             log_str,
-                             io_str,
-                             telem_str,
-                             batt_str,
-                             rc_str,
-                             gps_str);
+        bool ext_avail = (ext_en && hmc_status == MSG_OK && hmc_data.healthy);
+        bool int_avail = (int_en && ist_status == MSG_OK && mag_data.healthy);
+
+        bool use_ext_mag = false;
+        bool use_int_mag = false;
+
+        if (mag_prio >= 0.9f && mag_prio <= 1.1f) {
+          /* Force External HMC5883L (GPS Mast) */
+          if (ext_avail) {
+            use_ext_mag = true;
+          }
+        } else if (mag_prio >= 1.9f && mag_prio <= 2.1f) {
+          /* Force Internal IST8310 (Onboard) */
+          if (int_avail) {
+            use_int_mag = true;
           }
         } else {
+          /* Auto fallback */
+          if (ext_avail) {
+            use_ext_mag = true;
+          } else if (int_avail) {
+            use_int_mag = true;
+          }
+        }
+
+        float active_mag_g[3] = {0.0f, 0.0f, 0.0f};
+        float active_yaw_deg = 0.0f;
+        char mag_field_str[72];
+
+        if (use_ext_mag) {
+          active_mag_g[0] = hmc_data.mag_gauss[0];
+          active_mag_g[1] = hmc_data.mag_gauss[1];
+          active_mag_g[2] = hmc_data.mag_gauss[2];
+          active_yaw_deg  = hmc_data.heading_deg;
+          const char *dir_str = get_heading_direction(active_yaw_deg);
+          chsnprintf(mag_field_str, sizeof(mag_field_str),
+                     "MAG:[EXT:HMC, B:[%+5.2f,%+5.2f,%+5.2f]G, Yaw:%5.1f deg %s]",
+                     active_mag_g[0], active_mag_g[1], active_mag_g[2], active_yaw_deg, dir_str);
+        } else if (use_int_mag) {
+          active_mag_g[0] = mag_data.mag_gauss[0];
+          active_mag_g[1] = mag_data.mag_gauss[1];
+          active_mag_g[2] = mag_data.mag_gauss[2];
+          float heading_rad = atan2f(-mag_data.mag_gauss[1], mag_data.mag_gauss[0]);
+          active_yaw_deg = heading_rad * (180.0f / 3.1415926535f);
+          if (active_yaw_deg < 0.0f) active_yaw_deg += 360.0f;
+          const char *dir_str = get_heading_direction(active_yaw_deg);
+          chsnprintf(mag_field_str, sizeof(mag_field_str),
+                     "MAG:[INT:IST, B:[%+5.2f,%+5.2f,%+5.2f]G, Yaw:%5.1f deg %s]",
+                     active_mag_g[0], active_mag_g[1], active_mag_g[2], active_yaw_deg, dir_str);
+        } else {
+          chsnprintf(mag_field_str, sizeof(mag_field_str), "MAG:[FAULT]");
+        }
+
+        if (baro_status == MSG_OK && baro_data.healthy) {
           len = chsnprintf(msg_buf, sizeof(msg_buf),
-                           "[1k-IMU] Acc:[%+5.2f, %+5.2f, %+5.2f] | Baro:[%s] | IST8310:[%s, ID:0x%02X] | %s | %s | %s | %s | %s | %s | %s | %s | %s\r\n",
+                           "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s\r\n",
+                           (unsigned int)imu_rate_hz,
+                           (unsigned int)baro_rate_hz,
+                           (unsigned int)mag_rate_hz,
                            imu.accel_m_s2[0], imu.accel_m_s2[1], imu.accel_m_s2[2],
-                           (baro_status == MSG_OK) ? "ONLINE" : "FAULT",
-                           (ist_status == MSG_OK) ? "ONLINE" : "FAULT",
-                           (unsigned int)ist_id,
+                           ms5611_get_type_name(),
+                           baro_data.pressure_hpa,
+                           baro_data.altitude_m,
+                           mag_field_str,
+                           safety_str,
+                           l3g_str,
+                           sd_str,
+                           fram_str,
+                           log_str,
+                           io_str,
+                           telem_str,
+                           batt_str,
+                           rc_str,
+                           gps_str);
+        } else {
+          len = chsnprintf(msg_buf, sizeof(msg_buf),
+                           "[1k-IMU] Acc:[%+5.2f, %+5.2f, %+5.2f] | Baro:[FAULT] | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s\r\n",
+                           imu.accel_m_s2[0], imu.accel_m_s2[1], imu.accel_m_s2[2],
+                           mag_field_str,
+                           safety_str,
                            l3g_str,
                            sd_str,
                            fram_str,
@@ -578,18 +632,24 @@ int main(void) {
                            gps_str);
         }
         if (len > 0) {
-          /* Stream to USB CDC only if USB is actively connected and configured */
+          /* Stream to USB CDC at full 50 Hz rate (USB OTG FS 12 Mbps) */
           if (SDU1.config != NULL && SDU1.config->usbp != NULL &&
               SDU1.config->usbp->state == USB_ACTIVE) {
             chnWriteTimeout(&SDU1, (const uint8_t *)msg_buf, (size_t)len, TIME_MS2I(10));
           }
-          /* Stream to wireless Telemetry 1 (3DR/SiK Radio) regardless of USB cable state */
+          /* Stream to wireless Telemetry 1 (3DR/SiK Radio):
+           * Throttle to 10 Hz if at 57600 baud to prevent UART buffer saturation;
+           * or stream 50 Hz if high baudrate >= 921600.
+           */
           if (telem_status) {
-            telemetry_write(TELEM_PORT_1, (const uint8_t *)msg_buf, (size_t)len);
+            static uint8_t telem1_div = 0;
+            if (telemetry_get_baudrate(TELEM_PORT_1) >= 921600 || (++telem1_div >= 5)) {
+              telem1_div = 0;
+              telemetry_write(TELEM_PORT_1, (const uint8_t *)msg_buf, (size_t)len);
+            }
           }
         }
       }
-    }
 
     chThdSleepMilliseconds(20); /* 50 Hz loop cycle */
   }

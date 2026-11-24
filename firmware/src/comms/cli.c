@@ -16,7 +16,11 @@
 #include "gps.h"
 #include "buzzer.h"
 #include "safety.h"
+#include "i2c_bus.h"
+#include "ist8310.h"
+#include "hmc5883l.h"
 #include "chprintf.h"
+#include <math.h>
 #include <string.h>
 #include <ctype.h>
 
@@ -83,11 +87,20 @@ static void print_help(BaseSequentialStream *chp) {
   chprintf(chp, "  log_delete <filename> : Delete a log file from MicroSD\r\n");
   chprintf(chp, "  boot_info             : Show persistent boot count from FRAM\r\n");
   chprintf(chp, "  param_list            : Display all flight parameters\r\n");
+  chprintf(chp, "  param_get <name|idx>  : Query flight parameter value\r\n");
+  chprintf(chp, "  param_set <name|idx> <val>: Set flight parameter value in RAM\r\n");
+  chprintf(chp, "  param_save            : Save flight parameters to non-volatile FRAM\r\n");
+  chprintf(chp, "  param_reset           : Reset all parameters to factory defaults\r\n");
   chprintf(chp, "  io_info               : Display PX4IO coprocessor status (USART6)\r\n");
   chprintf(chp, "  safety_on             : Lock PX4IO safety switch\r\n");
   chprintf(chp, "  safety_off            : Force unlock PX4IO safety switch\r\n");
-  chprintf(chp, "  aux_test <ch> <0.0-1> : Test PWM pulse on AUX OUT channel (1-6)\r\n");
-  chprintf(chp, "  main_test <ch> <0-1>  : Test PWM pulse on MAIN OUT channel (1-8)\r\n");
+  chprintf(chp, "  aux_test <ch> <val>   : Test PWM pulse on AUX OUT channel (1-6) for 3s\r\n");
+  chprintf(chp, "  aux_set <ch> <val>    : Set PWM pulse on AUX OUT channel (1-6) non-blocking\r\n");
+  chprintf(chp, "  main_test <ch> <val>  : Test PWM pulse on MAIN OUT channel (1-8) for 3s\r\n");
+  chprintf(chp, "  main_set <ch> <val>   : Set PWM pulse on MAIN OUT channel (1-8) non-blocking\r\n");
+  chprintf(chp, "  esc_cal <max|min|stop|auto>: ESC calibration routine (sets PWM to 2000us/1000us)\r\n");
+  chprintf(chp, "  i2c_scan [1|2]        : Scan I2C buses (1=Ext GPS/I2C PB8/PB9, 2=Int Sensors PB10/PB11)\r\n");
+  chprintf(chp, "  mag_info              : Display Dual Magnetometer status (Ext HMC5883L & Int IST8310)\r\n");
   chprintf(chp, "  telem_info            : Show TELEM1 (USART2) & TELEM2 (USART3) stats\r\n");
   chprintf(chp, "  telem_test <1|2> <msg>: Send test message over TELEM port\r\n");
   chprintf(chp, "  telem_baud <1|2> <spd>: Set baud rate for TELEM1/TELEM2\r\n");
@@ -260,11 +273,109 @@ static void cmd_boot_info(BaseSequentialStream *chp) {
 }
 
 static void cmd_param_list(BaseSequentialStream *chp) {
-  chprintf(chp, "\r\n--- Flight Parameters (In-RAM & FRAM) ---\r\n");
+  chprintf(chp, "\r\n================= Flight Parameters (In-RAM & FRAM) =================\r\n");
+  chprintf(chp, " ID  Parameter Name    Value      Default    Min        Max\r\n");
+  chprintf(chp, "---------------------------------------------------------------------\r\n");
   for (int i = 0; i < PARAM_COUNT; i++) {
-    chprintf(chp, "  [%02d] %-16s = %9.4f\r\n", i, param_get_name((param_id_t)i), param_get((param_id_t)i));
+    const param_entry_t *entry = param_get_entry((param_id_t)i);
+    if (entry != NULL) {
+      chprintf(chp, " [%02d] %-16s = %9.4f  (Def:%7.3f, Min:%7.3f, Max:%7.3f)\r\n",
+               i, entry->name, entry->val, entry->default_val, entry->min_val, entry->max_val);
+      /* Machine-parseable line for Aero-Rust GCS */
+      chprintf(chp, "[PARAM_VAL] %d %s %.4f %.4f %.4f %.4f\r\n",
+               i, entry->name, entry->val, entry->default_val, entry->min_val, entry->max_val);
+    }
   }
-  chprintf(chp, "-----------------------------------------\r\n\r\n");
+  chprintf(chp, "=====================================================================\r\n\r\n");
+}
+
+static void cmd_param_get(BaseSequentialStream *chp, const char *arg) {
+  if (arg == NULL || strlen(arg) == 0) {
+    chprintf(chp, "[PARAM] Usage: param_get <name|index>\r\n");
+    return;
+  }
+  int id = -1;
+  if (isdigit((unsigned char)*arg)) {
+    id = parse_int(arg);
+  } else {
+    id = param_find_by_name(arg);
+  }
+  if (id >= 0 && id < PARAM_COUNT) {
+    const param_entry_t *entry = param_get_entry((param_id_t)id);
+    chprintf(chp, "[PARAM] [%02d] %s = %.4f (Default: %.4f, Range: [%.4f, %.4f])\r\n",
+             id, entry->name, entry->val, entry->default_val, entry->min_val, entry->max_val);
+    chprintf(chp, "[PARAM_VAL] %d %s %.4f %.4f %.4f %.4f\r\n",
+             id, entry->name, entry->val, entry->default_val, entry->min_val, entry->max_val);
+  } else {
+    chprintf(chp, "[ERROR] Parameter '%s' not found.\r\n", arg);
+  }
+}
+
+static void cmd_param_set(BaseSequentialStream *chp, const char *arg) {
+  if (arg == NULL || strlen(arg) == 0) {
+    chprintf(chp, "[PARAM] Usage: param_set <name|index> <value>\r\n");
+    chprintf(chp, "Example: param_set CAL_MAG_PRIO 1\r\n");
+    return;
+  }
+  char name_buf[32];
+  const char *val_str = strchr(arg, ' ');
+  if (val_str == NULL) {
+    chprintf(chp, "[PARAM] Usage: param_set <name|index> <value>\r\n");
+    return;
+  }
+  size_t name_len = (size_t)(val_str - arg);
+  if (name_len >= sizeof(name_buf)) name_len = sizeof(name_buf) - 1;
+  strncpy(name_buf, arg, name_len);
+  name_buf[name_len] = '\0';
+  while (*val_str == ' ' || *val_str == '\t') val_str++;
+
+  float val = 0.0f;
+  bool is_neg = false;
+  if (*val_str == '-') {
+    is_neg = true;
+    val_str++;
+  } else if (*val_str == '+') {
+    val_str++;
+  }
+  val = parse_float(val_str);
+  if (is_neg) val = -val;
+
+  int id = -1;
+  if (isdigit((unsigned char)name_buf[0])) {
+    id = parse_int(name_buf);
+  } else {
+    id = param_find_by_name(name_buf);
+  }
+
+  if (id >= 0 && id < PARAM_COUNT) {
+    if (param_set((param_id_t)id, val)) {
+      const param_entry_t *entry = param_get_entry((param_id_t)id);
+      chprintf(chp, "[OK] Parameter [%02d] %s updated to %.4f (RAM). Run 'param_save' to write FRAM.\r\n",
+               id, entry->name, entry->val);
+      chprintf(chp, "[PARAM_VAL] %d %s %.4f %.4f %.4f %.4f\r\n",
+               id, entry->name, entry->val, entry->default_val, entry->min_val, entry->max_val);
+    } else {
+      chprintf(chp, "[ERROR] Failed to set parameter [%02d].\r\n", id);
+    }
+  } else {
+    chprintf(chp, "[ERROR] Parameter '%s' not found.\r\n", name_buf);
+  }
+}
+
+static void cmd_param_save(BaseSequentialStream *chp) {
+  if (param_save_all()) {
+    chprintf(chp, "[OK] Flight parameters successfully saved to FRAM Sector 2!\r\n");
+  } else {
+    chprintf(chp, "[ERROR] Failed to save flight parameters to FRAM!\r\n");
+  }
+}
+
+static void cmd_param_reset(BaseSequentialStream *chp) {
+  if (param_reset_defaults()) {
+    chprintf(chp, "[OK] All flight parameters reset to factory defaults and saved to FRAM!\r\n");
+  } else {
+    chprintf(chp, "[ERROR] Failed to reset flight parameters to defaults!\r\n");
+  }
 }
 
 static void cmd_io_info(BaseSequentialStream *chp) {
@@ -313,42 +424,106 @@ static void cmd_safety_on(BaseSequentialStream *chp) {
 
 static void cmd_safety_off(BaseSequentialStream *chp) {
   if (px4io_force_safety_off()) {
+    px4io_arm();
     chprintf(chp, "[IO] Safety forced OFF (Outputs UNLOCKED / ARMED)\r\n");
   } else {
     chprintf(chp, "[ERROR] Failed to send safety_off to PX4IO\r\n");
   }
 }
 
+/* Non-blocking motor bench test tracking */
+typedef struct {
+  systime_t start_time;
+  bool active;
+} motor_test_entry_t;
+
+static motor_test_entry_t aux_test_timers[6];
+static motor_test_entry_t main_test_timers[8];
+
 static void cmd_aux_test(BaseSequentialStream *chp, const char *arg) {
   if (arg == NULL || strlen(arg) == 0) {
-    chprintf(chp, "Usage: aux_test <channel 1-6> <throttle 0.0 - 1.0>\r\n");
+    chprintf(chp, "Usage: aux_test <channel 1-6> <throttle 0.0 - 0.3 | pulse 1000-1300>\r\n");
     chprintf(chp, "Example: aux_test 1 0.1   (Sets AUX1 to 1100us for 3 seconds)\r\n");
     return;
   }
 
   int ch = parse_int(arg);
-  const char *throttle_str = strchr(arg, ' ');
-  float throttle = 0.0f;
-  if (throttle_str != NULL) {
-    throttle = parse_float(throttle_str + 1);
+  const char *val_str = strchr(arg, ' ');
+  float val = 0.0f;
+  if (val_str != NULL) {
+    val = parse_float(val_str + 1);
   }
 
   if (ch < 1 || ch > 6) {
     chprintf(chp, "[ERROR] Invalid AUX channel %d (must be 1-6)\r\n", ch);
     return;
   }
-  if (throttle < 0.0f || throttle > 0.3f) {
-    chprintf(chp, "[SAFETY LIMIT] For bench testing, throttle must be between 0.0 and 0.3 (30%%)!\r\n");
+
+  uint16_t pulse = 1000;
+  float throttle = 0.0f;
+  if (val >= 1000.0f && val <= 1300.0f) {
+    pulse = (uint16_t)val;
+    throttle = (val - 1000.0f) / 1000.0f;
+  } else if (val == 900.0f) {
+    pulse = 900;
+    throttle = 0.0f;
+  } else if (val >= 0.0f && val <= 0.3f) {
+    throttle = val;
+    pulse = (uint16_t)(1000 + throttle * 1000.0f);
+  } else {
+    chprintf(chp, "[SAFETY LIMIT] For bench testing, throttle must be between 0.0 and 0.3 (or 1000 to 1300 us)!\r\n");
     return;
   }
 
-  uint16_t pulse = (uint16_t)(1000 + throttle * 1000.0f);
-  chprintf(chp, "[AUX TEST] Setting AUX%d to %u us (%.1f%% throttle) for 3 seconds...\r\n",
-           ch, (unsigned int)pulse, throttle * 100.0f);
+  /* Non-blocking pulse output: zero sleep in main loop! */
   pwm_aux_set_pulse((uint8_t)ch, pulse);
-  chThdSleepMilliseconds(3000);
-  pwm_aux_set_pulse((uint8_t)ch, 900);
-  chprintf(chp, "[AUX TEST] Finished! AUX%d disarmed to 900 us.\r\n", ch);
+  aux_test_timers[ch - 1].start_time = chVTGetSystemTime();
+  aux_test_timers[ch - 1].active = true;
+
+  chprintf(chp, "[AUX TEST] Setting AUX%d to %u us (%.1f%% throttle) for 3 seconds (non-blocking)...\r\n",
+           ch, (unsigned int)pulse, throttle * 100.0f);
+}
+
+static void cmd_aux_set(BaseSequentialStream *chp, const char *arg) {
+  if (arg == NULL || strlen(arg) == 0) {
+    chprintf(chp, "Usage: aux_set <channel 1-6> <throttle 0.0 - 0.3 | pulse 1000-1300>\r\n");
+    chprintf(chp, "Example: aux_set 1 0.1   (Sets AUX1 to 1100us non-blocking)\r\n");
+    return;
+  }
+
+  int ch = parse_int(arg);
+  const char *val_str = strchr(arg, ' ');
+  float val = 0.0f;
+  if (val_str != NULL) {
+    val = parse_float(val_str + 1);
+  }
+
+  if (ch < 1 || ch > 6) {
+    chprintf(chp, "[ERROR] Invalid AUX channel %d (must be 1-6)\r\n", ch);
+    return;
+  }
+
+  uint16_t pulse = 1000;
+  float throttle = 0.0f;
+  if (val >= 1000.0f && val <= 1300.0f) {
+    pulse = (uint16_t)val;
+    throttle = (val - 1000.0f) / 1000.0f;
+  } else if (val == 900.0f) {
+    pulse = 900;
+    throttle = 0.0f;
+  } else if (val >= 0.0f && val <= 0.3f) {
+    throttle = val;
+    pulse = (uint16_t)(1000 + throttle * 1000.0f);
+  } else {
+    chprintf(chp, "[SAFETY LIMIT] For bench testing, throttle must be between 0.0 and 0.3 (or 1000 to 1300 us)!\r\n");
+    return;
+  }
+
+  /* Cancel any active test timer on this channel */
+  aux_test_timers[ch - 1].active = false;
+  pwm_aux_set_pulse((uint8_t)ch, pulse);
+  chprintf(chp, "[AUX SET] AUX%d set to %u us (%.1f%% throttle)\r\n",
+           ch, (unsigned int)pulse, throttle * 100.0f);
 }
 
 static void cmd_main_test(BaseSequentialStream *chp, const char *arg) {
@@ -360,40 +535,203 @@ static void cmd_main_test(BaseSequentialStream *chp, const char *arg) {
   }
 
   if (arg == NULL || strlen(arg) == 0) {
-    chprintf(chp, "Usage: main_test <channel 1-8> <throttle 0.0 - 1.0>\r\n");
+    chprintf(chp, "Usage: main_test <channel 1-8> <throttle 0.0 - 0.3 | pulse 1000-1300>\r\n");
     chprintf(chp, "Example: main_test 1 0.1   (Sets MAIN1 to 1100us for 3 seconds)\r\n");
     return;
   }
 
   int ch = parse_int(arg);
-  const char *throttle_str = strchr(arg, ' ');
-  float throttle = 0.0f;
-  if (throttle_str != NULL) {
-    throttle = parse_float(throttle_str + 1);
+  const char *val_str = strchr(arg, ' ');
+  float val = 0.0f;
+  if (val_str != NULL) {
+    val = parse_float(val_str + 1);
   }
 
   if (ch < 1 || ch > 8) {
     chprintf(chp, "[ERROR] Invalid MAIN channel %d (must be 1-8)\r\n", ch);
     return;
   }
-  if (throttle < 0.0f || throttle > 0.3f) {
-    chprintf(chp, "[SAFETY LIMIT] For bench testing, throttle must be between 0.0 and 0.3 (30%%)!\r\n");
+
+  uint16_t pulse = 1000;
+  float throttle = 0.0f;
+  if (val >= 1000.0f && val <= 1300.0f) {
+    pulse = (uint16_t)val;
+    throttle = (val - 1000.0f) / 1000.0f;
+  } else if (val == 900.0f) {
+    pulse = 900;
+    throttle = 0.0f;
+  } else if (val >= 0.0f && val <= 0.3f) {
+    throttle = val;
+    pulse = (uint16_t)(1000 + throttle * 1000.0f);
+  } else {
+    chprintf(chp, "[SAFETY LIMIT] For bench testing, throttle must be between 0.0 and 0.3 (or 1000 to 1300 us)!\r\n");
     return;
   }
 
-  /* Force safety off if locked */
-  if (!io.safety_off) {
-    chprintf(chp, "[IO] Safety switch was locked. Forcing Safety OFF...\r\n");
+  /* Force safety off and arm outputs if locked */
+  if (!io.safety_off || !io.armed) {
+    chprintf(chp, "[IO] Unlocking PX4IO safety switch & arming outputs for bench test...\r\n");
     px4io_force_safety_off();
-    chThdSleepMilliseconds(50);
+    px4io_arm();
   }
 
-  uint16_t pulse = (uint16_t)(1000 + throttle * 1000.0f);
-  chprintf(chp, "[MAIN TEST] Outputting %u us on MAIN%d for 3 seconds...\r\n", (unsigned int)pulse, ch);
+  /* Non-blocking pulse output: zero sleep in main loop! */
   px4io_set_channel((uint8_t)ch, pulse);
-  chThdSleepMilliseconds(3000);
-  px4io_set_channel((uint8_t)ch, 900);
-  chprintf(chp, "[MAIN TEST] Finished! MAIN%d disarmed to 900 us.\r\n", ch);
+  main_test_timers[ch - 1].start_time = chVTGetSystemTime();
+  main_test_timers[ch - 1].active = true;
+
+  chprintf(chp, "[MAIN TEST] Outputting %u us on MAIN%d for 3 seconds (non-blocking)...\r\n", (unsigned int)pulse, ch);
+}
+
+static void cmd_main_set(BaseSequentialStream *chp, const char *arg) {
+  px4io_status_t io;
+  px4io_get_status(&io);
+  if (!io.online) {
+    chprintf(chp, "[ERROR] PX4IO is offline. Cannot output to MAIN OUT!\r\n");
+    return;
+  }
+
+  if (arg == NULL || strlen(arg) == 0) {
+    chprintf(chp, "Usage: main_set <channel 1-8> <throttle 0.0 - 0.3 | pulse 1000-1300>\r\n");
+    chprintf(chp, "Example: main_set 1 0.1   (Sets MAIN1 to 1100us non-blocking)\r\n");
+    return;
+  }
+
+  int ch = parse_int(arg);
+  const char *val_str = strchr(arg, ' ');
+  float val = 0.0f;
+  if (val_str != NULL) {
+    val = parse_float(val_str + 1);
+  }
+
+  if (ch < 1 || ch > 8) {
+    chprintf(chp, "[ERROR] Invalid MAIN channel %d (must be 1-8)\r\n", ch);
+    return;
+  }
+
+  uint16_t pulse = 1000;
+  float throttle = 0.0f;
+  if (val >= 1000.0f && val <= 1300.0f) {
+    pulse = (uint16_t)val;
+    throttle = (val - 1000.0f) / 1000.0f;
+  } else if (val == 900.0f) {
+    pulse = 900;
+    throttle = 0.0f;
+  } else if (val >= 0.0f && val <= 0.3f) {
+    throttle = val;
+    pulse = (uint16_t)(1000 + throttle * 1000.0f);
+  } else {
+    chprintf(chp, "[SAFETY LIMIT] For bench testing, throttle must be between 0.0 and 0.3 (or 1000 to 1300 us)!\r\n");
+    return;
+  }
+
+  /* Force safety off non-blocking if locked and active test pulse requested */
+  if (pulse > 900 && !io.safety_off) {
+    px4io_force_safety_off();
+  }
+
+  /* Cancel any active test timer on this channel */
+  main_test_timers[ch - 1].active = false;
+  px4io_set_channel((uint8_t)ch, pulse);
+  chprintf(chp, "[MAIN SET] MAIN%d set to %u us (%.1f%% throttle)\r\n",
+           ch, (unsigned int)pulse, throttle * 100.0f);
+}
+
+static void cmd_esc_cal(BaseSequentialStream *chp, const char *arg) {
+  while (arg && (*arg == ' ' || *arg == '\t')) arg++;
+
+  if (arg == NULL || strlen(arg) == 0 || strcasecmp(arg, "help") == 0) {
+    chprintf(chp, "\r\n================ ESC Calibration (PWM Range) ================\r\n");
+    chprintf(chp, "  WARNING: REMOVE ALL PROPELLERS BEFORE PERFORMING CALIBRATION!\r\n");
+    chprintf(chp, "  Commands:\r\n");
+    chprintf(chp, "    esc_cal max   : Force safety OFF, set all channels to 2000 us (High Endpoint)\r\n");
+    chprintf(chp, "    esc_cal min   : Set all channels to 1000 us (Low Endpoint)\r\n");
+    chprintf(chp, "    esc_cal stop  : Set all channels to 900 us, lock safety switch\r\n");
+    chprintf(chp, "    esc_cal auto  : Automated sequence (2000us -> battery wait -> 1000us)\r\n");
+    chprintf(chp, "  Step-by-Step Procedure:\r\n");
+    chprintf(chp, "    1. Disconnect LiPo battery (USB only).\r\n");
+    chprintf(chp, "    2. Run 'esc_cal max' (Outputs set to 2000 us).\r\n");
+    chprintf(chp, "    3. Connect LiPo battery -> Listen for ESC musical beeps (beep-beep).\r\n");
+    chprintf(chp, "    4. Run 'esc_cal min' -> Listen for confirmation beeps.\r\n");
+    chprintf(chp, "    5. Run 'esc_cal stop' -> Calibration complete!\r\n");
+    chprintf(chp, "============================================================\r\n\r\n");
+    return;
+  }
+
+  if (strcasecmp(arg, "max") == 0 || strcasecmp(arg, "high") == 0 || strcasecmp(arg, "start") == 0) {
+    /* 1. Force safety off and arm outputs */
+    px4io_force_safety_off();
+    px4io_arm();
+
+    /* 2. Set all 8 MAIN channels to 2000 us */
+    for (uint8_t ch = 1; ch <= 8; ch++) {
+      px4io_set_channel(ch, 2000);
+    }
+    /* 3. Set all 6 AUX channels to 2000 us */
+    for (uint8_t ch = 1; ch <= 6; ch++) {
+      pwm_aux_set_pulse(ch, 2000);
+    }
+
+    /* Sound alert tone */
+    buzzer_play_tune(BUZZER_TUNE_STARTUP);
+
+    chprintf(chp, "[ESC CAL] ALL MOTOR CHANNELS (MAIN 1-8, AUX 1-6) SET TO 2000 us!\r\n");
+    chprintf(chp, "[ESC CAL] Safety switch UNLOCKED.\r\n");
+    chprintf(chp, "[ESC CAL] >>> Connect LiPo battery NOW! <<<\r\n");
+    chprintf(chp, "[ESC CAL] Wait for ESCs to power on and emit calibration musical beeps.\r\n");
+    chprintf(chp, "[ESC CAL] Then run 'esc_cal min' to store low throttle endpoint.\r\n");
+  } else if (strcasecmp(arg, "min") == 0 || strcasecmp(arg, "low") == 0) {
+    /* Set all 8 MAIN channels to 1000 us */
+    for (uint8_t ch = 1; ch <= 8; ch++) {
+      px4io_set_channel(ch, 1000);
+    }
+    /* Set all 6 AUX channels to 1000 us */
+    for (uint8_t ch = 1; ch <= 6; ch++) {
+      pwm_aux_set_pulse(ch, 1000);
+    }
+
+    buzzer_play_tune(BUZZER_TUNE_READY);
+
+    chprintf(chp, "[ESC CAL] ALL MOTOR CHANNELS SET TO 1000 us (LOW ENDPOINT)!\r\n");
+    chprintf(chp, "[ESC CAL] ESCs should emit confirmation beeps indicating endpoints calibrated.\r\n");
+    chprintf(chp, "[ESC CAL] Run 'esc_cal stop' to lock outputs to 900 us.\r\n");
+  } else if (strcasecmp(arg, "stop") == 0 || strcasecmp(arg, "disarm") == 0 || strcasecmp(arg, "cancel") == 0) {
+    /* Set all channels to 900 us and lock safety */
+    for (uint8_t ch = 1; ch <= 8; ch++) {
+      px4io_set_channel(ch, 900);
+    }
+    pwm_aux_disarm_all();
+    px4io_force_safety_on();
+
+    buzzer_play_tune(BUZZER_TUNE_DISARMED);
+
+    chprintf(chp, "[ESC CAL] Calibration complete / cancelled. Outputs clamped to 900 us, safety locked.\r\n");
+  } else if (strcasecmp(arg, "auto") == 0) {
+    /* Automated routine */
+    px4io_force_safety_off();
+    px4io_arm();
+    for (uint8_t ch = 1; ch <= 8; ch++) px4io_set_channel(ch, 2000);
+    for (uint8_t ch = 1; ch <= 6; ch++) pwm_aux_set_pulse(ch, 2000);
+    buzzer_play_tune(BUZZER_TUNE_STARTUP);
+
+    chprintf(chp, "[ESC CAL] [AUTO] Phase 1: High endpoint 2000 us set. Connect battery within 8 seconds...\r\n");
+    chThdSleepMilliseconds(8000);
+
+    chprintf(chp, "[ESC CAL] [AUTO] Phase 2: Setting low endpoint 1000 us...\r\n");
+    for (uint8_t ch = 1; ch <= 8; ch++) px4io_set_channel(ch, 1000);
+    for (uint8_t ch = 1; ch <= 6; ch++) pwm_aux_set_pulse(ch, 1000);
+    buzzer_play_tune(BUZZER_TUNE_READY);
+    chThdSleepMilliseconds(3000);
+
+    chprintf(chp, "[ESC CAL] [AUTO] Phase 3: Finishing calibration, disarming to 900 us...\r\n");
+    for (uint8_t ch = 1; ch <= 8; ch++) px4io_set_channel(ch, 900);
+    pwm_aux_disarm_all();
+    px4io_force_safety_on();
+    buzzer_play_tune(BUZZER_TUNE_DISARMED);
+    chprintf(chp, "[ESC CAL] [AUTO] Finished! All ESCs successfully calibrated.\r\n");
+  } else {
+    chprintf(chp, "[ERROR] Unknown esc_cal command '%s'. Valid: max, min, stop, auto\r\n", arg);
+  }
 }
 
 static void cmd_telem_info(BaseSequentialStream *chp) {
@@ -653,9 +991,9 @@ static void cmd_safety(BaseSequentialStream *chp) {
 }
 
 static void cmd_arm(BaseSequentialStream *chp, char *arg) {
-  if (arg != NULL && strncasecmp(arg, "force", 5) == 0) {
+  if (arg != NULL && (strncasecmp(arg, "force", 5) == 0 || strncasecmp(arg, "bench", 5) == 0)) {
     safety_force_arm();
-    chprintf(chp, "[ARM] System FORCE ARMED! (Pre-arm checks bypassed).\r\n");
+    chprintf(chp, "[ARM] System FORCE ARMED! (Pre-arm checks bypassed for bench testing).\r\n");
     return;
   }
 
@@ -664,12 +1002,112 @@ static void cmd_arm(BaseSequentialStream *chp, char *arg) {
     chprintf(chp, "[ARM] System ARMED successfully! Motors live.\r\n");
   } else {
     chprintf(chp, "[ARM] Arming REJECTED! Reason: %s\r\n", safety_get_prearm_error_name(err));
+    chprintf(chp, "[ARM] Bench tip: Run 'arm force' or 'arm bench' to bypass pre-arm checks without RC.\r\n");
   }
 }
 
 static void cmd_disarm(BaseSequentialStream *chp) {
   safety_disarm();
   chprintf(chp, "[DISARM] System DISARMED. Outputs clamped to 900 us.\r\n");
+}
+
+static const char *cli_get_heading_dir(float deg) {
+  if (deg >= 337.5f || deg < 22.5f)  return "N ";
+  if (deg >= 22.5f  && deg < 67.5f)  return "NE";
+  if (deg >= 67.5f  && deg < 112.5f) return "E ";
+  if (deg >= 112.5f && deg < 157.5f) return "SE";
+  if (deg >= 157.5f && deg < 202.5f) return "S ";
+  if (deg >= 202.5f && deg < 247.5f) return "SW";
+  if (deg >= 247.5f && deg < 292.5f) return "W ";
+  return "NW";
+}
+
+static void cmd_mag_info(BaseSequentialStream *chp) {
+  hmc5883l_data_t hmc;
+  hmc5883l_get_data(&hmc);
+  const hmc5883l_diag_t *hmc_diag = hmc5883l_get_diag();
+
+  ist8310_data_t ist;
+  memset(&ist, 0, sizeof(ist));
+  bool ext_online = hmc5883l_is_online();
+  bool int_online = ist8310_is_online();
+  if (int_online) {
+    ist8310_read(&ist);
+  }
+
+  float prio = param_get(PARAM_CAL_MAG_PRIO);
+  float rot  = param_get(PARAM_CAL_MAG_ROT);
+  bool m0_en = (param_get(PARAM_CAL_MAG0_EN) >= 0.5f);
+  bool m1_en = (param_get(PARAM_CAL_MAG1_EN) >= 0.5f);
+
+  chprintf(chp, "\r\n---------------- Pixhawk 2.4.8 Dual Magnetometer Status ----------------\r\n");
+  chprintf(chp, "  CONFIG [QGC]    : CAL_MAG_PRIO=%.0f (%s), ROT=%.0f, MAG0_EN=%d, MAG1_EN=%d\r\n",
+           prio, (prio == 1.0f) ? "Force Ext HMC5883L" : (prio == 2.0f) ? "Force Int IST8310" : "Auto Fallback",
+           rot, m0_en ? 1 : 0, m1_en ? 1 : 0);
+
+  bool active_is_ext = false;
+  bool active_is_int = false;
+  if (prio == 1.0f) {
+    if (m0_en && ext_online && hmc.healthy) active_is_ext = true;
+  } else if (prio == 2.0f) {
+    if (m1_en && int_online && ist.healthy) active_is_int = true;
+  } else {
+    if (m0_en && ext_online && hmc.healthy) active_is_ext = true;
+    else if (m1_en && int_online && ist.healthy) active_is_int = true;
+  }
+
+  if (active_is_ext) {
+    chprintf(chp, "  ACTIVE COMPASS  : [1] EXTERNAL HMC5883L (GPS Mast @ I2C1) - SELECTED BY PARAM\r\n");
+  } else if (active_is_int) {
+    chprintf(chp, "  ACTIVE COMPASS  : [2] INTERNAL IST8310 (Onboard @ I2C2) - SELECTED BY PARAM\r\n");
+  } else {
+    chprintf(chp, "  ACTIVE COMPASS  : NONE (Selected magnetometer disabled or offline)\r\n");
+  }
+
+  chprintf(chp, "\r\n  [1] External HMC5883L (I2C1 - PB8/PB9, Addr 0x1E):\r\n");
+  chprintf(chp, "      Status       : %s\r\n", ext_online ? "ONLINE (Healthy)" : "OFFLINE");
+  chprintf(chp, "      ID Regs      : '%c','%c','%c' (0x%02X, 0x%02X, 0x%02X)\r\n",
+           hmc_diag->id_a, hmc_diag->id_b, hmc_diag->id_c,
+           hmc_diag->id_a, hmc_diag->id_b, hmc_diag->id_c);
+  if (ext_online) {
+    float total_g = sqrtf(hmc.mag_gauss[0]*hmc.mag_gauss[0] + hmc.mag_gauss[1]*hmc.mag_gauss[1] + hmc.mag_gauss[2]*hmc.mag_gauss[2]);
+    chprintf(chp, "      Field Gauss  : X=%+6.3f, Y=%+6.3f, Z=%+6.3f Gauss (Norm: %5.3f G)\r\n",
+             hmc.mag_gauss[0], hmc.mag_gauss[1], hmc.mag_gauss[2], total_g);
+    chprintf(chp, "      Field uT     : X=%+6.1f, Y=%+6.1f, Z=%+6.1f uT\r\n",
+             hmc.mag_uT[0], hmc.mag_uT[1], hmc.mag_uT[2]);
+    chprintf(chp, "      Heading (Yaw): %5.1f deg (%s)\r\n",
+             hmc.heading_deg, cli_get_heading_dir(hmc.heading_deg));
+    chprintf(chp, "      Samples      : %lu | Read Errors: %lu\r\n",
+             (unsigned long)hmc.sample_count, (unsigned long)hmc_diag->read_err_count);
+  }
+
+  chprintf(chp, "\r\n  [2] Internal IST8310 (I2C2 - PB10/PB11, Addr 0x0E):\r\n");
+  chprintf(chp, "      Status       : %s\r\n", int_online ? "ONLINE (Standby/Backup)" : "OFFLINE");
+  chprintf(chp, "      Device ID    : 0x%02X\r\n", (unsigned int)ist8310_get_device_id());
+  if (int_online) {
+    float heading_rad = atan2f(-ist.mag_gauss[1], ist.mag_gauss[0]);
+    float heading_deg = heading_rad * (180.0f / 3.1415926535f);
+    if (heading_deg < 0.0f) heading_deg += 360.0f;
+    float total_g = sqrtf(ist.mag_gauss[0]*ist.mag_gauss[0] + ist.mag_gauss[1]*ist.mag_gauss[1] + ist.mag_gauss[2]*ist.mag_gauss[2]);
+    chprintf(chp, "      Field Gauss  : X=%+6.3f, Y=%+6.3f, Z=%+6.3f Gauss (Norm: %5.3f G)\r\n",
+             ist.mag_gauss[0], ist.mag_gauss[1], ist.mag_gauss[2], total_g);
+    chprintf(chp, "      Heading (Yaw): %5.1f deg (%s)\r\n",
+             heading_deg, cli_get_heading_dir(heading_deg));
+    chprintf(chp, "      Samples      : %lu\r\n", (unsigned long)ist8310_get_sample_count());
+  }
+  chprintf(chp, "------------------------------------------------------------------------\r\n\r\n");
+}
+
+static void cmd_i2c_scan(BaseSequentialStream *chp, char *arg) {
+  uint8_t bus = 0;
+  if (arg != NULL) {
+    if (strcmp(arg, "1") == 0 || strcasecmp(arg, "ext") == 0) {
+      bus = 1;
+    } else if (strcmp(arg, "2") == 0 || strcasecmp(arg, "int") == 0) {
+      bus = 2;
+    }
+  }
+  i2c_bus_scan_and_print(chp, bus);
 }
 
 static void execute_command(char *cmd) {
@@ -702,8 +1140,16 @@ static void execute_command(char *cmd) {
     cmd_log_delete(chp, arg);
   } else if (strcasecmp(cmd, "boot_info") == 0) {
     cmd_boot_info(chp);
-  } else if (strcasecmp(cmd, "param_list") == 0) {
+  } else if (strcasecmp(cmd, "param_list") == 0 || strcasecmp(cmd, "params") == 0) {
     cmd_param_list(chp);
+  } else if (strcasecmp(cmd, "param_get") == 0) {
+    cmd_param_get(chp, arg);
+  } else if (strcasecmp(cmd, "param_set") == 0) {
+    cmd_param_set(chp, arg);
+  } else if (strcasecmp(cmd, "param_save") == 0) {
+    cmd_param_save(chp);
+  } else if (strcasecmp(cmd, "param_reset") == 0) {
+    cmd_param_reset(chp);
   } else if (strcasecmp(cmd, "io_info") == 0 || strcasecmp(cmd, "io") == 0) {
     cmd_io_info(chp);
   } else if (strcasecmp(cmd, "safety_on") == 0) {
@@ -712,8 +1158,18 @@ static void execute_command(char *cmd) {
     cmd_safety_off(chp);
   } else if (strcasecmp(cmd, "aux_test") == 0) {
     cmd_aux_test(chp, arg);
+  } else if (strcasecmp(cmd, "aux_set") == 0) {
+    cmd_aux_set(chp, arg);
   } else if (strcasecmp(cmd, "main_test") == 0) {
     cmd_main_test(chp, arg);
+  } else if (strcasecmp(cmd, "main_set") == 0) {
+    cmd_main_set(chp, arg);
+  } else if (strcasecmp(cmd, "esc_cal") == 0 || strcasecmp(cmd, "esc_calibrate") == 0) {
+    cmd_esc_cal(chp, arg);
+  } else if (strcasecmp(cmd, "i2c_scan") == 0 || strcasecmp(cmd, "i2c") == 0 || strcasecmp(cmd, "i2cscan") == 0) {
+    cmd_i2c_scan(chp, arg);
+  } else if (strcasecmp(cmd, "mag_info") == 0 || strcasecmp(cmd, "mag") == 0 || strcasecmp(cmd, "compass") == 0) {
+    cmd_mag_info(chp);
   } else if (strcasecmp(cmd, "reboot") == 0) {
     cmd_reboot(chp);
   } else if (strcasecmp(cmd, "telem_info") == 0 || strcasecmp(cmd, "telem") == 0) {
@@ -746,6 +1202,26 @@ static void execute_command(char *cmd) {
 }
 
 void cli_poll(void) {
+  /* Expire active motor bench test pulses after 3000ms (non-blocking) */
+  for (uint8_t i = 0; i < 6; i++) {
+    if (aux_test_timers[i].active && chVTTimeElapsedSinceX(aux_test_timers[i].start_time) >= TIME_MS2I(3000)) {
+      aux_test_timers[i].active = false;
+      pwm_aux_set_pulse(i + 1, 900);
+      if (SDU1.config->usbp->state == USB_ACTIVE) {
+        chprintf((BaseSequentialStream *)&SDU1, "[AUX TEST] Finished! AUX%d disarmed to 900 us.\r\n", i + 1);
+      }
+    }
+  }
+  for (uint8_t i = 0; i < 8; i++) {
+    if (main_test_timers[i].active && chVTTimeElapsedSinceX(main_test_timers[i].start_time) >= TIME_MS2I(3000)) {
+      main_test_timers[i].active = false;
+      px4io_set_channel(i + 1, 900);
+      if (SDU1.config->usbp->state == USB_ACTIVE) {
+        chprintf((BaseSequentialStream *)&SDU1, "[MAIN TEST] Finished! MAIN%d disarmed to 900 us.\r\n", i + 1);
+      }
+    }
+  }
+
   if (SDU1.config->usbp->state != USB_ACTIVE) {
     return;
   }

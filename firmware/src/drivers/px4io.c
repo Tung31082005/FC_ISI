@@ -185,13 +185,44 @@ bool px4io_write_registers(uint8_t page, uint8_t offset, uint8_t count, const ui
  * Force Safety State
  */
 bool px4io_force_safety_off(void) {
+  /* 1. Try method A: Override safety via ARMING register */
+  uint16_t arming = PX4IO_ARMING_IO_ARM_OK | PX4IO_ARMING_FMU_ARMED | PX4IO_ARMING_SAFETY_DISABLE_OFF;
+  bool ok1 = px4io_write_registers(PX4IO_PAGE_SETUP, PX4IO_P_SETUP_ARMING, 1, &arming);
+
+  /* 2. Try method B: Force safety off via dedicated register offset with magic */
   uint16_t magic = PX4IO_FORCE_SAFETY_MAGIC;
-  return px4io_write_registers(PX4IO_PAGE_SETUP, PX4IO_P_SETUP_FORCE_SAFETY_OFF, 1, &magic);
+  bool ok2 = px4io_write_registers(PX4IO_PAGE_SETUP, PX4IO_P_SETUP_FORCE_SAFETY_OFF, 1, &magic);
+
+  if (ok1 || ok2) {
+    chMtxLock(&io_mutex);
+    io_status.safety_off = true;
+    io_status.armed = true;
+    chMtxUnlock(&io_mutex);
+    is_armed = true;
+    return true;
+  }
+  return false;
 }
 
 bool px4io_force_safety_on(void) {
+  /* 1. Try method A: Lock safety via ARMING register */
+  uint16_t arming = PX4IO_ARMING_SAFETY_DISABLE_ON;
+  bool ok1 = px4io_write_registers(PX4IO_PAGE_SETUP, PX4IO_P_SETUP_ARMING, 1, &arming);
+
+  /* 2. Try method B: Force safety on via dedicated register offset with magic */
   uint16_t magic = PX4IO_FORCE_SAFETY_MAGIC;
-  return px4io_write_registers(PX4IO_PAGE_SETUP, PX4IO_P_SETUP_FORCE_SAFETY_ON, 1, &magic);
+  bool ok2 = px4io_write_registers(PX4IO_PAGE_SETUP, PX4IO_P_SETUP_FORCE_SAFETY_ON, 1, &magic);
+
+  if (ok1 || ok2) {
+    chMtxLock(&io_mutex);
+    io_status.safety_off = false;
+    io_status.armed = false;
+    chMtxUnlock(&io_mutex);
+    is_armed = false;
+    px4io_disarm_all();
+    return true;
+  }
+  return false;
 }
 
 /*

@@ -51,6 +51,10 @@
   - `test_concurrency_simulation.py`: Bộ kiểm thử mô phỏng đa luồng tải cao, xung đột bus SPI/I2C, DMA và Deadlock.
 - `docs/`: Tài liệu báo cáo nghiên cứu và 22 nguồn học liệu từ NotebookLM.
 - `scripts/`: Các script mô phỏng thuật toán không gian (Quaternion, Dynamics, Mahony AHRS, Cascaded PID).
+- `gcs/`: Trạm mặt đất hiệu năng cao Aero-Rust GCS (viết bằng Rust + eframe/egui 60FPS) thay thế hoàn toàn bản Web cũ:
+  - Hiển thị CAD Airframe 2D/3D, Artificial Horizon PFD, La bàn Compass Rose, bộ lọc vi sai thời gian thực.
+  - Tích hợp Motor Bench Test Panel và ESC Calibration Wizard chuẩn QGroundControl.
+  - Tích hợp Interactive CLI Terminal Shell kết nối trực tiếp Pixhawk 2.4.8 qua USB CDC-ACM.
 
 ---
 
@@ -134,6 +138,11 @@
 - [x] Xây dựng bộ giải mã tín hiệu tay điều khiển RC IN qua chip phụ PX4IO (`rc_input.h/.c`) hỗ trợ chuẩn hóa stick [-1.0, 1.0], deadband +/-20us, switch 3 vị trí, phát hiện mất sóng failsafe timeout 500ms và lệnh CLI `rc_info`.
 - [x] Xây dựng driver giám sát pin và nguồn điện POWER qua ADC1 DMA2 (`battery.h/.c`) trên PA2 (Volt), PA3 (Current), PA4 (5V Rail), xác thực phần cứng qua chân PB5 (LTC4417 !VDD_BRICK_VALID) chống điện áp ảo khi cắm cáp USB, tự động nhận diện cell LiPo (2S-6S), tính SoC %, đếm dung lượng tiêu thụ Coulomb counter (mAh) và lệnh CLI `batt_info`.
 - [x] Xây dựng driver định vị vệ tinh GPS/GNSS trên UART4 (SD4 @ PA0/PA1) trên nhánh `feat/gps_driver` hỗ trợ đồng thời giải mã UBX binary (NAV-PVT, POSLLH, STATUS) & NMEA-0183 ASCII (GGA, RMC), tự động dò baud rate (38400/9600/115200) và lệnh CLI `gps_info`.
+- [x] Kích hoạt bus phần cứng I2C1 ngoại vi (`PB8/PB9`) và xây dựng công cụ I2C Auto-Scanner (`src/drivers/i2c_bus.h/.c`) quét tự động các thiết bị I2C ngoại vi (La bàn GPS QMC5883L/HMC5883L/IST8310) qua lệnh CLI `i2c_scan`.
+- [x] Xây dựng driver la bàn ngoài Honeywell HMC5883L trên bus I2C1 ngoại vi (`hmc5883l.h/.c`), tích hợp kiến trúc Dual-Magnetometer: hỗ trợ la bàn ngoài làm Primary Compass chống nhiễu từ động cơ và dự phòng IST8310 nội bộ, lệnh CLI `mag_info`.
+- [x] Xây dựng hệ thống cấu hình tham số theo phong cách QGroundControl (`QGC Parameters Form`):
+  - Firmware (`param_mgr.h/.c`, `cli.c`, `main.c`): Mở rộng bảng tham số với cấu hình la bàn thủ công (`CAL_MAG_PRIO`, `CAL_MAG_ROT`, `CAL_MAG0_EN`, `CAL_MAG1_EN`, `CAL_MAG0_XOFF`..`ZOFF`), bổ sung bộ lệnh CLI `param_get`, `param_set`, `param_reset`, xuất định dạng nhãn máy `[PARAM_VAL]`, xóa bỏ ép cứng tự động để tuân thủ 100% tham số người dùng chọn từ FRAM.
+  - Aero-Rust GCS (`gcs/src/param.rs`, `ui/param_view.rs`, `ui/app.rs`): Xây dựng giao diện Tab 4 `PRM` chuẩn QGC gồm cây danh mục (`All`, `Sensors / Compass`, `Attitude PID`, `Rate PID`, `Safety & Battery`), thanh tìm kiếm thời gian thực, ComboBox dropdown cho enum/boolean, ô nhập số kèm nút `Set` / `Default`, các nút `🔄 Refresh from FC`, `💾 Save to FRAM`, `⟲ Defaults`, và tích hợp lối tắt từ ngăn kéo `CFG`.
 - [x] Xây dựng driver còi báo hiệu Piezo Buzzer / Alarm trên `PA15` (`TIM2_CH1` PWM @ 1MHz) kết hợp luồng nền bất đồng bộ `BuzzerThread` (`src/drivers/buzzer.h/.c`) và giải phóng `TIM2` bằng cách chuyển System Timer ChibiOS sang `TIM5`.
 - [x] Xây dựng module Giám sát An toàn & Arming Supervisor (`src/safety/safety.h/.c` - Tầng 5) tích hợp công tắc an toàn vật lý PX4IO PB5/PB13 qua USART6, cần gạt RC CH5, 5 chốt chặn Pre-Arm checks (Safety Switch, IMU health, RC link, Throttle min, Battery), cơ chế tự động Failsafe khi mất sóng RC và đồng bộ trạng thái trực quan với RGB LED & Còi Buzzer.
 - [x] Rà soát an toàn tĩnh 21 file mã nguồn (`firmware_safety_audit.md`) và kiểm định xung đột đa luồng 100% không deadlock (`test_concurrency_simulation.py`). Sửa 7 lỗi rủi ro (giải phóng mutex bus SPI1 MPU6000, kiểm tra reply code PX4IO, telemetry độc lập USB, ngưỡng 2S LiPo, phòng vệ UB unpack UBX, timeout ghi Blackbox chống nghẽn ring buffer).

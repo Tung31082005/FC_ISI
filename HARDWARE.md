@@ -133,7 +133,8 @@ TẦNG 2: DRIVER NGOẠI VI & CẢM BIẾN (Hardware Drivers)    ── [100% HO
   ├── PX4IO STM32F100 8CH MAIN & 16CH RC IN (USART6)   ── [OK]
   ├── Dual Telemetry Ports TELEM1 & TELEM2 (UART2/3)   ── [OK]
   ├── Battery & Power Module Monitor (ADC1 DMA PA2-4)  ── [OK]
-  └── GPS / GNSS Receiver Decoder (UART4 UBX/NMEA 5Hz) ── [OK]
+  ├── GPS / GNSS Receiver Decoder (UART4 UBX/NMEA 5Hz) ── [OK]
+  └── Dual I2C Bus & Auto-Scanner (I2C1 Ext & I2C2 Int)── [OK]
 
 TẦNG 3: LỌC SỐ & ƯỚC LƯỢNG TRẠNG THÁI (AHRS & Fusion)   ── [ĐANG BẮT ĐẦU]
   ├── Mahony AHRS Quaternion 4D (@ 400Hz)              ── [⏳ BƯỚC TIẾP THEO]

@@ -52,6 +52,8 @@
 #define GPIOA_ALARM                 15U
 
 #define GPIOB_VDD_BRICK_VALID       5U
+#define GPIOB_I2C1_SCL              8U
+#define GPIOB_I2C1_SDA              9U
 #define GPIOB_I2C2_SCL              10U
 #define GPIOB_I2C2_SDA              11U
 #define GPIOB_SPI2_SCK              13U
@@ -109,6 +111,8 @@
 #define LINE_OTG_FS_VBUS            PAL_LINE(GPIOA, GPIOA_OTG_FS_VBUS)
 #define LINE_ALARM                  PAL_LINE(GPIOA, GPIOA_ALARM)
 #define LINE_VDD_BRICK_VALID        PAL_LINE(GPIOB, GPIOB_VDD_BRICK_VALID)
+#define LINE_I2C1_SCL               PAL_LINE(GPIOB, GPIOB_I2C1_SCL)
+#define LINE_I2C1_SDA               PAL_LINE(GPIOB, GPIOB_I2C1_SDA)
 #define LINE_I2C2_SCL               PAL_LINE(GPIOB, GPIOB_I2C2_SCL)
 #define LINE_I2C2_SDA               PAL_LINE(GPIOB, GPIOB_I2C2_SDA)
 
@@ -235,27 +239,37 @@
 
 /*
  * GPIOB setup:
- * PB10 - I2C2_SCL  (Alternate 4, Open-Drain, Pull-up)
- * PB11 - I2C2_SDA  (Alternate 4, Open-Drain, Pull-up)
+ * PB8  - I2C1_SCL  (Alternate 4, Open-Drain, Pull-up) - External GPS/I2C Port
+ * PB9  - I2C1_SDA  (Alternate 4, Open-Drain, Pull-up) - External GPS/I2C Port
+ * PB10 - I2C2_SCL  (Alternate 4, Open-Drain, Pull-up) - Internal Sensors (IST8310, TCA62724)
+ * PB11 - I2C2_SDA  (Alternate 4, Open-Drain, Pull-up) - Internal Sensors (IST8310, TCA62724)
  * PB13 - SPI2_SCK  (Alternate 5, Push-Pull, High-Speed)
  * PB14 - SPI2_MISO (Alternate 5, Pull-up, High-Speed)
  * PB15 - SPI2_MOSI (Alternate 5, Push-Pull, High-Speed)
  */
-#define VAL_GPIOB_MODER             (PIN_MODE_ALTERNATE(10) | \
+#define VAL_GPIOB_MODER             (PIN_MODE_ALTERNATE(8) | \
+                                     PIN_MODE_ALTERNATE(9) | \
+                                     PIN_MODE_ALTERNATE(10) | \
                                      PIN_MODE_ALTERNATE(11) | \
                                      PIN_MODE_ALTERNATE(13) | \
                                      PIN_MODE_ALTERNATE(14) | \
                                      PIN_MODE_ALTERNATE(15))
-#define VAL_GPIOB_OTYPER            (PIN_OTYPE_OPENDRAIN(10) | \
+#define VAL_GPIOB_OTYPER            (PIN_OTYPE_OPENDRAIN(8) | \
+                                     PIN_OTYPE_OPENDRAIN(9) | \
+                                     PIN_OTYPE_OPENDRAIN(10) | \
                                      PIN_OTYPE_OPENDRAIN(11))
 #define VAL_GPIOB_OSPEEDR           0xFFFFFFFF
 #define VAL_GPIOB_PUPDR             (PIN_PUPDR_PULLUP(5) | \
+                                     PIN_PUPDR_PULLUP(8) | \
+                                     PIN_PUPDR_PULLUP(9) | \
                                      PIN_PUPDR_PULLUP(10) | \
                                      PIN_PUPDR_PULLUP(11) | \
                                      PIN_PUPDR_PULLUP(14))
 #define VAL_GPIOB_ODR               0x00000000
 #define VAL_GPIOB_AFRL              0x00000000
-#define VAL_GPIOB_AFRH              (PIN_AFIO_AF(10, 4) | \
+#define VAL_GPIOB_AFRH              (PIN_AFIO_AF(8, 4) | \
+                                     PIN_AFIO_AF(9, 4) | \
+                                     PIN_AFIO_AF(10, 4) | \
                                      PIN_AFIO_AF(11, 4) | \
                                      PIN_AFIO_AF(13, 5) | \
                                      PIN_AFIO_AF(14, 5) | \

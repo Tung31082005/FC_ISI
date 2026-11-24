@@ -2,7 +2,8 @@
  * @file    cli.h
  * @brief   Mini-CLI Command Handler over USB CDC for Pixhawk 2.4.8.
  * @details Implements interactive shell commands for MicroSD inspection,
- *          log file listing, deletion, and fast binary file downloading over USB.
+ *          log file listing, deletion, actuator testing, parameter management,
+ *          and telemetry over USB.
  */
 
 #ifndef CLI_H

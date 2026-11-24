@@ -97,6 +97,15 @@ typedef enum {
   PARAM_BAT_CRIT_VOLT,
   PARAM_RC_DEADBAND,
 
+  /* Compass / Magnetometer Configuration (QGC Style) */
+  PARAM_CAL_MAG_PRIO,       /* 1=Ext HMC5883L (Primary), 2=Int IST8310 (Secondary), 0=Auto */
+  PARAM_CAL_MAG_ROT,        /* Rotation: 0=NONE, 1=ROLL_180 (GPS Mast), 2=ROLL_180_YAW_90, 3=YAW_90, 4=YAW_180, 5=YAW_270 */
+  PARAM_CAL_MAG0_EN,        /* Mag 0 (External HMC5883L) Enable: 1=Enabled, 0=Disabled */
+  PARAM_CAL_MAG1_EN,        /* Mag 1 (Internal IST8310) Enable: 1=Enabled, 0=Disabled */
+  PARAM_CAL_MAG0_XOFF,      /* Mag 0 Hard-Iron X offset [Gauss] */
+  PARAM_CAL_MAG0_YOFF,      /* Mag 0 Hard-Iron Y offset [Gauss] */
+  PARAM_CAL_MAG0_ZOFF,      /* Mag 0 Hard-Iron Z offset [Gauss] */
+
   PARAM_COUNT
 } param_id_t;
 
@@ -165,6 +174,17 @@ bool param_save_calib(const param_calib_t *calib);
  * @brief   Get parameter name string by ID.
  */
 const char* param_get_name(param_id_t id);
+
+/**
+ * @brief   Find parameter ID by string name (case-insensitive).
+ * @return  param_id_t (>=0) if found, -1 if unknown.
+ */
+int param_find_by_name(const char *name);
+
+/**
+ * @brief   Get read-only pointer to in-RAM parameter entry descriptor.
+ */
+const param_entry_t* param_get_entry(param_id_t id);
 
 #ifdef __cplusplus
 }

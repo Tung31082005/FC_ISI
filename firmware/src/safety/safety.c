@@ -158,8 +158,10 @@ bool safety_force_arm(void) {
   safety_status.is_armed = true;
   safety_status.state = SAFETY_STATE_ARMED;
   safety_status.last_prearm_error = PREARM_OK;
+  safety_status.safety_switch_off = true;
   arm_start_ms = (uint32_t)(hrt_micros() / 1000ULL);
 
+  px4io_force_safety_off();
   px4io_arm();
   buzzer_play_tune(BUZZER_TUNE_ARMED);
   rgbled_set_status(RGBLED_STATUS_ARMED);
