@@ -137,6 +137,40 @@ void quat_from_euler(quaternion_t *q, float roll, float pitch, float yaw) {
   quat_normalize(q);
 }
 
+void quat_from_dcm(quaternion_t *q, const float R[3][3]) {
+  float tr = R[0][0] + R[1][1] + R[2][2];
+  if (tr > 0.0f) {
+    float s = sqrtf(tr + 1.0f) * 2.0f; /* s = 4 * q0 */
+    float inv_s = 1.0f / s;
+    q->q0 = 0.25f * s;
+    q->q1 = (R[2][1] - R[1][2]) * inv_s;
+    q->q2 = (R[0][2] - R[2][0]) * inv_s;
+    q->q3 = (R[1][0] - R[0][1]) * inv_s;
+  } else if ((R[0][0] > R[1][1]) && (R[0][0] > R[2][2])) {
+    float s = sqrtf(1.0f + R[0][0] - R[1][1] - R[2][2]) * 2.0f; /* s = 4 * q1 */
+    float inv_s = 1.0f / s;
+    q->q0 = (R[2][1] - R[1][2]) * inv_s;
+    q->q1 = 0.25f * s;
+    q->q2 = (R[0][1] + R[1][0]) * inv_s;
+    q->q3 = (R[0][2] + R[2][0]) * inv_s;
+  } else if (R[1][1] > R[2][2]) {
+    float s = sqrtf(1.0f + R[1][1] - R[0][0] - R[2][2]) * 2.0f; /* s = 4 * q2 */
+    float inv_s = 1.0f / s;
+    q->q0 = (R[0][2] - R[2][0]) * inv_s;
+    q->q1 = (R[0][1] + R[1][0]) * inv_s;
+    q->q2 = 0.25f * s;
+    q->q3 = (R[1][2] + R[2][1]) * inv_s;
+  } else {
+    float s = sqrtf(1.0f + R[2][2] - R[0][0] - R[1][1]) * 2.0f; /* s = 4 * q3 */
+    float inv_s = 1.0f / s;
+    q->q0 = (R[1][0] - R[0][1]) * inv_s;
+    q->q1 = (R[0][2] + R[2][0]) * inv_s;
+    q->q2 = (R[1][2] + R[2][1]) * inv_s;
+    q->q3 = 0.25f * s;
+  }
+  quat_normalize(q);
+}
+
 void quat_to_dcm(const quaternion_t *q, float R[3][3]) {
   float q0q0 = q->q0 * q->q0;
   float q1q1 = q->q1 * q->q1;

@@ -110,6 +110,14 @@ void quat_to_euler(const quaternion_t *q, float *roll, float *pitch, float *yaw)
 void quat_from_euler(quaternion_t *q, float roll, float pitch, float yaw);
 
 /**
+ * @brief Construct a unit quaternion from Direction Cosine Matrix (DCM).
+ *        Uses Shepperd's algorithm to avoid numerical division by zero.
+ * @param[out] q Resulting unit quaternion.
+ * @param[in]  R 3x3 rotation matrix (row-major: R[row][col], Body to NED).
+ */
+void quat_from_dcm(quaternion_t *q, const float R[3][3]);
+
+/**
  * @brief Construct Direction Cosine Matrix (DCM) from unit quaternion.
  *        Transforms vectors from Body FRD frame to Earth NED frame: v_ned = R * v_body.
  * @param[in]  q Input unit quaternion.

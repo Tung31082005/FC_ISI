@@ -21,6 +21,13 @@ static volatile uint32_t g_seqlock = 0;
 static bool           g_initialized = false;
 static uint32_t       g_update_count = 0;
 
+/* Magnetometer Zero-Order Hold (ZOH) State across 1000Hz IMU frames */
+static float          g_mag_ex = 0.0f;
+static float          g_mag_ey = 0.0f;
+static float          g_mag_ez = 0.0f;
+static float          g_mag_w  = 0.0f;
+static bool           g_mag_anomaly = false;
+
 /* Lock-Free Seqlock Helpers */
 static inline void seqlock_write_begin(void) {
   g_seqlock++;
@@ -42,6 +49,10 @@ void mahony_ahrs_init(const ahrs_config_t *config) {
     g_config.bias_max_rads         = 0.035f;   /* Clamp to ~2.0 deg/s */
     g_config.rate_gate_limit_rads  = 0.175f;   /* 10 deg/s threshold (PX4 match) */
     g_config.accel_gate_norm       = 0.12f;    /* 12% gravity window */
+    g_config.kp_mag                = 0.20f;    /* Proportional feedback gain for mag */
+    g_config.ki_mag                = 0.01f;    /* Integral bias learning gain for mag */
+    g_config.mag_nominal_gauss     = 0.44f;    /* Nominal Earth magnetic field in Gauss */
+    g_config.mag_gate_norm         = 0.35f;    /* 35% magnetic field anomaly window */
   }
 
   mahony_ahrs_reset();
@@ -57,6 +68,12 @@ void mahony_ahrs_reset(void) {
   g_gyro_bias[0] = 0.0f;
   g_gyro_bias[1] = 0.0f;
   g_gyro_bias[2] = 0.0f;
+
+  g_mag_ex = 0.0f;
+  g_mag_ey = 0.0f;
+  g_mag_ez = 0.0f;
+  g_mag_w  = 0.0f;
+  g_mag_anomaly = false;
 
   memset(&g_ahrs_state, 0, sizeof(g_ahrs_state));
   g_ahrs_state.q = g_q;
@@ -93,6 +110,86 @@ void mahony_ahrs_init_from_accel(float ax, float ay, float az, float initial_yaw
   g_ahrs_state.yaw_deg   = g_ahrs_state.euler.yaw * RAD_TO_DEG_F;
   g_ahrs_state.converged = true;
   seqlock_write_end();
+}
+
+bool mahony_ahrs_init_from_accel_mag(float ax, float ay, float az,
+                                    float mx, float my, float mz) {
+  float a_sq = ax * ax + ay * ay + az * az;
+  float m_sq = mx * mx + my * my + mz * mz;
+
+  /* Check for physical sensor vector validity */
+  if (a_sq < 1.0f || m_sq < 1e-4f) {
+    mahony_ahrs_init_from_accel(ax, ay, az, 0.0f);
+    return false;
+  }
+
+  float inv_a = inv_sqrtf(a_sq);
+  float inv_m = inv_sqrtf(m_sq);
+
+  /* Body observation vectors:
+   * b1 = specific force reaction unit vector (opposite to gravity) */
+  float b1[3] = {ax * inv_a, ay * inv_a, az * inv_a};
+  float b2[3] = {mx * inv_m, my * inv_m, mz * inv_m};
+
+  /* Orthonormal TRIAD basis in Body frame:
+   * w1 = b1 (Unit vector of specific force reaction) */
+  float w1[3] = {b1[0], b1[1], b1[2]};
+
+  /* w2 = normalize(w1 x b2) (Points West in body frame) */
+  float w2_raw[3] = {
+    w1[1] * b2[2] - w1[2] * b2[1],
+    w1[2] * b2[0] - w1[0] * b2[2],
+    w1[0] * b2[1] - w1[1] * b2[0]
+  };
+  float w2_sq = w2_raw[0] * w2_raw[0] + w2_raw[1] * w2_raw[1] + w2_raw[2] * w2_raw[2];
+  float w2[3];
+  if (w2_sq < 1e-6f) {
+    /* Degenerate case: Mag field parallel to gravity (near magnetic poles) */
+    w2[0] = 0.0f;
+    w2[1] = -1.0f;
+    w2[2] = 0.0f;
+  } else {
+    float inv_w2 = inv_sqrtf(w2_sq);
+    w2[0] = w2_raw[0] * inv_w2;
+    w2[1] = w2_raw[1] * inv_w2;
+    w2[2] = w2_raw[2] * inv_w2;
+  }
+
+  /* w3 = w1 x w2 (Completes right-handed triad, points South) */
+  float w3[3] = {
+    w1[1] * w2[2] - w1[2] * w2[1],
+    w1[2] * w2[0] - w1[0] * w2[2],
+    w1[0] * w2[1] - w1[1] * w2[0]
+  };
+
+  /* In Earth NED frame, the exact corresponding triad is:
+   * r1 = [0, 0, -1]^T (reaction to gravity, Up)
+   * r2 = [cos(dip), 0, sin(dip)]^T (magnetic field)
+   * u1 = r1 = [0, 0, -1]^T
+   * u2 = normalize(u1 x r2) = [0, -1, 0]^T (West)
+   * u3 = u1 x u2 = [-1, 0, 0]^T (South)
+   * Therefore: M_ref = [u1, u2, u3] = [[0, 0, -1], [0, -1, 0], [-1, 0, 0]]
+   * And R (Body to NED) = M_ref * M_obs^T = [-w3, -w2, -w1]^T */
+  float R[3][3] = {
+    {-w3[0], -w3[1], -w3[2]},
+    {-w2[0], -w2[1], -w2[2]},
+    {-w1[0], -w1[1], -w1[2]}
+  };
+
+  seqlock_write_begin();
+  quat_from_dcm(&g_q, R);
+  quat_normalize(&g_q);
+  g_last_valid_q = g_q;
+
+  g_ahrs_state.q = g_q;
+  quat_to_euler(&g_q, &g_ahrs_state.euler.roll, &g_ahrs_state.euler.pitch, &g_ahrs_state.euler.yaw);
+  g_ahrs_state.roll_deg  = g_ahrs_state.euler.roll * RAD_TO_DEG_F;
+  g_ahrs_state.pitch_deg = g_ahrs_state.euler.pitch * RAD_TO_DEG_F;
+  g_ahrs_state.yaw_deg   = g_ahrs_state.euler.yaw * RAD_TO_DEG_F;
+  g_ahrs_state.converged = true;
+  seqlock_write_end();
+
+  return true;
 }
 
 void mahony_ahrs_update_imu(float gx, float gy, float gz,
@@ -159,23 +256,29 @@ void mahony_ahrs_update_imu(float gx, float gy, float gz,
     if (w_a > 0.2f && omega_sq < bias_rate_limit_sq) {
       g_gyro_bias[0] -= g_config.ki * ex * dt;
       g_gyro_bias[1] -= g_config.ki * ey * dt;
-      g_gyro_bias[2] -= g_config.ki * ez * dt;
+    }
 
-      /* Clamp bias magnitude */
-      float b_mag = sqrtf(sq(g_gyro_bias[0]) + sq(g_gyro_bias[1]) + sq(g_gyro_bias[2]));
-      if (b_mag > g_config.bias_max_rads) {
-        float b_scale = g_config.bias_max_rads / b_mag;
-        g_gyro_bias[0] *= b_scale;
-        g_gyro_bias[1] *= b_scale;
-        g_gyro_bias[2] *= b_scale;
-      }
+    /* Z-gyro bias learned from Mag Heading Error when available, or Accel if no mag */
+    if (g_mag_w > 0.2f && omega_sq < bias_rate_limit_sq) {
+      g_gyro_bias[2] -= g_config.ki_mag * g_mag_ez * dt;
+    } else if (w_a > 0.2f && omega_sq < bias_rate_limit_sq) {
+      g_gyro_bias[2] -= g_config.ki * ez * dt;
+    }
+
+    /* Clamp bias magnitude */
+    float b_mag = sqrtf(sq(g_gyro_bias[0]) + sq(g_gyro_bias[1]) + sq(g_gyro_bias[2]));
+    if (b_mag > g_config.bias_max_rads) {
+      float b_scale = g_config.bias_max_rads / b_mag;
+      g_gyro_bias[0] *= b_scale;
+      g_gyro_bias[1] *= b_scale;
+      g_gyro_bias[2] *= b_scale;
     }
   }
 
   /* 3. Correct Angular Velocity with Feedback and Bias */
-  float wx_corr = gx - g_gyro_bias[0] + (w_a * g_config.kp * ex);
-  float wy_corr = gy - g_gyro_bias[1] + (w_a * g_config.kp * ey);
-  float wz_corr = gz - g_gyro_bias[2] + (w_a * g_config.kp * ez);
+  float wx_corr = gx - g_gyro_bias[0] + (w_a * g_config.kp * ex) + (g_mag_w * g_config.kp_mag * g_mag_ex);
+  float wy_corr = gy - g_gyro_bias[1] + (w_a * g_config.kp * ey) + (g_mag_w * g_config.kp_mag * g_mag_ey);
+  float wz_corr = gz - g_gyro_bias[2] + (w_a * g_config.kp * ez) + (g_mag_w * g_config.kp_mag * g_mag_ez);
 
   /* 4. Quaternion 1st-Order Kinematic Integration: q_dot = 0.5 * q (x) omega */
   float half_dt = 0.5f * dt;
@@ -229,6 +332,90 @@ void mahony_ahrs_update_imu(float gx, float gy, float gz,
   g_ahrs_state.anomaly_detected = anomaly;
 
   seqlock_write_end();
+}
+
+bool mahony_ahrs_update_mag(float mx, float my, float mz) {
+  if (!g_initialized) {
+    return false;
+  }
+
+  float m_sq = mx * mx + my * my + mz * mz;
+  if (m_sq < 1e-4f) {
+    g_mag_w = 0.0f;
+    g_mag_ex = 0.0f;
+    g_mag_ey = 0.0f;
+    g_mag_ez = 0.0f;
+    g_mag_anomaly = false;
+    return false;
+  }
+
+  float m_mag = sqrtf(m_sq);
+  float inv_m = 1.0f / m_mag;
+  float mx_n = mx * inv_m;
+  float my_n = my * inv_m;
+  float mz_n = mz * inv_m;
+
+  /* 1. Mag Anomaly Rejection:
+   * Gate field deviation from calibrated Earth magnetic field */
+  float b_ref = (g_config.mag_nominal_gauss > 0.01f) ? g_config.mag_nominal_gauss : 0.44f;
+  float delta_m = fabsf(m_mag - b_ref) / b_ref;
+  if (delta_m > g_config.mag_gate_norm) {
+    g_mag_anomaly = true;
+    g_mag_w = 0.0f;
+    g_mag_ex = 0.0f;
+    g_mag_ey = 0.0f;
+    g_mag_ez = 0.0f;
+    return false;
+  }
+
+  /* Soft quadratic bell weight for magnetic confidence */
+  float mag_norm_ratio = delta_m / g_config.mag_gate_norm;
+  float w_mag_soft = 1.0f - (mag_norm_ratio * mag_norm_ratio);
+  g_mag_w = constrain_float(w_mag_soft, 0.0f, 1.0f);
+  g_mag_anomaly = false;
+
+  /* 2. Rotate normalized body mag vector to Earth NED frame: h = R * m_n */
+  float R[3][3];
+  quat_to_dcm(&g_q, R);
+
+  float hx = R[0][0] * mx_n + R[0][1] * my_n + R[0][2] * mz_n;
+  float hy = R[1][0] * mx_n + R[1][1] * my_n + R[1][2] * mz_n;
+  float hz = R[2][0] * mx_n + R[2][1] * my_n + R[2][2] * mz_n;
+
+  /* 3. Reference magnetic vector in Earth NED: b = [sqrt(hx^2 + hy^2), 0, hz]
+   * Enforces magnetic dip angle projection, discarding horizontal magnetic declination error */
+  float bx_mag = sqrtf(hx * hx + hy * hy);
+  float bz_mag = hz;
+
+  /* 4. Transform reference vector back to Body frame: w = R^T * b */
+  float wx = R[0][0] * bx_mag + R[2][0] * bz_mag;
+  float wy = R[0][1] * bx_mag + R[2][1] * bz_mag;
+  float wz = R[0][2] * bx_mag + R[2][2] * bz_mag;
+
+  /* 5. 3D Cross Product Error in Body frame: e_raw = m_n x w */
+  float raw_ex = my_n * wz - mz_n * wy;
+  float raw_ey = mz_n * wx - mx_n * wz;
+  float raw_ez = mx_n * wy - my_n * wx;
+
+  /* 6. HEADING-ONLY PROJECTION:
+   * Predict body vertical axis (gravity reaction): v_up = [-R[2][0], -R[2][1], -R[2][2]]
+   * Direct projection onto v_up: e_yaw = e_raw . v_up
+   * e_mag = e_yaw * v_up
+   * This mathematically isolates Roll & Pitch from any magnetic distortion! */
+  float q0 = g_q.q0;
+  float q1 = g_q.q1;
+  float q2 = g_q.q2;
+  float q3 = g_q.q3;
+  float vx = 2.0f * (q0 * q2 - q1 * q3);
+  float vy = -2.0f * (q0 * q1 + q2 * q3);
+  float vz = 2.0f * (q1 * q1 + q2 * q2) - 1.0f;
+
+  float e_yaw = raw_ex * vx + raw_ey * vy + raw_ez * vz;
+  g_mag_ex = e_yaw * vx;
+  g_mag_ey = e_yaw * vy;
+  g_mag_ez = e_yaw * vz;
+
+  return true;
 }
 
 void mahony_ahrs_update_yaw(float mag_heading_rad, float mag_weight, float dt) {

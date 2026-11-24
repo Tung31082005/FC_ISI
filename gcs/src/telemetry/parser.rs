@@ -23,10 +23,16 @@ impl TelemetryParser {
         // 1. Parse Rates and Accel: "[1030Hz-IMU|51Hz-Baro|10Hz-Mag] Acc:[+0.05, -0.12, +9.81]"
         Self::parse_header_accel(parts[0], state);
 
+        let mut att_parsed = false;
+
         // Iterate through remaining sections
         for part in &parts[1..] {
             let p = part.trim();
-            if p.starts_with("MS56") {
+            if p.starts_with("ATT:[") {
+                if Self::parse_att(p, state) {
+                    att_parsed = true;
+                }
+            } else if p.starts_with("MS56") {
                 Self::parse_baro(p, state);
             } else if p.starts_with("IST8310:") || p.starts_with("MAG:") || p.starts_with("HMC") {
                 Self::parse_mag_yaw(p, state);
@@ -43,28 +49,22 @@ impl TelemetryParser {
             }
         }
 
-        // Pixhawk 2.4.8 Physical IMU Orientation (Eagle CAD: U505 MPU-6000 rot="R270"):
-        // The MPU-6000 IC is physically soldered rotated 270° counter-clockwise (90° clockwise) on the PCB:
-        //   Body X (Forward) =  Sensor Y  (state.accel_m_s2[1])
-        //   Body Y (Right)   = -Sensor X (-state.accel_m_s2[0])
-        //   Body Z (Down)    =  Sensor Z  (state.accel_m_s2[2])
-        //
-        // Level resting on table: ax_b ≈ 0, ay_b ≈ 0, az_b ≈ -9.81 m/s² (upward reaction = -az_b)
-        // Roll (bank right/left):   roll = atan2(-ay_b, -az_b) = atan2(ax_raw, -az_raw)
-        // Pitch (nose up/down):     pitch = atan2(ax_b, hypot(-az_b, ay_b)) = atan2(ay_raw, hypot(-az_raw, -ax_raw))
-        let ax_raw = state.accel_m_s2[0];
-        let ay_raw = state.accel_m_s2[1];
-        let az_raw = state.accel_m_s2[2];
+        // Fallback: If firmware did not output ATT:[...], estimate coarse roll/pitch from raw Accel
+        if !att_parsed {
+            let ax_raw = state.accel_m_s2[0];
+            let ay_raw = state.accel_m_s2[1];
+            let az_raw = state.accel_m_s2[2];
 
-        let ax_body = ay_raw;
-        let ay_body = -ax_raw;
-        let az_body = az_raw;
+            let ax_body = ay_raw;
+            let ay_body = -ax_raw;
+            let az_body = az_raw;
 
-        if (ax_raw * ax_raw + ay_raw * ay_raw + az_raw * az_raw) > 1.0 {
-            let roll_rad = (-ay_body).atan2(-az_body);
-            let pitch_rad = ax_body.atan2((-az_body).hypot(ay_body));
-            state.roll_deg = roll_rad.to_degrees();
-            state.pitch_deg = pitch_rad.to_degrees();
+            if (ax_raw * ax_raw + ay_raw * ay_raw + az_raw * az_raw) > 1.0 {
+                let roll_rad = (-ay_body).atan2(-az_body);
+                let pitch_rad = ax_body.atan2((-az_body).hypot(ay_body));
+                state.roll_deg = roll_rad.to_degrees();
+                state.pitch_deg = pitch_rad.to_degrees();
+            }
         }
 
         state.last_packet_time = Instant::now();
@@ -136,6 +136,35 @@ impl TelemetryParser {
                 }
             }
         }
+    }
+
+    fn parse_att(part: &str, state: &mut FlightState) -> bool {
+        // e.g. "ATT:[R: +1.2,P: -0.5,Y:120.4]"
+        if let (Some(start), Some(end)) = (part.find('['), part.find(']')) {
+            let inner = &part[start + 1..end];
+            let mut parsed_any = false;
+            for token in inner.split(',') {
+                let t = token.trim();
+                if let Some(r_str) = t.strip_prefix("R:") {
+                    if let Ok(v) = r_str.trim().parse::<f32>() {
+                        state.roll_deg = v;
+                        parsed_any = true;
+                    }
+                } else if let Some(p_str) = t.strip_prefix("P:") {
+                    if let Ok(v) = p_str.trim().parse::<f32>() {
+                        state.pitch_deg = v;
+                        parsed_any = true;
+                    }
+                } else if let Some(y_str) = t.strip_prefix("Y:") {
+                    if let Ok(v) = y_str.trim().parse::<f32>() {
+                        state.yaw_deg = v;
+                        parsed_any = true;
+                    }
+                }
+            }
+            return parsed_any;
+        }
+        false
     }
 
     fn parse_mag_yaw(part: &str, state: &mut FlightState) {
@@ -217,5 +246,24 @@ impl TelemetryParser {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_telemetry_with_att() {
+        let mut state = FlightState::default();
+        let line = "[1000Hz-IMU|50Hz-Baro|10Hz-Mag] Acc:[+0.10, -0.05, +9.81] | ATT:[R: +15.5,P: -10.2,Y:120.4] | MS5611:[P:1013.2hPa, Alt:+1.50m] | MAG:[INT:IST, B:[+0.12,-0.25,-0.41]G, Yaw:120.4 deg SE]";
+        let ok = TelemetryParser::parse_line(line, &mut state);
+        assert!(ok);
+        assert!((state.roll_deg - 15.5).abs() < 1e-4);
+        assert!((state.pitch_deg - (-10.2)).abs() < 1e-4);
+        assert!((state.yaw_deg - 120.4).abs() < 1e-4);
+        assert_eq!(state.imu_rate_hz, 1000);
+        assert_eq!(state.baro_rate_hz, 50);
+        assert_eq!(state.mag_rate_hz, 10);
     }
 }

@@ -48,6 +48,10 @@ typedef struct {
   float bias_max_rads;         /**< Maximum gyro bias clamp (default: 0.035 rad/s ~ 2 deg/s) */
   float rate_gate_limit_rads;  /**< Angular rate threshold for bias learning (0.175 rad/s ~ 10 deg/s) */
   float accel_gate_norm;       /**< Normalized gravity deviation window (default: 0.12f ~ 12%) */
+  float kp_mag;                /**< Proportional feedback gain for magnetometer (default: 0.20f) */
+  float ki_mag;                /**< Integral feedback gain for mag bias learning (default: 0.01f) */
+  float mag_nominal_gauss;     /**< Nominal Earth magnetic field magnitude (default: 0.44f Gauss) */
+  float mag_gate_norm;         /**< Normalized magnetic field anomaly window (default: 0.35f ~ 35%) */
 } ahrs_config_t;
 
 /**
@@ -71,6 +75,16 @@ void mahony_ahrs_reset(void);
 void mahony_ahrs_init_from_accel(float ax, float ay, float az, float initial_yaw_rad);
 
 /**
+ * @brief Initializes attitude directly from Accelerometer and Magnetometer vectors
+ *        using Direct DCM TRIAD Alignment. Completely Gimbal-Lock immune.
+ * @param ax, ay, az Specific force in m/s^2 (Body FRD).
+ * @param mx, my, mz Magnetometer vector in Gauss or uT (Body FRD).
+ * @return true if alignment succeeded, false if degenerate vectors (fallback to accel-only).
+ */
+bool mahony_ahrs_init_from_accel_mag(float ax, float ay, float az,
+                                    float mx, float my, float mz);
+
+/**
  * @brief Primary 1000Hz AHRS estimation update step.
  * @param gx, gy, gz Gyroscope angular rate in rad/s (Body FRD).
  * @param ax, ay, az Accelerometer specific force in m/s^2 (Body FRD).
@@ -81,7 +95,19 @@ void mahony_ahrs_update_imu(float gx, float gy, float gz,
                             float dt);
 
 /**
- * @brief Optional Yaw correction from external magnetometer (10-50Hz).
+ * @brief Update Heading-Only correction and Mag Anomaly Rejection from 3D Magnetometer (10-50Hz).
+ * @details Conforms to PX4 attitude_estimator_q protocol:
+ *          1. Validates field strength ||m|| against nominal Earth field (auto-gates distortion).
+ *          2. Rotates normalized mag to Earth NED, projects horizontal component to maintain dip.
+ *          3. Computes 3D error vector and projects solely onto Body Vertical Axis (v_up).
+ *          4. Stores projected error and weight for Zero-Order Hold (ZOH) across 1000Hz IMU steps.
+ * @param mx, my, mz Magnetometer field vector in Gauss or uT (Body FRD).
+ * @return true if measurement was accepted, false if rejected as anomaly.
+ */
+bool mahony_ahrs_update_mag(float mx, float my, float mz);
+
+/**
+ * @brief Optional Yaw correction from external heading angle (fallback).
  * @param mag_heading_rad Compass heading in radians [-PI, +PI].
  * @param mag_weight Weight in [0, 1] (typically 0.1f).
  * @param dt Sampling period in seconds.

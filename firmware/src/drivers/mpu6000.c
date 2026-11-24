@@ -7,6 +7,8 @@
 #include <stdbool.h>
 #include "mpu6000.h"
 #include "hrt.h"
+#include "estimation/ahrs/mahony_ahrs.h"
+#include "filters/filter_biquad.h"
 
 /*
  * SPI1 Configuration for MPU-6000 (Initial / Low-Speed Probe):
@@ -394,6 +396,69 @@ static THD_FUNCTION(FastSensorThread, arg) {
       latest_imu_data = sample;
       imu_sample_counter++;
       chSysUnlock();
+
+      /*
+       * Layer 3: Mahony AHRS Attitude Estimation @ 1000 Hz.
+       * Conforms to aviation NED/FRD standards and PX4 ROTATION_YAW_270.
+       */
+      static filter_biquad_t accel_biquad[3];
+      static bool biquad_init_done = false;
+      static uint32_t last_ahrs_timestamp_us = 0;
+      static bool ahrs_initialized = false;
+
+      if (!biquad_init_done) {
+        for (int i = 0; i < 3; i++) {
+          filter_biquad_init_lowpass(&accel_biquad[i], 30.0f, 1000.0f);
+        }
+        biquad_init_done = true;
+      }
+
+      /* Compute measured dt in seconds with sanity clamping [0.5ms, 5.0ms] */
+      float dt;
+      if (last_ahrs_timestamp_us == 0U) {
+        dt = 0.001f;
+      } else {
+        uint32_t diff_us = edge_timestamp_us - last_ahrs_timestamp_us;
+        dt = (float)diff_us * 1.0e-6f;
+        if (dt < 0.0005f || dt > 0.005f) {
+          dt = 0.001f;
+        }
+      }
+      last_ahrs_timestamp_us = edge_timestamp_us;
+
+      /*
+       * Pixhawk 2.4.8 (FMUv2/v3) Physical IMU Mounting Orientation:
+       * U506 MPU-6000 is rotated 270° clockwise / 90° CCW (PX4 ROTATION_YAW_270):
+       *   Body X (Forward) = +Sensor Y
+       *   Body Y (Right)   = -Sensor X
+       *   Body Z (Down)    = +Sensor Z
+       */
+      const float gx_body =  sample.gyro_rad_s[1];
+      const float gy_body = -sample.gyro_rad_s[0];
+      const float gz_body =  sample.gyro_rad_s[2];
+
+      const float ax_body_raw =  sample.accel_m_s2[1];
+      const float ay_body_raw = -sample.accel_m_s2[0];
+      const float az_body_raw =  sample.accel_m_s2[2];
+
+      /*
+       * Data Path Separation (Layer 3 Roadmap Mục 1.2 & Mục 3.1):
+       * - Accel: 30Hz 2nd-order Butterworth Biquad (Transposed DF-II) rejects 180Hz blade vibration (>33dB)
+       * - Gyro : Raw Gyro (with hardware 188Hz DLPF) without PT1/Notch to prevent phase lag in delta-theta integration.
+       */
+      const float ax_filt = filter_biquad_apply(&accel_biquad[0], ax_body_raw);
+      const float ay_filt = filter_biquad_apply(&accel_biquad[1], ay_body_raw);
+      const float az_filt = filter_biquad_apply(&accel_biquad[2], az_body_raw);
+
+      if (!ahrs_initialized) {
+        mahony_ahrs_init(NULL);
+        mahony_ahrs_init_from_accel(ax_filt, ay_filt, az_filt, 0.0f);
+        ahrs_initialized = true;
+      } else {
+        mahony_ahrs_update_imu(gx_body, gy_body, gz_body,
+                               ax_filt, ay_filt, az_filt,
+                               dt);
+      }
     } else {
       imu_health.corrupted_packets++;
       imu_health.consecutive_errors++;

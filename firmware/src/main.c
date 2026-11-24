@@ -30,6 +30,7 @@
 #include "safety.h"
 #include "i2c_bus.h"
 #include "hmc5883l.h"
+#include "estimation/ahrs/mahony_ahrs.h"
 
 /*
  * FMU B/E LED Blinker Thread (PE12, Active LOW, Open-Drain).
@@ -409,7 +410,18 @@ int main(void) {
       char rc_str[32];
       char gps_str[36];
       char safety_str[32];
+      char att_str[48];
       int len;
+
+      /* AHRS 1000Hz Attitude Snapshot */
+      ahrs_state_t ahrs;
+      bool ahrs_valid = mahony_ahrs_get_state(&ahrs);
+      if (ahrs_valid) {
+        chsnprintf(att_str, sizeof(att_str), "ATT:[R:%+5.1f,P:%+5.1f,Y:%5.1f]",
+                   (double)ahrs.roll_deg, (double)ahrs.pitch_deg, (double)ahrs.yaw_deg);
+      } else {
+        chsnprintf(att_str, sizeof(att_str), "ATT:[ALIGNING]");
+      }
 
         /* Flight Safety Status Snapshot */
         safety_status_t safety;
@@ -575,6 +587,10 @@ int main(void) {
           active_mag_g[1] = hmc_data.mag_gauss[1];
           active_mag_g[2] = hmc_data.mag_gauss[2];
           active_yaw_deg  = hmc_data.heading_deg;
+
+          /* Feed Active 3D Magnetometer Vector into AHRS (Layer 3 Heading-Only Fusion) */
+          mahony_ahrs_update_mag(active_mag_g[0], active_mag_g[1], active_mag_g[2]);
+
           const char *dir_str = get_heading_direction(active_yaw_deg);
           chsnprintf(mag_field_str, sizeof(mag_field_str),
                      "MAG:[EXT:HMC, B:[%+5.2f,%+5.2f,%+5.2f]G, Yaw:%5.1f deg %s]",
@@ -586,6 +602,10 @@ int main(void) {
           float heading_rad = atan2f(-mag_data.mag_gauss[1], mag_data.mag_gauss[0]);
           active_yaw_deg = heading_rad * (180.0f / 3.1415926535f);
           if (active_yaw_deg < 0.0f) active_yaw_deg += 360.0f;
+
+          /* Feed Active 3D Magnetometer Vector into AHRS (Layer 3 Heading-Only Fusion) */
+          mahony_ahrs_update_mag(active_mag_g[0], active_mag_g[1], active_mag_g[2]);
+
           const char *dir_str = get_heading_direction(active_yaw_deg);
           chsnprintf(mag_field_str, sizeof(mag_field_str),
                      "MAG:[INT:IST, B:[%+5.2f,%+5.2f,%+5.2f]G, Yaw:%5.1f deg %s]",
@@ -596,11 +616,12 @@ int main(void) {
 
         if (baro_status == MSG_OK && baro_data.healthy) {
           len = chsnprintf(msg_buf, sizeof(msg_buf),
-                           "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s:[P:%6.1fhPa, Alt:%+5.2fm] | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s\r\n",
+                           "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s | %s:[P:%6.1fhPa, Alt:%+5.2fm] | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s\r\n",
                            (unsigned int)imu_rate_hz,
                            (unsigned int)baro_rate_hz,
                            (unsigned int)mag_rate_hz,
                            imu.accel_m_s2[0], imu.accel_m_s2[1], imu.accel_m_s2[2],
+                           att_str,
                            ms5611_get_type_name(),
                            baro_data.pressure_hpa,
                            baro_data.altitude_m,
@@ -617,8 +638,9 @@ int main(void) {
                            gps_str);
         } else {
           len = chsnprintf(msg_buf, sizeof(msg_buf),
-                           "[1k-IMU] Acc:[%+5.2f, %+5.2f, %+5.2f] | Baro:[FAULT] | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s\r\n",
+                           "[1k-IMU] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s | Baro:[FAULT] | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s\r\n",
                            imu.accel_m_s2[0], imu.accel_m_s2[1], imu.accel_m_s2[2],
+                           att_str,
                            mag_field_str,
                            safety_str,
                            l3g_str,

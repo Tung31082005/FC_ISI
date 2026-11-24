@@ -124,6 +124,7 @@ static void print_help(BaseSequentialStream *chp) {
   chprintf(chp, "  math_test             : Benchmark FPU hardware & quaternion math\r\n");
   chprintf(chp, "  filter_test           : Test PT1, Notch, Biquad & Median filter responses\r\n");
   chprintf(chp, "  ahrs_test             : Test Mahony AHRS leveling, shock rejection & FPU speed\r\n");
+  chprintf(chp, "  att                   : Display live 1000Hz Roll, Pitch, Yaw attitude\r\n");
   chprintf(chp, "============================================================\r\n\r\n");
 }
 
@@ -1327,6 +1328,22 @@ static void cmd_ahrs_test(BaseSequentialStream *chp) {
   chprintf(chp, "========================================================================\r\n\r\n");
 }
 
+static void cmd_att(BaseSequentialStream *chp) {
+  ahrs_state_t ahrs;
+  if (!mahony_ahrs_get_state(&ahrs)) {
+    chprintf(chp, "[AHRS] Snapshot read error.\r\n");
+    return;
+  }
+  chprintf(chp, "\r\n================ Mahony AHRS Live Attitude @ 1000Hz ================\r\n");
+  chprintf(chp, "Roll          : %+6.2f deg (Rate: %+6.2f deg/s)\r\n", (double)ahrs.roll_deg, (double)ahrs.rates_deg[0]);
+  chprintf(chp, "Pitch         : %+6.2f deg (Rate: %+6.2f deg/s)\r\n", (double)ahrs.pitch_deg, (double)ahrs.rates_deg[1]);
+  chprintf(chp, "Yaw Heading   : %+6.2f deg (Rate: %+6.2f deg/s)\r\n", (double)ahrs.yaw_deg, (double)ahrs.rates_deg[2]);
+  chprintf(chp, "Soft Gate     : w_a = %.2f (Anomaly Flag: %s)\r\n",
+           (double)ahrs.accel_weight, ahrs.anomaly_detected ? "TRUE" : "FALSE");
+  chprintf(chp, "Updates Total : %u frames processed\r\n", (unsigned int)ahrs.update_count);
+  chprintf(chp, "====================================================================\r\n\r\n");
+}
+
 static void execute_command(char *cmd) {
   BaseSequentialStream *chp = (BaseSequentialStream *)&SDU1;
 
@@ -1419,6 +1436,8 @@ static void execute_command(char *cmd) {
     cmd_filter_test(chp);
   } else if (strcasecmp(cmd, "ahrs_test") == 0 || strcasecmp(cmd, "ahrs") == 0) {
     cmd_ahrs_test(chp);
+  } else if (strcasecmp(cmd, "att") == 0 || strcasecmp(cmd, "attitude") == 0) {
+    cmd_att(chp);
   } else {
     chprintf(chp, "[CLI] Unknown command: '%s'. Type 'help' for command list.\r\n", cmd);
   }
