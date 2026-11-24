@@ -43,6 +43,7 @@ ALL_TEST_MODULES = [
     ("Tầng 3.7: An toàn động học & Blackbox", "test_dynamic_safety_telemetry.py"),
     ("Tầng 4.1: Thuật toán PID Nâng Cao Anti-Windup", "test_pid_controller.py"),
     ("Tầng 4.2: Rate Controller Vòng Trong @ 1000Hz", "test_rate_controller.py"),
+    ("Tầng 4.3: Attitude Controller Vòng Ngoài @ 250Hz", "test_attitude_controller.py"),
     ("Đa luồng Concurrency: Heading Fusion", "test_concurrency_heading.py"),
     ("Đa luồng Concurrency: Safety & Logger DMA", "test_concurrency_safety.py"),
     ("Toàn hệ thống: System Adversarial Stress Audit", "test_system_adversarial_audit.py"),
@@ -106,7 +107,7 @@ def run_master_audit():
     print("=" * 85)
 
     if all_passed:
-        print(">>> CHỨNG CHỈ KIỂM TOÁN: 100% TẤT CẢ 12 BỘ KIỂM THỬ HỆ THỐNG ĐẠT CHUẨN XUẤT SẮC! <<<")
+        print(f">>> CHỨNG CHỈ KIỂM TOÁN: 100% TẤT CẢ {len(ALL_TEST_MODULES)} BỘ KIỂM THỬ HỆ THỐNG ĐẠT CHUẨN XUẤT SẮC! <<<")
         print("Hệ thống bay đáp ứng đầy đủ các tiêu chuẩn an toàn, toán học và thời gian thực.")
         print("=" * 85)
         return 0

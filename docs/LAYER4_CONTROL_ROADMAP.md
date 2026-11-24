@@ -60,11 +60,14 @@ flowchart LR
 - [x] Kiểm chứng thực nghiệm & Đo kiểm: 5 ca test đối kháng `tests/test_rate_controller.py` PASS 100%. Lệnh CLI `rate_test` tích hợp hoàn tất, đo đạt ~180 chu kỳ FPU (~0.11% CPU).
 
 ### 📌 MỤC 3: Bộ Điều Khiển Góc Nghiêng Vòng Ngoài (Angle / Attitude Controller @ 250Hz)
-- [ ] Tính toán sai số tư thế qua Quaternion để triệt tiêu hiện tượng Gimbal Lock khi góc nghiêng lớn:
+- [x] Tính toán sai số tư thế qua Quaternion để triệt tiêu hiện tượng Gimbal Lock khi góc nghiêng lớn (`src/control/attitude/attitude_control.h/.c`):
   $$\mathbf{q}_{\text{err}} = \mathbf{q}^{-1} \otimes \mathbf{q}_{\text{sp}}$$
-- [ ] Phép chiếu sai số sang vận tốc góc mục tiêu theo hàm căn bậc hai (Square Root Controller) chuẩn PX4/ArduPilot:
-  - Khi sai số nhỏ: Tuyến tính $p_{\text{sp}} = K_p \cdot e$.
-  - Khi sai số lớn: Bám theo parabol vận tốc tối đa $\sqrt{2 \cdot a_{\text{max}} \cdot e}$ để máy bay không bị giật lật quán tính.
+- [x] Áp dụng quy tắc đường đi ngắn nhất (Shortest Path Convention: $q_{\text{err}, w} \ge 0$) chống quay ngược vòng $360^\circ$ khi vượt biên $\pm 180^\circ$.
+- [x] Phép chiếu sai số sang vận tốc góc mục tiêu theo hàm căn bậc hai (Square Root Controller) chuẩn PX4/ArduPilot:
+  - Khi sai số nhỏ ($|e| \le e_{\text{thresh}}$): Tuyến tính $\omega_{\text{sp}} = P \cdot e$.
+  - Khi sai số lớn ($|e| > e_{\text{thresh}}$): Bám theo đường cong giảm tốc parabol $\sqrt{2 \cdot a_{\text{max}} \cdot |e| - a_{\max} \cdot e_{\text{thresh}}}$ bảo toàn gia tốc quán tính.
+- [x] Khóa góc nghiêng tối đa (Tilt Angle Clamping $\le 45^\circ$) bảo toàn tỷ lệ hướng vector Roll/Pitch.
+- [x] Kiểm chứng thực nghiệm: 5 ca test đối kháng `tests/test_attitude_controller.py` PASS 100%, mô phỏng kín 2 tầng hội tụ sai số $0.012^\circ$, overshoot $0.00^\circ$. Lệnh CLI `att_ctrl_test` tích hợp hoàn tất.
 
 ### 📌 MỤC 4: Ma Trận Động Cơ Đa Cánh Quad-X & Thuật Toán Phân Bổ Lực (Airframe Mixer)
 - [ ] Cấu hình chuẩn Quad-X (PX4 / Betaflight standard):
