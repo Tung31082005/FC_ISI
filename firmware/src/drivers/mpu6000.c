@@ -9,6 +9,7 @@
 #include "hrt.h"
 #include "estimation/ahrs/mahony_ahrs.h"
 #include "estimation/altitude/altitude_kf.h"
+#include "estimation/position/position_kf.h"
 #include "filters/filter_biquad.h"
 
 /*
@@ -461,10 +462,11 @@ static THD_FUNCTION(FastSensorThread, arg) {
                                ax_filt, ay_filt, az_filt,
                                dt);
 
-        /* 1000Hz Inertial Prediction Step for Altitude Estimator */
+        /* 1000Hz Inertial Prediction Step for Altitude & Position Estimators */
         ahrs_state_t ahrs_cur;
         if (mahony_ahrs_get_state(&ahrs_cur)) {
           altitude_kf_predict_imu(ax_filt, ay_filt, az_filt, &ahrs_cur.q, dt);
+          position_kf_predict_imu(ax_filt, ay_filt, az_filt, &ahrs_cur.q, dt);
         }
       }
     } else {

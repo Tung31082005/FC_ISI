@@ -32,6 +32,7 @@
 #include "hmc5883l.h"
 #include "estimation/ahrs/mahony_ahrs.h"
 #include "estimation/altitude/altitude_kf.h"
+#include "estimation/position/position_kf.h"
 
 /*
  * FMU B/E LED Blinker Thread (PE12, Active LOW, Open-Drain).
@@ -268,6 +269,7 @@ int main(void) {
    * Initialize GPS / GNSS Receiver Driver on UART4 (PA0 TX / PA1 RX).
    * Background decoder thread parses UBX binary & NMEA ASCII @ 5Hz.
    */
+  position_kf_init(NULL);
   gps_init();
 
   /*
@@ -432,6 +434,16 @@ int main(void) {
                    (double)alt_st.height_m, (double)alt_st.climb_rate_ms);
       } else {
         chsnprintf(alt_str, sizeof(alt_str), "ALT:[INIT]");
+      }
+
+      /* 4. Position & Velocity State Snapshot */
+      char pos_str[48];
+      position_state_t pos_st;
+      if (position_kf_get_state(&pos_st) && pos_st.home_set) {
+        chsnprintf(pos_str, sizeof(pos_str), "POS:[N:%+5.1fm,E:%+5.1fm,Spd:%4.1f]",
+                   (double)pos_st.x, (double)pos_st.y, (double)pos_st.ground_speed_m_s);
+      } else {
+        chsnprintf(pos_str, sizeof(pos_str), "POS:[WAIT_HOME]");
       }
 
         /* Flight Safety Status Snapshot */
@@ -627,13 +639,14 @@ int main(void) {
 
         if (baro_status == MSG_OK && baro_data.healthy) {
           len = chsnprintf(msg_buf, sizeof(msg_buf),
-                           "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s | %s | %s:[P:%6.1fhPa, Alt:%+5.2fm] | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s\r\n",
+                           "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s | %s | %s | %s:[P:%6.1fhPa, Alt:%+5.2fm] | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s\r\n",
                            (unsigned int)imu_rate_hz,
                            (unsigned int)baro_rate_hz,
                            (unsigned int)mag_rate_hz,
                            imu.accel_m_s2[0], imu.accel_m_s2[1], imu.accel_m_s2[2],
                            att_str,
                            alt_str,
+                           pos_str,
                            ms5611_get_type_name(),
                            baro_data.pressure_hpa,
                            baro_data.altitude_m,
@@ -650,10 +663,11 @@ int main(void) {
                            gps_str);
         } else {
           len = chsnprintf(msg_buf, sizeof(msg_buf),
-                           "[1k-IMU] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s | %s | Baro:[FAULT] | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s\r\n",
+                           "[1k-IMU] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s | %s | %s | Baro:[FAULT] | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s\r\n",
                            imu.accel_m_s2[0], imu.accel_m_s2[1], imu.accel_m_s2[2],
                            att_str,
                            alt_str,
+                           pos_str,
                            mag_field_str,
                            safety_str,
                            l3g_str,

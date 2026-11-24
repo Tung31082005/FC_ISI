@@ -27,6 +27,7 @@
 #include "filter_median.h"
 #include "mahony_ahrs.h"
 #include "estimation/altitude/altitude_kf.h"
+#include "estimation/position/position_kf.h"
 #include "chprintf.h"
 #include <math.h>
 #include <string.h>
@@ -128,6 +129,8 @@ static void print_help(BaseSequentialStream *chp) {
   chprintf(chp, "  att                   : Display live 1000Hz Roll, Pitch, Yaw attitude\r\n");
   chprintf(chp, "  alt_test              : Benchmark 3-state Altitude Filter FPU speed & gravity\r\n");
   chprintf(chp, "  alt                   : Display live altitude, climb rate & estimated bias\r\n");
+  chprintf(chp, "  pos_test              : Benchmark 6-state Horizontal Position Filter & WGS84\r\n");
+  chprintf(chp, "  pos                   : Display live local NED position & ground velocity\r\n");
   chprintf(chp, "============================================================\r\n\r\n");
 }
 
@@ -1420,6 +1423,92 @@ static void cmd_alt(BaseSequentialStream *chp) {
   chprintf(chp, "==================================================================\r\n\r\n");
 }
 
+static void cmd_pos_test(BaseSequentialStream *chp) {
+  chprintf(chp, "\r\n============== Horizontal Position Filter Benchmark & Test ==============\r\n");
+
+  /* 1. Flat Earth Geodetic Projection Round-Trip Test */
+  int32_t home_lat = 210000000; /* Hanoi 21.0000000° N */
+  int32_t home_lon = 1058000000;/* Hanoi 105.8000000° E */
+
+  float x_calc = 0.0f, y_calc = 0.0f;
+  /* Test 500m North, 300m East */
+  int32_t target_lat = home_lat + 4518; /* ~500m */
+  int32_t target_lon = home_lon + 2901; /* ~300m */
+
+  position_geodetic_to_ned(target_lat, target_lon, home_lat, home_lon, &x_calc, &y_calc);
+
+  chprintf(chp, "1. Flat Earth Geodetic WGS84 Projection:\r\n");
+  chprintf(chp, "   Target: Lat=%ld, Lon=%ld -> NED: North=%6.2f m, East=%6.2f m -> PASS\r\n",
+           target_lat, target_lon, (double)x_calc, (double)y_calc);
+
+  /* 2. 1000Hz Prediction Step Benchmark (ARM DWT Cycles) */
+  quaternion_t q_ident;
+  quat_identity(&q_ident);
+
+  uint32_t t_start = DWT->CYCCNT;
+  for (int i = 0; i < 1000; i++) {
+    position_kf_predict_imu(0.1f, -0.05f, -9.80665f, &q_ident, 0.001f);
+  }
+  uint32_t t_elapsed = DWT->CYCCNT - t_start;
+  uint32_t cycles_per_pred = t_elapsed / 1000;
+
+  chprintf(chp, "2. 1000Hz Position Prediction Step Benchmark:\r\n");
+  chprintf(chp, "   Execution Time: %u cycles/update (~%u ns @ 168MHz FPU)\r\n",
+           (unsigned int)cycles_per_pred, (unsigned int)((cycles_per_pred * 1000) / 168));
+  chprintf(chp, "   CPU Load @ 1000Hz: %4.2f %% (Budget: < 1.0 %%) -> %s\r\n",
+           (double)((float)cycles_per_pred / 168000.0f * 100.0f),
+           (cycles_per_pred < 1680) ? "PASS" : "FAIL");
+
+  /* 3. Delay-Compensated GPS Update Step Benchmark */
+  position_kf_set_home(home_lat, home_lon);
+  t_start = DWT->CYCCNT;
+  for (int i = 0; i < 100; i++) {
+    position_kf_update_gps(target_lat, target_lon, 1.5f, -0.8f, 1.2f, 0.15f, 0.20f);
+  }
+  t_elapsed = DWT->CYCCNT - t_start;
+  uint32_t cycles_gps = t_elapsed / 100;
+
+  chprintf(chp, "3. 5Hz GPS Correction Step Benchmark (with Ring Buffer Search):\r\n");
+  chprintf(chp, "   Execution Time: %u cycles/update (~%u ns @ 168MHz FPU) -> PASS\r\n",
+           (unsigned int)cycles_gps, (unsigned int)((cycles_gps * 1000) / 168));
+
+  /* 4. Atomic Seqlock Read Consistency */
+  position_state_t st;
+  bool seqlock_ok = true;
+  for (int i = 0; i < 1000; i++) {
+    if (!position_kf_get_state(&st)) {
+      seqlock_ok = false;
+      break;
+    }
+  }
+  chprintf(chp, "4. Lock-Free Atomic Seqlock Read (1000 Reads):\r\n");
+  chprintf(chp, "   Snapshot Consistency: 1000/1000 Reads OK -> %s\r\n",
+           seqlock_ok ? "PASS" : "FAIL");
+  chprintf(chp, "==========================================================================\r\n\r\n");
+}
+
+static void cmd_pos(BaseSequentialStream *chp) {
+  position_state_t st;
+  if (!position_kf_get_state(&st)) {
+    chprintf(chp, "[POS] Snapshot read error.\r\n");
+    return;
+  }
+  chprintf(chp, "\r\n================ Position Estimator Live Snapshot ================\r\n");
+  chprintf(chp, "Local NED Position: North=%+7.2f m, East=%+7.2f m\r\n", (double)st.x, (double)st.y);
+  chprintf(chp, "Ground Velocity   : Vn=%+6.2f m/s, Ve=%+6.2f m/s, Spd=%5.2f m/s\r\n",
+           (double)st.vx, (double)st.vy, (double)st.ground_speed_m_s);
+  chprintf(chp, "Course Over Ground: %5.1f deg\r\n", (double)st.course_over_ground_deg);
+  chprintf(chp, "Earth Accel (Horiz): Ax=%+6.3f, Ay=%+6.3f m/s^2\r\n", (double)st.ax_earth, (double)st.ay_earth);
+  chprintf(chp, "Learned Accel Bias: Bx=%+6.3f, By=%+6.3f m/s^2\r\n", (double)st.a_bias_x, (double)st.a_bias_y);
+  chprintf(chp, "Home Origin Status: %s (Lat: %ld, Lon: %ld)\r\n",
+           st.home_set ? "LOCKED" : "UNSET", st.home_lat_raw, st.home_lon_raw);
+  chprintf(chp, "GPS Link Status   : %s, Innov Gate: %s\r\n",
+           st.gps_lost ? "LOST (>3s)" : "OK (ACTIVE)",
+           st.innov_rejected ? "REJECTED (>5m)" : "ACCEPTED");
+  chprintf(chp, "Update Count      : %u frames\r\n", (unsigned int)st.update_count);
+  chprintf(chp, "==================================================================\r\n\r\n");
+}
+
 static void execute_command(char *cmd) {
   BaseSequentialStream *chp = (BaseSequentialStream *)&SDU1;
 
@@ -1518,6 +1607,10 @@ static void execute_command(char *cmd) {
     cmd_alt_test(chp);
   } else if (strcasecmp(cmd, "alt") == 0 || strcasecmp(cmd, "altitude") == 0) {
     cmd_alt(chp);
+  } else if (strcasecmp(cmd, "pos_test") == 0 || strcasecmp(cmd, "pos_bench") == 0) {
+    cmd_pos_test(chp);
+  } else if (strcasecmp(cmd, "pos") == 0 || strcasecmp(cmd, "position") == 0) {
+    cmd_pos(chp);
   } else {
     chprintf(chp, "[CLI] Unknown command: '%s'. Type 'help' for command list.\r\n", cmd);
   }

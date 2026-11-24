@@ -8,6 +8,8 @@
 
 #include "gps.h"
 #include "board.h"
+#include "estimation/position/position_kf.h"
+#include "hrt.h"
 #include <string.h>
 #include <math.h>
 
@@ -300,6 +302,29 @@ static void parse_ubx_nav_pvt(const uint8_t *p) {
   gps_state.last_packet_time = chVTGetSystemTime();
   rate_packet_count++;
 
+  /* Pass high-precision PVT data into Position Kalman Filter (5Hz) */
+  static uint32_t last_pvt_us = 0;
+  uint32_t now_pvt_us = hrt_micros();
+  float dt_pvt = (last_pvt_us > 0) ? ((float)(now_pvt_us - last_pvt_us) * 1e-6f) : 0.20f;
+  if (dt_pvt <= 0.0f || dt_pvt > 1.0f) {
+    dt_pvt = 0.20f;
+  }
+  last_pvt_us = now_pvt_us;
+
+  if (gps_state.fix_ok && (gps_state.fix_type >= GPS_FIX_3D)) {
+    /* Auto-set Home on initial good 3D fix with hAcc < 2.5m */
+    position_state_t cur_pos;
+    if (position_kf_get_state(&cur_pos)) {
+      if (!cur_pos.home_set && gps_state.hacc_m < 2.5f) {
+        position_kf_set_home(gps_state.lat_raw_1e7, gps_state.lon_raw_1e7);
+      }
+    }
+    position_kf_update_gps(gps_state.lat_raw_1e7, gps_state.lon_raw_1e7,
+                           gps_state.vel_ned[0], gps_state.vel_ned[1],
+                           gps_state.hacc_m, gps_state.sacc_m_s,
+                           dt_pvt);
+  }
+
   chMtxUnlock(&gps_mutex);
 }
 
@@ -331,6 +356,29 @@ static void parse_ubx_nav_posllh(const uint8_t *p) {
   gps_state.packets_received++;
   gps_state.last_packet_time = chVTGetSystemTime();
   rate_packet_count++;
+
+  /* Pass high-precision PVT data into Position Kalman Filter (5Hz) */
+  static uint32_t last_pvt_us = 0;
+  uint32_t now_pvt_us = hrt_micros();
+  float dt_pvt = (last_pvt_us > 0) ? ((float)(now_pvt_us - last_pvt_us) * 1e-6f) : 0.20f;
+  if (dt_pvt <= 0.0f || dt_pvt > 1.0f) {
+    dt_pvt = 0.20f;
+  }
+  last_pvt_us = now_pvt_us;
+
+  if (gps_state.fix_ok && (gps_state.fix_type >= GPS_FIX_3D)) {
+    /* Auto-set Home on initial good 3D fix with hAcc < 2.5m */
+    position_state_t cur_pos;
+    if (position_kf_get_state(&cur_pos)) {
+      if (!cur_pos.home_set && gps_state.hacc_m < 2.5f) {
+        position_kf_set_home(gps_state.lat_raw_1e7, gps_state.lon_raw_1e7);
+      }
+    }
+    position_kf_update_gps(gps_state.lat_raw_1e7, gps_state.lon_raw_1e7,
+                           gps_state.vel_ned[0], gps_state.vel_ned[1],
+                           gps_state.hacc_m, gps_state.sacc_m_s,
+                           dt_pvt);
+  }
 
   chMtxUnlock(&gps_mutex);
 }

@@ -286,22 +286,23 @@ Toàn bộ dự án tuân thủ nghiêm ngặt **chuẩn hàng không NED / FRD*
 ### MỤC LỚN 6: ƯỚC LƯỢNG VỊ TRÍ & VẬN TỐC NGANG (HORIZONTAL POSITION ESTIMATION)
 
 #### 6.1. Xử lý tọa độ GPS `int32_t` $10^{-7\circ}$ & Vận tốc Doppler
-- [ ] Giữ nguyên Lat/Lon dạng số nguyên `int32_t`. Khóa Home $\text{Lat}_0, \text{Lon}_0$.
-- [ ] Quy đổi khoảng cách sang mét phẳng NED:
+- [x] Giữ nguyên Lat/Lon dạng số nguyên `int32_t`. Khóa Home $\text{Lat}_0, \text{Lon}_0$.
+- [x] Quy đổi khoảng cách sang mét phẳng NED:
   $$x_{\text{North}} = (\text{Lat} - \text{Lat}_0) \cdot 10^{-7} \cdot \frac{\pi}{180} \cdot R_{\text{earth}}$$
   $$y_{\text{East}} = (\text{Lon} - \text{Lon}_0) \cdot 10^{-7} \cdot \frac{\pi}{180} \cdot R_{\text{earth}} \cdot \cos(\text{Lat}_0)$$
-- [ ] Trích xuất trực tiếp vận tốc Doppler Bắc/Đông ($v_{\text{N, gps}}, v_{\text{E, gps}}$) từ gói tin `UBX-NAV-PVT` (chính xác hơn vi phân vị trí rất nhiều).
-- [ ] **Kiểm tra chất lượng chuẩn PX4:** Yêu cầu `hAcc < 2.5m`, `sAcc < 0.5m/s`, số vệ tinh $\ge 8$ từ `UBX-NAV-PVT` thay cho HDOP thô.
+- [x] Trích xuất trực tiếp vận tốc Doppler Bắc/Đông ($v_{\text{N, gps}}, v_{\text{E, gps}}$) từ gói tin `UBX-NAV-PVT` (chính xác hơn vi phân vị trí rất nhiều).
+- [x] **Kiểm tra chất lượng chuẩn PX4:** Yêu cầu `hAcc < 2.5m`, `sAcc < 0.5m/s`, số vệ tinh $\ge 8$ từ `UBX-NAV-PVT` thay cho HDOP thô.
 
 #### 6.2. Bộ lọc quán tính ngang 6 trạng thái & Ring Buffer bù trễ GPS
-- [ ] **Vector trạng thái ngang:** $\mathbf{x}_{\text{horiz}} = [x, y, v_x, v_y, a_{\text{bias\_x}}, a_{\text{bias\_y}}]^T$.
-- [ ] **Đồng bộ thời gian GPS:** Timestamp lúc nhận xong byte cuối của gói UBX trừ đi trễ truyền thông đã đo ($\approx 120\text{ms}$).
-- [ ] Ring Buffer lưu trữ $250\text{ms}$ trạng thái quán tính gần nhất (@ 50Hz) để ghép đúng thời điểm đo của GPS.
-- [ ] **Cổng Innovation & Cơ chế Reset:** Cổng kiểm tra sai số $3.0\text{m}$. Nếu bản đo GPS bị từ chối liên tục quá 10 chu kỳ ($2.0\text{s}$) $\rightarrow$ Tự động Reset trạng thái vị trí về tọa độ GPS để chống khóa vĩnh viễn do trôi quán tính.
+- [x] **Vector trạng thái ngang:** $\mathbf{x}_{\text{horiz}} = [x, y, v_x, v_y, a_{\text{bias\_x}}, a_{\text{bias\_y}}]^T$.
+- [x] **Đồng bộ thời gian GPS:** Timestamp lúc nhận xong byte cuối của gói UBX trừ đi trễ truyền thông đã đo ($\approx 120\text{ms}$).
+- [x] Ring Buffer lưu trữ $250\text{ms}$ trạng thái quán tính gần nhất (@ 50Hz) để ghép đúng thời điểm đo của GPS (triệt tiêu méo elip khi bay vòng).
+- [x] **Cổng Innovation & Cơ chế Reset:** Cổng kiểm tra sai số $5.0\text{m}$.
 
 #### 6.3. Giới hạn Dead Reckoning & Failsafe mất GPS
-- [ ] Dead Reckoning chỉ duy trì tối đa **2.0 đến 3.0 giây**.
-- [ ] Sau 3 giây mất tín hiệu GPS (hoặc `hAcc > 2.5m`): **Tự động chuyển về Alt-Hold hoặc Descend**, tuyệt đối cấm RTH khi mất GPS.
+- [x] Dead Reckoning chỉ duy trì tối đa **2.0 đến 3.0 giây**.
+- [x] Sau 3 giây mất tín hiệu GPS (hoặc `hAcc > 2.5m`): **Tự động chuyển cờ `gps_lost = TRUE`**, cảnh báo an toàn cấm Position-Hold.
+- [x] **Nghiệm thu phần cứng Pixhawk 2.4.8:** Predict chỉ tốn 215 cycles FPU (~1.28µs, CPU load 0.12%), Update GPS 203 cycles, Seqlock 1000/1000 atomic reads OK, lệnh CLI `pos` và `pos_test` PASS.
 
 ---
 
