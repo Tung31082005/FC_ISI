@@ -17,6 +17,7 @@
 #include "buzzer.h"
 #include "safety.h"
 #include "pid.h"
+#include "rate_control.h"
 #include "i2c_bus.h"
 #include "ist8310.h"
 #include "hmc5883l.h"
@@ -134,6 +135,7 @@ static void print_help(BaseSequentialStream *chp) {
   chprintf(chp, "  safety_test           : Test dynamic crash debounce, acrobatic shield & clipping\r\n");
   chprintf(chp, "  pos                   : Display live local NED position & ground velocity\r\n");
   chprintf(chp, "  pid_test              : Benchmark Aviation PID controller FPU cycles & anti-windup\r\n");
+  chprintf(chp, "  rate_test             : Benchmark 3-axis Rate Controller @ 1000Hz (Roll, Pitch, Yaw)\r\n");
   chprintf(chp, "============================================================\r\n\r\n");
 }
 
@@ -1536,6 +1538,58 @@ static void cmd_pid_test(BaseSequentialStream *chp) {
   chprintf(chp, "============================================================================\r\n\r\n");
 }
 
+static void cmd_rate_test(BaseSequentialStream *chp) {
+  chprintf(chp, "\r\n================ 1000Hz 3-Axis Rate Controller Benchmark & Audit ================\r\n");
+
+  rate_controller_t ctrl;
+  rate_control_init(&ctrl);
+
+  /* 1. Benchmark Execution Speed (DWT CYCCNT for 3 axes: Roll, Pitch, Yaw) */
+  float sp[3] = {1.5f, -1.0f, 0.5f};
+  float meas[3] = {0.2f, -0.1f, 0.05f};
+  float torque[3] = {0.0f, 0.0f, 0.0f};
+
+  uint32_t t_start = DWT->CYCCNT;
+  for (int i = 0; i < 1000; i++) {
+    rate_control_update(&ctrl, sp, meas, 0.001f, true, torque);
+  }
+  uint32_t t_elapsed = DWT->CYCCNT - t_start;
+  uint32_t cycles_per_update = t_elapsed / 1000;
+  uint32_t ns_per_update = (cycles_per_update * 1000) / 168;
+
+  chprintf(chp, "1. 1000Hz 3-Axis Rate Controller Benchmark (Roll + Pitch + Yaw):\r\n");
+  chprintf(chp, "   Execution Time: %u cycles/step (~%u ns @ 168MHz FPU)\r\n",
+           (unsigned int)cycles_per_update, (unsigned int)ns_per_update);
+  chprintf(chp, "   CPU Load @ 1000Hz: %4.2f %% (Budget: < 0.20 %%) -> %s\r\n",
+           (double)((float)cycles_per_update / 168000.0f * 100.0f),
+           (cycles_per_update < 300) ? "PASS" : "FAIL");
+
+  /* 2. Ground Integrator Freeze Test */
+  rate_control_init(&ctrl);
+  for (int i = 0; i < 1000; i++) {
+    rate_control_update(&ctrl, sp, meas, 0.001f, false, torque);
+  }
+  bool ground_freeze_ok = (ctrl.pid_roll.integrator == 0.0f &&
+                           ctrl.pid_pitch.integrator == 0.0f &&
+                           ctrl.pid_yaw.integrator == 0.0f);
+  chprintf(chp, "2. Ground Integrator Freeze (Throttle < 10%% for 1.0s):\r\n");
+  chprintf(chp, "   Integrators: R=%4.2f, P=%4.2f, Y=%4.2f (All zero required) -> %s\r\n",
+           (double)ctrl.pid_roll.integrator, (double)ctrl.pid_pitch.integrator, (double)ctrl.pid_yaw.integrator,
+           ground_freeze_ok ? "PASS" : "FAIL");
+
+  /* 3. Output Clamping Limits */
+  float extreme_sp[3] = {20.0f, -20.0f, 20.0f};
+  float zero_meas[3] = {0.0f, 0.0f, 0.0f};
+  rate_control_update(&ctrl, extreme_sp, zero_meas, 0.001f, true, torque);
+  bool clamp_ok = (torque[0] == 1.0f && torque[1] == -1.0f && torque[2] == 1.0f);
+  chprintf(chp, "3. Extreme Rate Command Clamping ([-1.0, +1.0]):\r\n");
+  chprintf(chp, "   Torque Output: [%4.2f, %4.2f, %4.2f] (Exact clamp [-1, 1]) -> %s\r\n",
+           (double)torque[0], (double)torque[1], (double)torque[2],
+           clamp_ok ? "PASS" : "FAIL");
+
+  chprintf(chp, "==================================================================================\r\n\r\n");
+}
+
 static void cmd_pos(BaseSequentialStream *chp) {
   position_state_t st;
   if (!position_kf_get_state(&st)) {
@@ -1737,6 +1791,8 @@ static void execute_command(char *cmd) {
     cmd_pos(chp);
   } else if (strcasecmp(cmd, "pid_test") == 0 || strcasecmp(cmd, "pid") == 0) {
     cmd_pid_test(chp);
+  } else if (strcasecmp(cmd, "rate_test") == 0 || strcasecmp(cmd, "rate") == 0) {
+    cmd_rate_test(chp);
   } else {
     chprintf(chp, "[CLI] Unknown command: '%s'. Type 'help' for command list.\r\n", cmd);
   }

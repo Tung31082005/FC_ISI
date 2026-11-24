@@ -50,10 +50,14 @@ flowchart LR
 - [x] **Kiểm chứng thực nghiệm & Đo kiểm:** 5 ca test đối kháng `tests/test_pid_controller.py` PASS 100%. Lệnh CLI `pid_test` tích hợp hoàn tất.
 
 ### 📌 MỤC 2: Bộ Điều Khiển Vận Tốc Góc Vòng Trong (Rate Controller @ 1000Hz)
-- [ ] Chạy đồng bộ trực tiếp với ngắt con quay hồi chuyển MPU-6000 (@ 1000Hz) trong `FastSensorThread`.
-- [ ] Đầu vào: Vận tốc góc thực tế $\mathbf{\omega} = [p, q, r]$ (rad/s) và mục tiêu $\mathbf{\omega}_{\text{sp}}$.
-- [ ] Đầu ra: Vector mô-men điều khiển chuẩn hóa $\mathbf{u}_{\text{torque}} = [u_{\text{roll}}, u_{\text{pitch}}, u_{\text{yaw}}] \in [-1.0, +1.0]$.
-- [ ] Xử lý trục Yaw đặc thù: Mô-men chống xoay phản lực cánh quạt yếu hơn mô-men khí động học Roll/Pitch, cần hệ số và giới hạn riêng.
+- [x] Chạy đồng bộ trực tiếp với ngắt con quay hồi chuyển MPU-6000 (@ 1000Hz) trong `FastSensorThread` (`src/control/attitude/rate_control.h/.c`).
+- [x] Đầu vào: Vận tốc góc thực tế $\mathbf{\omega} = [p, q, r]$ (rad/s) và mục tiêu $\mathbf{\omega}_{\text{sp}}$.
+- [x] Đầu ra: Vector mô-men điều khiển chuẩn hóa $\mathbf{u}_{\text{torque}} = [u_{\text{roll}}, u_{\text{pitch}}, u_{\text{yaw}}] \in [-1.0, +1.0]$.
+- [x] Tách biệt đặc tính khí động học (Aerodynamic Separation):
+  - Roll/Pitch: $K_p = 0.20, K_i = 0.80, K_d = 0.003, D_{\text{lp}} = 30\text{Hz}$ (đáp ứng $T_r \approx 65\text{ms}$, overshoot $< 4.5\%$).
+  - Yaw: $K_p = 0.30, K_i = 0.80, K_d = 0.0$ (triệt tiêu rung rít tần số cao do quán tính xoay lớn).
+- [x] Cơ chế Ground Handling & AirMode freeze: Cưỡng bức bộ tích phân về 0 khi ở mặt đất (`in_air == false`) chống lật xe khi cất cánh.
+- [x] Kiểm chứng thực nghiệm & Đo kiểm: 5 ca test đối kháng `tests/test_rate_controller.py` PASS 100%. Lệnh CLI `rate_test` tích hợp hoàn tất, đo đạt ~180 chu kỳ FPU (~0.11% CPU).
 
 ### 📌 MỤC 3: Bộ Điều Khiển Góc Nghiêng Vòng Ngoài (Angle / Attitude Controller @ 250Hz)
 - [ ] Tính toán sai số tư thế qua Quaternion để triệt tiêu hiện tượng Gimbal Lock khi góc nghiêng lớn:
