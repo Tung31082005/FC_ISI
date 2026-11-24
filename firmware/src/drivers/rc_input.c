@@ -71,24 +71,16 @@ void rc_input_update(void) {
     rc_data.rssi             = io.rc_rssi;
     rc_data.frame_count      = io.rc_frame_count;
     rc_data.lost_frame_count = io.rc_lost_frame_count;
+    rc_data.last_frame_ms    = now_ms; /* Valid RC signal confirmed by PX4IO hardware */
 
     if (io.rc_frame_count != prev_frame_count) {
       prev_frame_count = io.rc_frame_count;
-      rc_data.last_frame_ms = now_ms;
     }
 
     memcpy(rc_data.raw_pwm, io.rc_pwm, sizeof(rc_data.raw_pwm));
 
-    /* Check timeout */
-    if ((now_ms - rc_data.last_frame_ms) > RC_TIMEOUT_MS && rc_data.last_frame_ms > 0) {
-      rc_data.status   = RC_STATUS_TIMEOUT;
-      rc_data.active   = false;
-      rc_data.failsafe = true;
-      rc_data.roll     = 0.0f;
-      rc_data.pitch    = 0.0f;
-      rc_data.yaw      = 0.0f;
-      rc_data.throttle = 0.0f;
-    } else if (io.rc_failsafe) {
+    /* Check receiver failsafe flag reported by PX4IO hardware */
+    if (io.rc_failsafe) {
       rc_data.status   = RC_STATUS_FAILSAFE;
       rc_data.active   = false;
       rc_data.failsafe = true;
@@ -123,9 +115,9 @@ void rc_input_update(void) {
     }
   } else {
     /* No receiver or IO coprocessor offline */
-    rc_data.status   = (rc_data.frame_count > 0) ? RC_STATUS_TIMEOUT : RC_STATUS_DISCONNECTED;
+    rc_data.status   = (rc_data.frame_count > 0 || rc_data.last_frame_ms > 0) ? RC_STATUS_TIMEOUT : RC_STATUS_DISCONNECTED;
     rc_data.active   = false;
-    rc_data.failsafe = (rc_data.frame_count > 0); /* Signal lost in operation = failsafe */
+    rc_data.failsafe = true;
     rc_data.roll     = 0.0f;
     rc_data.pitch    = 0.0f;
     rc_data.yaw      = 0.0f;
@@ -161,7 +153,8 @@ const char *rc_input_get_protocol_name(uint8_t protocol) {
   switch (protocol) {
     case 1:  return "PPM";
     case 2:  return "DSM";
-    case 3:  return "SBUS";
+    case 3:
+    case 33: return "SBUS";
     case 4:  return "ST24";
     case 5:  return "SUMD";
     default: return "NONE";
