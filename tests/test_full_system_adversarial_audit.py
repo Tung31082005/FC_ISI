@@ -44,6 +44,7 @@ ALL_TEST_MODULES = [
     ("Tầng 4.1: Thuật toán PID Nâng Cao Anti-Windup", "test_pid_controller.py"),
     ("Tầng 4.2: Rate Controller Vòng Trong @ 1000Hz", "test_rate_controller.py"),
     ("Tầng 4.3: Attitude Controller Vòng Ngoài @ 250Hz", "test_attitude_controller.py"),
+    ("Tầng 4.4: Quad-X Mixer & Dynamic Desaturation", "test_quad_mixer.py"),
     ("Đa luồng Concurrency: Heading Fusion", "test_concurrency_heading.py"),
     ("Đa luồng Concurrency: Safety & Logger DMA", "test_concurrency_safety.py"),
     ("Toàn hệ thống: System Adversarial Stress Audit", "test_system_adversarial_audit.py"),

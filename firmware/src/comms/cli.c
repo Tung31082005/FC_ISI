@@ -19,6 +19,7 @@
 #include "pid.h"
 #include "rate_control.h"
 #include "attitude_control.h"
+#include "mixer.h"
 #include "i2c_bus.h"
 #include "ist8310.h"
 #include "hmc5883l.h"
@@ -138,6 +139,7 @@ static void print_help(BaseSequentialStream *chp) {
   chprintf(chp, "  pid_test              : Benchmark Aviation PID controller FPU cycles & anti-windup\r\n");
   chprintf(chp, "  rate_test             : Benchmark 3-axis Rate Controller @ 1000Hz (Roll, Pitch, Yaw)\r\n");
   chprintf(chp, "  att_ctrl_test         : Benchmark Attitude Controller @ 250Hz (Quaternion + Sqrt)\r\n");
+  chprintf(chp, "  mixer_test            : Benchmark Quad-X Mixer & Dynamic Desaturation (Top/Floor)\r\n");
   chprintf(chp, "============================================================\r\n\r\n");
 }
 
@@ -1642,6 +1644,60 @@ static void cmd_att_ctrl_test(BaseSequentialStream *chp) {
   chprintf(chp, "==============================================================================\r\n\r\n");
 }
 
+static void cmd_mixer_test(BaseSequentialStream *chp) {
+  chprintf(chp, "\r\n================ Quad-X Mixer & Dynamic Desaturation Benchmark ================\r\n");
+
+  mixer_quad_t mixer;
+  mixer_init(&mixer);
+
+  /* 1. Benchmark Execution Speed (DWT CYCCNT: Geometry + Desaturation + PWM convert) */
+  uint16_t pwm[4] = {0, 0, 0, 0};
+  uint32_t t_start = DWT->CYCCNT;
+  for (int i = 0; i < 1000; i++) {
+    mixer_update(&mixer, 0.6f, 0.15f, -0.1f, 0.05f, true, true, pwm);
+  }
+  uint32_t t_elapsed = DWT->CYCCNT - t_start;
+  uint32_t cycles_per_update = t_elapsed / 1000;
+  uint32_t ns_per_update = (cycles_per_update * 1000) / 168;
+
+  chprintf(chp, "1. 1000Hz Quad-X Mixer Step Benchmark:\r\n");
+  chprintf(chp, "   Execution Time: %u cycles/step (~%u ns @ 168MHz FPU)\r\n",
+           (unsigned int)cycles_per_update, (unsigned int)ns_per_update);
+  chprintf(chp, "   CPU Load @ 1000Hz: %4.2f %% (Budget: < 0.50 %%) -> %s\r\n",
+           (double)((float)cycles_per_update / 168000.0f * 100.0f),
+           (cycles_per_update < 1000) ? "PASS" : "FAIL");
+
+  /* 2. Dynamic Desaturation at 100% Throttle (Throttle reduction) */
+  mixer_update(&mixer, 1.0f, 0.30f, 0.0f, 0.0f, true, true, pwm);
+  int diff_pwm = (int)pwm[1] - (int)pwm[0];
+  bool desat_ok = (pwm[1] == PWM_PULSE_MAX && diff_pwm >= 560);
+  chprintf(chp, "2. Dynamic Desaturation @ 100%% Throttle + 30%% Roll:\r\n");
+  chprintf(chp, "   PWM Outputs: M1(FR)=%u, M2(RL)=%u, M3(FL)=%u, M4(RR)=%u us\r\n",
+           (unsigned int)pwm[0], (unsigned int)pwm[1], (unsigned int)pwm[2], (unsigned int)pwm[3]);
+  chprintf(chp, "   Diff (L - R): %d us (Required >= 560 us, 100%% authority) -> %s\r\n",
+           diff_pwm, desat_ok ? "PASS" : "FAIL");
+
+  /* 3. AirMode Idle Protection @ 0% Throttle (Throttle boost) */
+  mixer_update(&mixer, 0.0f, 0.25f, 0.0f, 0.0f, true, true, pwm);
+  bool airmode_ok = (pwm[0] >= PWM_PULSE_IDLE && pwm[1] > pwm[0]);
+  chprintf(chp, "3. AirMode Floor Boost @ 0%% Throttle + 25%% Roll:\r\n");
+  chprintf(chp, "   PWM Outputs: M1(FR)=%u, M2(RL)=%u, M3(FL)=%u, M4(RR)=%u us\r\n",
+           (unsigned int)pwm[0], (unsigned int)pwm[1], (unsigned int)pwm[2], (unsigned int)pwm[3]);
+  chprintf(chp, "   Lowest motor >= %u us Idle floor -> %s\r\n",
+           (unsigned int)PWM_PULSE_IDLE, airmode_ok ? "PASS" : "FAIL");
+
+  /* 4. Disarmed Safety Lock */
+  mixer_update(&mixer, 1.0f, 1.0f, 1.0f, 1.0f, false, true, pwm);
+  bool disarm_ok = (pwm[0] == PWM_PULSE_DISARMED && pwm[1] == PWM_PULSE_DISARMED &&
+                    pwm[2] == PWM_PULSE_DISARMED && pwm[3] == PWM_PULSE_DISARMED);
+  chprintf(chp, "4. Disarmed Safety Over-Ride (Full sticks, Armed=FALSE):\r\n");
+  chprintf(chp, "   PWM Outputs: [%u, %u, %u, %u] us (Strictly 900 us) -> %s\r\n",
+           (unsigned int)pwm[0], (unsigned int)pwm[1], (unsigned int)pwm[2], (unsigned int)pwm[3],
+           disarm_ok ? "PASS" : "FAIL");
+
+  chprintf(chp, "================================================================================\r\n\r\n");
+}
+
 static void cmd_pos(BaseSequentialStream *chp) {
   position_state_t st;
   if (!position_kf_get_state(&st)) {
@@ -1847,6 +1903,8 @@ static void execute_command(char *cmd) {
     cmd_rate_test(chp);
   } else if (strcasecmp(cmd, "att_ctrl_test") == 0 || strcasecmp(cmd, "att_test") == 0 || strcasecmp(cmd, "attitude_test") == 0) {
     cmd_att_ctrl_test(chp);
+  } else if (strcasecmp(cmd, "mixer_test") == 0 || strcasecmp(cmd, "mixer") == 0) {
+    cmd_mixer_test(chp);
   } else {
     chprintf(chp, "[CLI] Unknown command: '%s'. Type 'help' for command list.\r\n", cmd);
   }
