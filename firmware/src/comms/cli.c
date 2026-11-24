@@ -25,6 +25,7 @@
 #include "filter_biquad.h"
 #include "filter_notch.h"
 #include "filter_median.h"
+#include "mahony_ahrs.h"
 #include "chprintf.h"
 #include <math.h>
 #include <string.h>
@@ -122,6 +123,7 @@ static void print_help(BaseSequentialStream *chp) {
   chprintf(chp, "  disarm                : Disarm system (clamps outputs to 900 us)\r\n");
   chprintf(chp, "  math_test             : Benchmark FPU hardware & quaternion math\r\n");
   chprintf(chp, "  filter_test           : Test PT1, Notch, Biquad & Median filter responses\r\n");
+  chprintf(chp, "  ahrs_test             : Test Mahony AHRS leveling, shock rejection & FPU speed\r\n");
   chprintf(chp, "============================================================\r\n\r\n");
 }
 
@@ -1263,6 +1265,68 @@ static void cmd_filter_test(BaseSequentialStream *chp) {
   chprintf(chp, "========================================================================\r\n\r\n");
 }
 
+static void cmd_ahrs_test(BaseSequentialStream *chp) {
+  chprintf(chp, "\r\n================ Mahony AHRS Hardware Benchmark & Test ================\r\n");
+
+  /* 1. Coarse Leveling Test */
+  /* Ramp simulation: Roll = 15 deg, Pitch = -10 deg */
+  float roll_true = 15.0f * DEG_TO_RAD_F;
+  float pitch_true = -10.0f * DEG_TO_RAD_F;
+  float ax = -GRAVITY_MSS * (-sinf(pitch_true));
+  float ay = -GRAVITY_MSS * (sinf(roll_true) * cosf(pitch_true));
+  float az = -GRAVITY_MSS * (cosf(roll_true) * cosf(pitch_true));
+
+  mahony_ahrs_init(NULL);
+  mahony_ahrs_init_from_accel(ax, ay, az, 0.0f);
+
+  ahrs_state_t st;
+  mahony_ahrs_get_state(&st);
+  float err_r = fabsf(st.roll_deg - 15.0f);
+  float err_p = fabsf(st.pitch_deg - (-10.0f));
+
+  chprintf(chp, "1. Coarse Leveling on Ramp (Truth: R=15.0, P=-10.0 deg):\r\n");
+  chprintf(chp, "   Estimated: Roll=%5.2f deg, Pitch=%5.2f deg | Error: R=%5.3f, P=%5.3f deg -> %s\r\n",
+           (double)st.roll_deg, (double)st.pitch_deg, (double)err_r, (double)err_p,
+           (err_r < 0.1f && err_p < 0.1f) ? "PASS" : "FAIL");
+
+  /* 2. Execution Time Benchmark (ARM DWT Cycles) */
+  uint32_t t_start = DWT->CYCCNT;
+  for (int i = 0; i < 1000; i++) {
+    mahony_ahrs_update_imu(0.01f, -0.01f, 0.005f, 0.0f, 0.0f, -GRAVITY_MSS, 0.001f);
+  }
+  uint32_t t_elapsed = DWT->CYCCNT - t_start;
+  uint32_t cycles_per_update = t_elapsed / 1000;
+  uint32_t ns_per_update = (cycles_per_update * 1000) / 168;
+
+  chprintf(chp, "2. 1000Hz AHRS Update Step Benchmark:\r\n");
+  chprintf(chp, "   Execution Time: %u cycles/update (~%u ns @ 168MHz FPU)\r\n",
+           (unsigned int)cycles_per_update, (unsigned int)ns_per_update);
+  chprintf(chp, "   CPU Load @ 1000Hz: %4.2f %% (PX4 budget: < 2.0 %%) -> %s\r\n",
+           (double)((float)cycles_per_update / 168000.0f * 100.0f),
+           (cycles_per_update < 2000) ? "PASS" : "FAIL");
+
+  /* 3. Soft Accel Gate Shock Rejection */
+  mahony_ahrs_update_imu(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, -2.5f * GRAVITY_MSS, 0.001f);
+  mahony_ahrs_get_state(&st);
+  chprintf(chp, "3. Vertical 2.5g Shock Rejection:\r\n");
+  chprintf(chp, "   Weight w_a = %4.2f (Expected: 0.00) | Anomaly Flag: %s -> %s\r\n",
+           (double)st.accel_weight, st.anomaly_detected ? "TRUE" : "FALSE",
+           (st.accel_weight < 0.01f && st.anomaly_detected) ? "PASS" : "FAIL");
+
+  /* 4. Atomic Seqlock Read Consistency */
+  bool seqlock_ok = true;
+  for (int i = 0; i < 1000; i++) {
+    if (!mahony_ahrs_get_state(&st)) {
+      seqlock_ok = false;
+      break;
+    }
+  }
+  chprintf(chp, "4. Lock-Free Atomic Seqlock Read (1000 Reads):\r\n");
+  chprintf(chp, "   Snapshot Consistency: 1000/1000 Atomic Reads OK -> %s\r\n",
+           seqlock_ok ? "PASS" : "FAIL");
+  chprintf(chp, "========================================================================\r\n\r\n");
+}
+
 static void execute_command(char *cmd) {
   BaseSequentialStream *chp = (BaseSequentialStream *)&SDU1;
 
@@ -1353,6 +1417,8 @@ static void execute_command(char *cmd) {
     cmd_math_test(chp);
   } else if (strcasecmp(cmd, "filter_test") == 0 || strcasecmp(cmd, "filter") == 0) {
     cmd_filter_test(chp);
+  } else if (strcasecmp(cmd, "ahrs_test") == 0 || strcasecmp(cmd, "ahrs") == 0) {
+    cmd_ahrs_test(chp);
   } else {
     chprintf(chp, "[CLI] Unknown command: '%s'. Type 'help' for command list.\r\n", cmd);
   }

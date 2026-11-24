@@ -1,0 +1,286 @@
+/**
+ * @file    mahony_ahrs.c
+ * @brief   Mahony SO(3) Attitude & Heading Reference System (AHRS) @ 1000Hz.
+ * @details Conforms to aviation NED (North-East-Down) Earth Frame and
+ *          FRD (Front-Right-Down) Body Frame standards.
+ *          Cross-referenced with PX4 Autopilot attitude_estimator_q.
+ */
+
+#include "mahony_ahrs.h"
+#include "hrt.h"
+#include <string.h>
+#include <math.h>
+
+/* Internal State Variables */
+static quaternion_t   g_q;
+static quaternion_t   g_last_valid_q;
+static float          g_gyro_bias[3];
+static ahrs_config_t  g_config;
+static ahrs_state_t   g_ahrs_state;
+static volatile uint32_t g_seqlock = 0;
+static bool           g_initialized = false;
+static uint32_t       g_update_count = 0;
+
+/* Lock-Free Seqlock Helpers */
+static inline void seqlock_write_begin(void) {
+  g_seqlock++;
+  __asm volatile ("dmb" ::: "memory");
+}
+
+static inline void seqlock_write_end(void) {
+  __asm volatile ("dmb" ::: "memory");
+  g_seqlock++;
+}
+
+void mahony_ahrs_init(const ahrs_config_t *config) {
+  if (config != NULL) {
+    g_config = *config;
+  } else {
+    /* Default flight-proven parameters for Quad-X */
+    g_config.kp                    = 0.40f;    /* Proportional feedback gain */
+    g_config.ki                    = 0.02f;    /* Integral bias learning gain */
+    g_config.bias_max_rads         = 0.035f;   /* Clamp to ~2.0 deg/s */
+    g_config.rate_gate_limit_rads  = 0.175f;   /* 10 deg/s threshold (PX4 match) */
+    g_config.accel_gate_norm       = 0.12f;    /* 12% gravity window */
+  }
+
+  mahony_ahrs_reset();
+  g_initialized = true;
+}
+
+void mahony_ahrs_reset(void) {
+  seqlock_write_begin();
+
+  quat_init(&g_q, 1.0f, 0.0f, 0.0f, 0.0f);
+  g_last_valid_q = g_q;
+
+  g_gyro_bias[0] = 0.0f;
+  g_gyro_bias[1] = 0.0f;
+  g_gyro_bias[2] = 0.0f;
+
+  memset(&g_ahrs_state, 0, sizeof(g_ahrs_state));
+  g_ahrs_state.q = g_q;
+  g_ahrs_state.converged = false;
+  g_ahrs_state.anomaly_detected = false;
+
+  seqlock_write_end();
+}
+
+void mahony_ahrs_init_from_accel(float ax, float ay, float az, float initial_yaw_rad) {
+  float norm_sq = ax * ax + ay * ay + az * az;
+  if (norm_sq < 1.0f) {
+    return; /* Invalid accel data */
+  }
+
+  float inv_norm = inv_sqrtf(norm_sq);
+  float ax_n = ax * inv_norm;
+  float ay_n = ay * inv_norm;
+  float az_n = az * inv_norm;
+
+  /* Specific force reaction at rest points towards -Zb (opposite to gravity) */
+  float roll = fast_atan2f(-ay_n, -az_n);
+  float pitch = fast_atan2f(ax_n, sqrtf(ay_n * ay_n + az_n * az_n));
+
+  seqlock_write_begin();
+  quat_from_euler(&g_q, roll, pitch, initial_yaw_rad);
+  quat_normalize(&g_q);
+  g_last_valid_q = g_q;
+
+  g_ahrs_state.q = g_q;
+  quat_to_euler(&g_q, &g_ahrs_state.euler.roll, &g_ahrs_state.euler.pitch, &g_ahrs_state.euler.yaw);
+  g_ahrs_state.roll_deg  = g_ahrs_state.euler.roll * RAD_TO_DEG_F;
+  g_ahrs_state.pitch_deg = g_ahrs_state.euler.pitch * RAD_TO_DEG_F;
+  g_ahrs_state.yaw_deg   = g_ahrs_state.euler.yaw * RAD_TO_DEG_F;
+  g_ahrs_state.converged = true;
+  seqlock_write_end();
+}
+
+void mahony_ahrs_update_imu(float gx, float gy, float gz,
+                            float ax, float ay, float az,
+                            float dt) {
+  if (!g_initialized) {
+    mahony_ahrs_init(NULL);
+  }
+
+  /* Clamp dt to realistic bounds [0.5ms, 5.0ms] to avoid integration instability */
+  if (dt < 0.0005f || dt > 0.005f) {
+    dt = 0.001f;
+  }
+
+  g_update_count++;
+
+  /* 1. Predict gravity direction in body frame (v_up points towards -Zb when level) */
+  float q0 = g_q.q0;
+  float q1 = g_q.q1;
+  float q2 = g_q.q2;
+  float q3 = g_q.q3;
+
+  float vx = 2.0f * (q0 * q2 - q1 * q3);
+  float vy = -2.0f * (q0 * q1 + q2 * q3);
+  float vz = 2.0f * (q1 * q1 + q2 * q2) - 1.0f;
+
+  /* 2. Process Accelerometer Correction & Compute Soft Gate Weights */
+  float ex = 0.0f, ey = 0.0f, ez = 0.0f;
+  float w_a = 0.0f;
+  bool anomaly = false;
+
+  float a_norm_sq = ax * ax + ay * ay + az * az;
+  if (a_norm_sq > 0.01f) {
+    float a_mag = sqrtf(a_norm_sq);
+    float a_inv = 1.0f / a_mag;
+    float ax_n = ax * a_inv;
+    float ay_n = ay * a_inv;
+    float az_n = az * a_inv;
+
+    /* Tilt error: e_a = a_norm x v_up */
+    ex = ay_n * vz - az_n * vy;
+    ey = az_n * vx - ax_n * vz;
+    ez = ax_n * vy - ay_n * vx;
+
+    /* A. Soft Accel Gate: w_norm based on deviation from 1g */
+    float delta_a = fabsf(a_mag - GRAVITY_MSS) / GRAVITY_MSS;
+    if (delta_a > (g_config.accel_gate_norm * 2.0f)) {
+      anomaly = true;
+    }
+    float norm_ratio = delta_a / g_config.accel_gate_norm;
+    float w_norm = 1.0f - (norm_ratio * norm_ratio);
+    w_norm = constrain_float(w_norm, 0.0f, 1.0f);
+
+    /* B. Angular Rate Gate: w_omega reduces accel weight during fast rotation (centrifugal protection) */
+    float omega_sq = gx * gx + gy * gy + gz * gz;
+    const float rate_cutoff_sq = 0.87f * 0.87f; /* ~50 deg/s threshold */
+    float w_omega = 1.0f / (1.0f + (omega_sq / rate_cutoff_sq));
+
+    /* Combined acceleration weight */
+    w_a = w_norm * w_omega;
+
+    /* C. Gyro Bias Learning Clamp (PX4 Conformance: |omega| < 10 deg/s and w_a > 0.2) */
+    const float bias_rate_limit_sq = g_config.rate_gate_limit_rads * g_config.rate_gate_limit_rads;
+    if (w_a > 0.2f && omega_sq < bias_rate_limit_sq) {
+      g_gyro_bias[0] -= g_config.ki * ex * dt;
+      g_gyro_bias[1] -= g_config.ki * ey * dt;
+      g_gyro_bias[2] -= g_config.ki * ez * dt;
+
+      /* Clamp bias magnitude */
+      float b_mag = sqrtf(sq(g_gyro_bias[0]) + sq(g_gyro_bias[1]) + sq(g_gyro_bias[2]));
+      if (b_mag > g_config.bias_max_rads) {
+        float b_scale = g_config.bias_max_rads / b_mag;
+        g_gyro_bias[0] *= b_scale;
+        g_gyro_bias[1] *= b_scale;
+        g_gyro_bias[2] *= b_scale;
+      }
+    }
+  }
+
+  /* 3. Correct Angular Velocity with Feedback and Bias */
+  float wx_corr = gx - g_gyro_bias[0] + (w_a * g_config.kp * ex);
+  float wy_corr = gy - g_gyro_bias[1] + (w_a * g_config.kp * ey);
+  float wz_corr = gz - g_gyro_bias[2] + (w_a * g_config.kp * ez);
+
+  /* 4. Quaternion 1st-Order Kinematic Integration: q_dot = 0.5 * q (x) omega */
+  float half_dt = 0.5f * dt;
+  float dq0 = (-q1 * wx_corr - q2 * wy_corr - q3 * wz_corr) * half_dt;
+  float dq1 = ( q0 * wx_corr + q2 * wz_corr - q3 * wy_corr) * half_dt;
+  float dq2 = ( q0 * wy_corr - q1 * wz_corr + q3 * wx_corr) * half_dt;
+  float dq3 = ( q0 * wz_corr + q1 * wy_corr - q2 * wx_corr) * half_dt;
+
+  quaternion_t q_new;
+  q_new.q0 = q0 + dq0;
+  q_new.q1 = q1 + dq1;
+  q_new.q2 = q2 + dq2;
+  q_new.q3 = q3 + dq3;
+
+  /* 5. Fast Normalization & Numerical Recovery Guard */
+  if (quat_is_valid(&q_new)) {
+    quat_normalize(&q_new);
+    g_q = q_new;
+    g_last_valid_q = q_new;
+  } else {
+    /* Recover from numerical singularity */
+    g_q = g_last_valid_q;
+    anomaly = true;
+  }
+
+  /* 6. Publish Lock-Free Atomic State Snapshot via Seqlock */
+  seqlock_write_begin();
+
+  g_ahrs_state.q = g_q;
+  quat_to_euler(&g_q, &g_ahrs_state.euler.roll, &g_ahrs_state.euler.pitch, &g_ahrs_state.euler.yaw);
+  g_ahrs_state.roll_deg  = g_ahrs_state.euler.roll * RAD_TO_DEG_F;
+  g_ahrs_state.pitch_deg = g_ahrs_state.euler.pitch * RAD_TO_DEG_F;
+  g_ahrs_state.yaw_deg   = g_ahrs_state.euler.yaw * RAD_TO_DEG_F;
+
+  g_ahrs_state.rates_body[0] = gx - g_gyro_bias[0];
+  g_ahrs_state.rates_body[1] = gy - g_gyro_bias[1];
+  g_ahrs_state.rates_body[2] = gz - g_gyro_bias[2];
+
+  g_ahrs_state.rates_deg[0] = g_ahrs_state.rates_body[0] * RAD_TO_DEG_F;
+  g_ahrs_state.rates_deg[1] = g_ahrs_state.rates_body[1] * RAD_TO_DEG_F;
+  g_ahrs_state.rates_deg[2] = g_ahrs_state.rates_body[2] * RAD_TO_DEG_F;
+
+  g_ahrs_state.gyro_bias[0] = g_gyro_bias[0];
+  g_ahrs_state.gyro_bias[1] = g_gyro_bias[1];
+  g_ahrs_state.gyro_bias[2] = g_gyro_bias[2];
+
+  g_ahrs_state.accel_weight     = w_a;
+  g_ahrs_state.timestamp_us     = hrt_micros();
+  g_ahrs_state.update_count     = g_update_count;
+  g_ahrs_state.converged        = true;
+  g_ahrs_state.anomaly_detected = anomaly;
+
+  seqlock_write_end();
+}
+
+void mahony_ahrs_update_yaw(float mag_heading_rad, float mag_weight, float dt) {
+  (void)dt;
+  if (!g_initialized || mag_weight <= 0.0f) {
+    return;
+  }
+
+  /* Compute current estimated heading */
+  float current_yaw = g_ahrs_state.euler.yaw;
+  float yaw_err = wrap_pi(mag_heading_rad - current_yaw);
+
+  /* Project yaw error onto Earth Z-axis (NED Down) to only correct Heading */
+  /* Compute delta rotation quaternion dq around Z-axis */
+  float half_dyaw = 0.5f * (mag_weight * yaw_err);
+  quaternion_t dq;
+  dq.q0 = cosf(half_dyaw);
+  dq.q1 = 0.0f;
+  dq.q2 = 0.0f;
+  dq.q3 = sinf(half_dyaw);
+
+  seqlock_write_begin();
+  quat_multiply(&g_q, &dq, &g_q);
+  quat_normalize(&g_q);
+  g_last_valid_q = g_q;
+  seqlock_write_end();
+}
+
+bool mahony_ahrs_get_state(ahrs_state_t *out) {
+  if (out == NULL) {
+    return false;
+  }
+
+  /* Up to 5 retries to handle extremely rare concurrent writer preemptions */
+  for (int retry = 0; retry < 5; retry++) {
+    uint32_t s1 = g_seqlock;
+    if (s1 & 1) {
+      continue; /* Writer is currently active */
+    }
+    __asm volatile ("dmb" ::: "memory");
+    *out = g_ahrs_state;
+    __asm volatile ("dmb" ::: "memory");
+    uint32_t s2 = g_seqlock;
+    if (s1 == s2) {
+      return true; /* Consistent atomic snapshot */
+    }
+  }
+
+  return false;
+}
+
+void mahony_ahrs_set_tuning(float kp, float ki) {
+  if (kp >= 0.0f) g_config.kp = kp;
+  if (ki >= 0.0f) g_config.ki = ki;
+}
