@@ -490,9 +490,12 @@ int main(void) {
         rc_input_data_t rc;
         rc_input_get_data(&rc);
         if (rc.active) {
-          chsnprintf(rc_str, sizeof(rc_str), "RC:[%s,%uCH]",
+          chsnprintf(rc_str, sizeof(rc_str), "RC:[%s,%uCH,%u,%u,%u,%u,%u,%u]",
                      rc_input_get_protocol_name(rc.protocol),
-                     (unsigned int)rc.channel_count);
+                     (unsigned int)rc.channel_count,
+                     (unsigned int)rc.raw_pwm[0], (unsigned int)rc.raw_pwm[1],
+                     (unsigned int)rc.raw_pwm[2], (unsigned int)rc.raw_pwm[3],
+                     (unsigned int)rc.raw_pwm[4], (unsigned int)rc.raw_pwm[5]);
         } else if (rc.status == RC_STATUS_FAILSAFE) {
           chsnprintf(rc_str, sizeof(rc_str), "RC:[FAILSAFE]");
         } else {

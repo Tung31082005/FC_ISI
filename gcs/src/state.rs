@@ -49,6 +49,12 @@ pub struct FlightState {
     // Timestamp
     pub flight_time_secs: u32,
     pub last_packet_time: Instant,
+
+    // RC Radio Channels (QGroundControl Style)
+    pub rc_active: bool,
+    pub rc_protocol: String,
+    pub rc_channel_count: u8,
+    pub rc_channels: [u16; 16],
 }
 
 impl Default for FlightState {
@@ -84,6 +90,10 @@ impl Default for FlightState {
             ground_speed_mps: 0.0,
             flight_time_secs: 0,
             last_packet_time: Instant::now(),
+            rc_active: false,
+            rc_protocol: "NONE".to_string(),
+            rc_channel_count: 0,
+            rc_channels: [1500; 16],
         }
     }
 }

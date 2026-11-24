@@ -46,6 +46,8 @@ impl TelemetryParser {
                 Self::parse_battery(p, state);
             } else if p.starts_with("GPS:") {
                 Self::parse_gps(p, state);
+            } else if p.starts_with("RC:[") {
+                Self::parse_rc(p, state);
             }
         }
 
@@ -243,6 +245,45 @@ impl TelemetryParser {
             if let Some(comma) = rest.find(',') {
                 if let Ok(lon) = rest[..comma].trim().parse::<f64>() {
                     state.gps_lon = lon;
+                }
+            }
+        }
+    }
+
+    fn parse_rc(part: &str, state: &mut FlightState) {
+        // Example: RC:[SBUS,16CH,1502,1498,1100,1504,1000,1500]
+        // Or: RC:[FAILSAFE] or RC:[NO_SIGNAL]
+        if let Some(start) = part.find('[') {
+            if let Some(end) = part.find(']') {
+                let inner = &part[start + 1..end];
+                let tokens: Vec<&str> = inner.split(',').map(|s| s.trim()).collect();
+                if tokens.is_empty() {
+                    return;
+                }
+
+                if tokens[0] == "FAILSAFE" {
+                    state.rc_active = false;
+                    state.rc_protocol = "FAILSAFE".to_string();
+                } else if tokens[0] == "NO_SIGNAL" {
+                    state.rc_active = false;
+                    state.rc_protocol = "NO_SIGNAL".to_string();
+                } else {
+                    state.rc_active = true;
+                    state.rc_protocol = tokens[0].to_string();
+                    if tokens.len() > 1 && tokens[1].ends_with("CH") {
+                        if let Ok(count) = tokens[1].trim_end_matches("CH").parse::<u8>() {
+                            state.rc_channel_count = count;
+                        }
+                    }
+
+                    // Parse channel PWM values (starting at index 2)
+                    for (i, token) in tokens.iter().skip(2).enumerate() {
+                        if i < 16 {
+                            if let Ok(pwm) = token.parse::<u16>() {
+                                state.rc_channels[i] = pwm;
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -24,6 +24,7 @@ pub struct GcsApp {
     pub active_tab: usize,
     pub show_config_drawer: bool,
     pub param_mgr: ParamManager,
+    pub radio_state: crate::ui::radio_view::RadioViewState,
     // Multi-stage telemetry filter & frame-rate independent smoothed variables
     pub filter: AttitudeFilter,
     pub display_roll: f32,
@@ -61,6 +62,7 @@ impl GcsApp {
             active_tab: 0,
             show_config_drawer: false,
             param_mgr: ParamManager::new(),
+            radio_state: crate::ui::radio_view::RadioViewState::default(),
             filter: AttitudeFilter::new(),
             display_roll: 0.0_f32,
             display_pitch: 0.0_f32,
@@ -610,6 +612,7 @@ impl eframe::App for GcsApp {
                     (2, "MOT", "Motors & Actuators"),
                     (3, "CLI", "Interactive MAVLink / Shell CLI"),
                     (4, "PRM", "Vehicle Parameters & Compass (QGC Style)"),
+                    (5, "RC",  "Radio Transmitter Setup & Channels (QGC Style)"),
                 ];
 
                 ui.vertical_centered(|ui| {
@@ -821,6 +824,18 @@ impl eframe::App for GcsApp {
                         crate::ui::param_view::render_param_view(
                             ui,
                             &mut self.param_mgr,
+                            &self.tx_cmd,
+                        );
+                    });
+            }
+            5 => {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::default().fill(Color32::from_rgb(0x08, 0x0B, 0x11)).inner_margin(8.0_f32))
+                    .show(ctx, |ui| {
+                        crate::ui::radio_view::render_radio_view(
+                            ui,
+                            &self.state,
+                            &mut self.radio_state,
                             &self.tx_cmd,
                         );
                     });
