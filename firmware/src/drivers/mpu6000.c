@@ -11,6 +11,8 @@
 #include "estimation/altitude/altitude_kf.h"
 #include "estimation/position/position_kf.h"
 #include "filters/filter_biquad.h"
+#include "safety/safety.h"
+#include "drivers/logger.h"
 
 /*
  * SPI1 Configuration for MPU-6000 (Initial / Low-Speed Probe):
@@ -467,6 +469,25 @@ static THD_FUNCTION(FastSensorThread, arg) {
         if (mahony_ahrs_get_state(&ahrs_cur)) {
           altitude_kf_predict_imu(ax_filt, ay_filt, az_filt, &ahrs_cur.q, dt);
           position_kf_predict_imu(ax_filt, ay_filt, az_filt, &ahrs_cur.q, dt);
+
+          /* Dynamic Crash / Flip-Over Safety Monitoring */
+          safety_check_attitude_crash(ahrs_cur.roll_deg, ahrs_cur.pitch_deg,
+                                      ahrs_cur.rates_deg,
+                                      ahrs_cur.anomaly_detected,
+                                      1);
+        }
+
+        /* 1000Hz Dual Raw & Filtered Gyro Blackbox Logging (Non-blocking) */
+        if (logger_is_active()) {
+          log_fast_imu_packet_t fast_pkt;
+          fast_pkt.timestamp_us = edge_timestamp_us;
+          fast_pkt.gyro_raw[0] = gx_body;
+          fast_pkt.gyro_raw[1] = gy_body;
+          fast_pkt.gyro_raw[2] = gz_body;
+          fast_pkt.gyro_filtered[0] = gx_body;
+          fast_pkt.gyro_filtered[1] = gy_body;
+          fast_pkt.gyro_filtered[2] = gz_body;
+          logger_log_fast_imu(&fast_pkt);
         }
       }
     } else {

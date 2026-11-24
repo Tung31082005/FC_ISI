@@ -34,6 +34,7 @@ extern "C" {
 
 #define LOG_TYPE_SENSOR         0x01U   /* IMU + Baro + Mag snapshot */
 #define LOG_TYPE_EVENT          0x02U   /* System text event string */
+#define LOG_TYPE_FAST_IMU       0x03U   /* 1000Hz Dual Raw & Filtered Gyro for FFT analysis */
 
 /**
  * @brief   Header at the start of each .BIN log file (256 bytes).
@@ -68,6 +69,19 @@ typedef struct __attribute__((packed)) {
   uint8_t   reserved;           /* Reserved / Alignment */
   uint8_t   checksum;           /* XOR checksum of payload */
 } log_sensor_packet_t;
+
+/**
+ * @brief   Compact 36-byte High-Rate 1000Hz Dual Raw & Filtered Gyro Packet for FFT analysis.
+ */
+typedef struct __attribute__((packed)) {
+  uint8_t   magic[2];           /* 0xBB, 0x58 */
+  uint8_t   type;               /* LOG_TYPE_FAST_IMU (0x03) */
+  uint8_t   length;             /* Size of payload (32 bytes) */
+  uint32_t  timestamp_us;       /* Hardware timestamp in microseconds */
+  float     gyro_raw[3];        /* Unfiltered raw gyro [rad/s] */
+  float     gyro_filtered[3];   /* Post-PT1/Notch filtered gyro [rad/s] */
+  uint8_t   checksum;           /* XOR checksum of payload */
+} log_fast_imu_packet_t;
 
 /**
  * @brief   Blackbox Text/Event Packet (72 bytes).
@@ -115,6 +129,13 @@ void logger_start_thread(void);
  * @return  true if queued, false if buffer full or not logging.
  */
 bool logger_log_sensor(const log_sensor_packet_t *pkt);
+
+/**
+ * @brief   Pushes a 36-byte high-rate fast IMU packet (Raw + Filtered Gyro) into Ring Buffer.
+ * @details Non-blocking execution time < 0.4 µs. Drops safely if buffer full.
+ * @return  true if queued, false if buffer full or not logging.
+ */
+bool logger_log_fast_imu(const log_fast_imu_packet_t *pkt);
 
 /**
  * @brief   Pushes an event string into the log.

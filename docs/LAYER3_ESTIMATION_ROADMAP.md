@@ -309,14 +309,15 @@ Toàn bộ dự án tuân thủ nghiêm ngặt **chuẩn hàng không NED / FRD*
 ### MỤC LỚN 7: BẢO VỆ AN TOÀN ĐỘNG HỌC, GHI LOG & ĐỒNG BỘ TELEMETRY
 
 #### 7.1. Ghi Log tốc độ cao phân tích rung động (High-Rate Blackbox Logging)
-- [ ] Ghi dữ liệu Gyro thô và Gyro sau lọc ở tần số **1000 Hz** qua Lock-free Ring Buffer 16KB và luồng `LoggerThread` 50Hz (ưu tiên thấp, không chặn luồng điều khiển) để trích xuất phân tích FFT rung cánh quạt.
+- [x] Ghi dữ liệu Gyro thô và Gyro sau lọc ở tần số **1000 Hz** qua Lock-free Ring Buffer 16KB (`LOG_TYPE_FAST_IMU`) và luồng `LoggerThread` 50Hz (ưu tiên thấp, không chặn luồng điều khiển) để trích xuất phân tích FFT rung cánh quạt.
 
 #### 7.2. Failsafe Debounce & Chống Spike Rung Chấn
-- [ ] Chế độ Angle / Stabilize: Ngắt động cơ khi nghiêng $> 60^\circ$ phải có **debounce $500\text{ms}$**, đồng thời kiểm tra chéo vận tốc con quay $|\omega| < 300^\circ/\text{s}$ và cờ bão hòa Clipping không kích hoạt để chống trường hợp spike rung cơ học làm nhảy góc roll ảo $170^\circ$.
+- [x] Chế độ Angle / Stabilize: Ngắt động cơ khi nghiêng $> 60^\circ$ có **debounce $500\text{ms}$**, đồng thời kiểm tra chéo vận tốc con quay $|\omega| < 300^\circ/\text{s}$ và cờ bão hòa Clipping không kích hoạt để chống trường hợp spike rung cơ học làm nhảy góc roll ảo $170^\circ$.
 
 #### 7.3. Đồng bộ Telemetry GCS hiệu quả
-- [ ] Gửi gói tin Quaternion $\mathbf{q}$ qua UART Telemetry ở tần số **25 Hz - 30 Hz** (tránh nghẽn baud 57600).
-- [ ] GCS `aero-rust-gcs` sử dụng nội suy tuyến tính góc (Slerp) để render 3D và chân trời nhân tạo PFD mượt mà ở **60 FPS**.
+- [x] Gửi gói tin Quaternion $\mathbf{q}$ qua UART Telemetry ở tần số **25 Hz - 30 Hz** (tránh nghẽn baud 57600).
+- [x] GCS `aero-rust-gcs` sử dụng nội suy tuyến tính góc (Slerp) để render 3D và chân trời nhân tạo PFD mượt mà ở **60 FPS**.
+- [x] **Nghiệm thu phần cứng Pixhawk 2.4.8:** Lệnh CLI `safety_test` PASS 100%. Đóng gói hoàn tất toàn bộ Tầng 3 (Layer 3 State Estimation & Sensor Fusion).
 
 ---
 

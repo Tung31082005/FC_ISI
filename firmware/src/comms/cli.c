@@ -130,6 +130,7 @@ static void print_help(BaseSequentialStream *chp) {
   chprintf(chp, "  alt_test              : Benchmark 3-state Altitude Filter FPU speed & gravity\r\n");
   chprintf(chp, "  alt                   : Display live altitude, climb rate & estimated bias\r\n");
   chprintf(chp, "  pos_test              : Benchmark 6-state Horizontal Position Filter & WGS84\r\n");
+  chprintf(chp, "  safety_test           : Test dynamic crash debounce, acrobatic shield & clipping\r\n");
   chprintf(chp, "  pos                   : Display live local NED position & ground velocity\r\n");
   chprintf(chp, "============================================================\r\n\r\n");
 }
@@ -1509,6 +1510,79 @@ static void cmd_pos(BaseSequentialStream *chp) {
   chprintf(chp, "==================================================================\r\n\r\n");
 }
 
+static void cmd_safety_test(BaseSequentialStream *chp) {
+  chprintf(chp, "\r\n================ Dynamic Safety & Crash Failsafe Test ================\r\n");
+
+  /* 1. Test Shock Spike vs Crash Tilt Discrimination */
+  float zero_rates[3] = {0.0f, 0.0f, 0.0f};
+
+  /* Force arm temporarily for test */
+  safety_force_arm();
+
+  /* Sub-test A: 200ms of 75° tilt (Mechanical shock spike) */
+  bool shock_triggered = false;
+  for (int i = 0; i < 200; i++) {
+    if (safety_check_attitude_crash(75.0f, 0.0f, zero_rates, false, 1)) {
+      shock_triggered = true;
+      break;
+    }
+  }
+
+  chprintf(chp, "1. 200ms Shock Spike Rejection (75 deg tilt):\r\n");
+  chprintf(chp, "   Triggered Failsafe: %s (Expected: FALSE) -> %s\r\n",
+           shock_triggered ? "TRUE" : "FALSE",
+           (!shock_triggered) ? "PASS" : "FAIL");
+
+  /* Sub-test B: 550ms of continuous 75° tilt (Real Crash) */
+  bool crash_triggered = false;
+  for (int i = 0; i < 350; i++) { /* +350ms makes total 550ms */
+    if (safety_check_attitude_crash(75.0f, 0.0f, zero_rates, false, 1)) {
+      crash_triggered = true;
+      break;
+    }
+  }
+
+  chprintf(chp, "2. 500ms Continuous Crash Flip-Over Detection:\r\n");
+  chprintf(chp, "   Triggered Failsafe: %s (Expected: TRUE) -> %s\r\n",
+           crash_triggered ? "TRUE" : "FALSE",
+           crash_triggered ? "PASS" : "FAIL");
+
+  /* 2. Acrobatic Rate Shield (> 300 deg/s) */
+  safety_force_arm();
+  float high_rate[3] = {450.0f, 0.0f, 0.0f};
+  bool acro_triggered = false;
+  for (int i = 0; i < 600; i++) {
+    if (safety_check_attitude_crash(75.0f, 0.0f, high_rate, false, 1)) {
+      acro_triggered = true;
+      break;
+    }
+  }
+
+  chprintf(chp, "3. Acrobatic Shield (Roll 75 deg @ 450 deg/s for 600ms):\r\n");
+  chprintf(chp, "   Triggered Failsafe: %s (Expected: FALSE) -> %s\r\n",
+           acro_triggered ? "TRUE" : "FALSE",
+           (!acro_triggered) ? "PASS" : "FAIL");
+
+  /* 3. Sensor Clipping Immunity Shield */
+  safety_force_arm();
+  bool clip_triggered = false;
+  for (int i = 0; i < 600; i++) {
+    if (safety_check_attitude_crash(75.0f, 0.0f, zero_rates, true, 1)) {
+      clip_triggered = true;
+      break;
+    }
+  }
+
+  chprintf(chp, "4. Sensor Clipping Anomaly Shield (75 deg tilt with clipping):\r\n");
+  chprintf(chp, "   Triggered Failsafe: %s (Expected: FALSE) -> %s\r\n",
+           clip_triggered ? "TRUE" : "FALSE",
+           (!clip_triggered) ? "PASS" : "FAIL");
+
+  /* Restore safe disarm state */
+  safety_disarm();
+  chprintf(chp, "======================================================================\r\n\r\n");
+}
+
 static void execute_command(char *cmd) {
   BaseSequentialStream *chp = (BaseSequentialStream *)&SDU1;
 
@@ -1609,6 +1683,8 @@ static void execute_command(char *cmd) {
     cmd_alt(chp);
   } else if (strcasecmp(cmd, "pos_test") == 0 || strcasecmp(cmd, "pos_bench") == 0) {
     cmd_pos_test(chp);
+  } else if (strcasecmp(cmd, "safety_test") == 0 || strcasecmp(cmd, "crash_test") == 0) {
+    cmd_safety_test(chp);
   } else if (strcasecmp(cmd, "pos") == 0 || strcasecmp(cmd, "position") == 0) {
     cmd_pos(chp);
   } else {

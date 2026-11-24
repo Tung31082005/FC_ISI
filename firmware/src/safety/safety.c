@@ -15,6 +15,11 @@
 #include "logger.h"
 #include "hrt.h"
 #include <string.h>
+#include <math.h>
+
+#define CRASH_TILT_MAX_DEG          60.0f  /**< Tilt limit: cos(roll)*cos(pitch) */
+#define CRASH_RATE_MAX_DEG_S        300.0f /**< Rate threshold: flips above this are intentional */
+#define CRASH_DEBOUNCE_THRESHOLD_MS 500U   /**< 500ms continuous violation required */
 
 static safety_status_t safety_status;
 static bool prev_safety_off = false;
@@ -273,6 +278,83 @@ void safety_get_status(safety_status_t *out) {
     memcpy(out, &safety_status, sizeof(safety_status_t));
     chMtxUnlock(&safety_mutex);
   }
+}
+
+void safety_trigger_failsafe(const char *reason) {
+  chMtxLock(&safety_mutex);
+  if (safety_status.is_armed) {
+    safety_disarm_internal();
+  }
+  safety_status.state = SAFETY_STATE_FAILSAFE;
+  rgbled_set_status(RGBLED_STATUS_FAILSAFE);
+  buzzer_play_tune(BUZZER_TUNE_ERROR);
+
+  if (reason != NULL) {
+    logger_log_event(reason);
+  } else {
+    logger_log_event("FAILSAFE_TRIGGERED");
+  }
+  chMtxUnlock(&safety_mutex);
+}
+
+bool safety_check_attitude_crash(float roll_deg, float pitch_deg,
+                                 const float rates_deg[3],
+                                 bool clipping, uint32_t dt_ms) {
+  chMtxLock(&safety_mutex);
+
+  if (!safety_status.is_armed) {
+    safety_status.crash_debounce_ms = 0;
+    chMtxUnlock(&safety_mutex);
+    return false;
+  }
+
+  /* Compute total tilt angle from level: cos(theta) = cos(roll) * cos(pitch) */
+  float r_rad = roll_deg * (3.14159265f / 180.0f);
+  float p_rad = pitch_deg * (3.14159265f / 180.0f);
+  float cos_tilt = cosf(r_rad) * cosf(p_rad);
+  if (cos_tilt > 1.0f) cos_tilt = 1.0f;
+  if (cos_tilt < -1.0f) cos_tilt = -1.0f;
+  float tilt_deg = acosf(cos_tilt) * (180.0f / 3.14159265f);
+
+  /* Compute angular rate norm */
+  float omega_sq = rates_deg[0] * rates_deg[0] +
+                   rates_deg[1] * rates_deg[1] +
+                   rates_deg[2] * rates_deg[2];
+  float omega_norm = sqrtf(omega_sq);
+
+  /*
+   * Aviation Crash Rule (PX4 Commander):
+   * 1. Tilt > 60 degrees.
+   * 2. Angular rate < 300 deg/s (if spinning rapidly, it's an acrobatic roll or spin).
+   * 3. Sensor is not in a saturated/clipping state (avoids false trigger from impact shock).
+   */
+  bool is_crash_condition = (tilt_deg > CRASH_TILT_MAX_DEG) &&
+                            (omega_norm < CRASH_RATE_MAX_DEG_S) &&
+                            (!clipping);
+
+  if (is_crash_condition) {
+    safety_status.crash_debounce_ms += (uint16_t)dt_ms;
+    if (safety_status.crash_debounce_ms >= CRASH_DEBOUNCE_THRESHOLD_MS) {
+      safety_status.crash_detected = true;
+      safety_disarm_internal();
+      safety_status.state = SAFETY_STATE_FAILSAFE;
+      rgbled_set_status(RGBLED_STATUS_FAILSAFE);
+      buzzer_play_tune(BUZZER_TUNE_ERROR);
+      logger_log_event("FAILSAFE_CRASH_TILT");
+      chMtxUnlock(&safety_mutex);
+      return true;
+    }
+  } else {
+    /* Decay debounce counter back to zero */
+    if (safety_status.crash_debounce_ms > dt_ms) {
+      safety_status.crash_debounce_ms -= (uint16_t)dt_ms;
+    } else {
+      safety_status.crash_debounce_ms = 0;
+    }
+  }
+
+  chMtxUnlock(&safety_mutex);
+  return false;
 }
 
 const char *safety_get_state_name(safety_state_t state) {

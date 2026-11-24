@@ -270,6 +270,29 @@ bool logger_log_sensor(const log_sensor_packet_t *pkt) {
   return ok;
 }
 
+bool logger_log_fast_imu(const log_fast_imu_packet_t *pkt) {
+  if (!stats.is_logging || pkt == NULL) {
+    return false;
+  }
+
+  /* Make a mutable copy to populate header & checksum */
+  log_fast_imu_packet_t p = *pkt;
+  p.magic[0] = LOG_PACKET_MAGIC0;
+  p.magic[1] = LOG_PACKET_MAGIC1;
+  p.type = LOG_TYPE_FAST_IMU;
+  p.length = sizeof(log_fast_imu_packet_t) - 4; /* Exclude sync, type, length */
+
+  /* Checksum excludes magic[2], type, length, and checksum itself */
+  p.checksum = calc_xor_checksum((const uint8_t *)&p.timestamp_us,
+                                  sizeof(log_fast_imu_packet_t) - 5);
+
+  bool ok = ring_push(&p, sizeof(log_fast_imu_packet_t));
+  if (ok) {
+    stats.packets_written++;
+  }
+  return ok;
+}
+
 bool logger_log_event(const char *event_str) {
   if (!stats.is_logging || event_str == NULL) {
     return false;
