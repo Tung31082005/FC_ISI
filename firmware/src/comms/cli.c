@@ -1199,7 +1199,7 @@ static void cmd_filter_test(BaseSequentialStream *chp) {
 
   /* 1. PT1 Lowpass Filter (90 Hz @ 1000 Hz) */
   filter_pt1_t pt1;
-  filter_pt1_init(&pt1, 90.0f, 0.001f);
+  filter_pt1_init(&pt1, 90.0f, 1000.0f);
   float max_pt1_out = 0.0f;
   for (int i = 0; i < 1000; i++) {
     float t = (float)i * 0.001f;
@@ -1216,7 +1216,7 @@ static void cmd_filter_test(BaseSequentialStream *chp) {
 
   /* 2. Notch Filter (180 Hz, Q=3.0 @ 1000 Hz) - LX450 Motor 1000KV Blade Frequency */
   filter_notch_t notch;
-  filter_notch_init(&notch, 180.0f, 3.0f, 0.001f);
+  filter_notch_init(&notch, 180.0f, 3.0f, 1000.0f);
   float max_notch_out = 0.0f;
   for (int i = 0; i < 1000; i++) {
     float t = (float)i * 0.001f;
