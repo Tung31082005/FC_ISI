@@ -8,6 +8,7 @@
 #include "mpu6000.h"
 #include "hrt.h"
 #include "estimation/ahrs/mahony_ahrs.h"
+#include "estimation/altitude/altitude_kf.h"
 #include "filters/filter_biquad.h"
 
 /*
@@ -453,11 +454,18 @@ static THD_FUNCTION(FastSensorThread, arg) {
       if (!ahrs_initialized) {
         mahony_ahrs_init(NULL);
         mahony_ahrs_init_from_accel(ax_filt, ay_filt, az_filt, 0.0f);
+        altitude_kf_init(NULL);
         ahrs_initialized = true;
       } else {
         mahony_ahrs_update_imu(gx_body, gy_body, gz_body,
                                ax_filt, ay_filt, az_filt,
                                dt);
+
+        /* 1000Hz Inertial Prediction Step for Altitude Estimator */
+        ahrs_state_t ahrs_cur;
+        if (mahony_ahrs_get_state(&ahrs_cur)) {
+          altitude_kf_predict_imu(ax_filt, ay_filt, az_filt, &ahrs_cur.q, dt);
+        }
       }
     } else {
       imu_health.corrupted_packets++;

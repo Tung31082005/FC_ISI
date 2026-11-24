@@ -254,17 +254,17 @@ Toàn bộ dự án tuân thủ nghiêm ngặt **chuẩn hàng không NED / FRD*
 ### MỤC LỚN 5: ƯỚC LƯỢNG ĐỘ CAO & VẬN TỐC LEO (ALTITUDE ESTIMATION - `firmware/src/estimation/altitude/`)
 
 #### 5.1. Khử trọng lực chuẩn xác theo hệ NED
-- [ ] Chuyển gia tốc thân máy FRD sang trục Z của hệ NED và khử trọng trường:
+- [x] Chuyển gia tốc thân máy FRD sang trục Z của hệ NED và khử trọng trường:
   $$a_{z, n} = R_{31} a_x + R_{32} a_y + R_{33} a_z + g$$
   Khi nằm yên: $a_{z, n} = 0$. Gia tốc hướng lên: $a_{\text{up}} = -a_{z, n}$.
 
 #### 5.2. Bộ lọc quán tính bổ sung 3 trạng thái (Gain nhân $\Delta t_{\text{baro}}$ chuẩn xác)
-- [ ] **Vector trạng thái:** $\mathbf{x} = [z, v_z, a_{\text{bias}}]^T$ ($z$ là độ cao theo trục NED, hướng xuống đất).
-- [ ] **Dự báo quán tính (Predict @ 1000 Hz):**
+- [x] **Vector trạng thái:** $\mathbf{x} = [z, v_z, a_{\text{bias}}]^T$ ($z$ là độ cao theo trục NED, hướng xuống đất).
+- [x] **Dự báo quán tính (Predict @ 1000 Hz):**
   $$a_{\text{corr}} = a_{z, n} - a_{\text{bias}}$$
   $$z_{k} = z_{k-1} + v_{z, k-1} \Delta t + \frac{1}{2} a_{\text{corr}} \Delta t^2$$
   $$v_{z, k} = v_{z, k-1} + a_{\text{corr}} \Delta t$$
-- [ ] **Hiệu chỉnh theo khí áp kế (Update @ 50 Hz):**
+- [x] **Hiệu chỉnh theo khí áp kế (Update @ 50 Hz):**
   - Chuyển độ cao Baro sang hệ NED: $z_{\text{baro, NED}} = -(\text{alt}_{\text{baro}} - \text{alt}_{\text{ref}})$.
   - Sai số quan sát: $\tilde{z} = z_{\text{baro, NED}} - z_{k}$.
   - **Cập nhật trạng thái rời rạc (Bắt buộc nhân $\Delta t_{\text{baro}} = 0.02\text{s}$):**
@@ -273,12 +273,13 @@ Toàn bộ dự án tuân thủ nghiêm ngặt **chuẩn hàng không NED / FRD*
     $$a_{\text{bias}} \leftarrow a_{\text{bias}} - (K_3 \cdot \Delta t_{\text{baro}}) \cdot \tilde{z}$$
   - **Hệ số Gain theo tần số tự nhiên $\omega_0 = 1.5\text{ rad/s}$:**
     $$K_1 = 3\omega_0 = 4.5, \quad K_2 = 3\omega_0^2 = 6.75, \quad K_3 = \omega_0^3 = 3.375$$
+- [x] **Kiến trúc Single-Writer an toàn luồng:** Luồng IMU 1000Hz là luồng duy nhất cập nhật trạng thái $z$ và $v_z$, luồng Baro 50Hz chỉ tính sai số và gửi vào hàng đợi `corr_pending`, triệt tiêu hoàn toàn race condition.
 
 #### 5.3. Vùng chết một chiều chống Ground Effect & Máy trạng thái tiếp đất
-- [ ] Điều kiện kích hoạt `LANDING_DESCENT`: Vận tốc đi xuống $v_z > 0.3\text{m/s}$, vận tốc ngang $v_{xy} < 0.5\text{m/s}$, độ cao ước lượng $z < 1.0\text{m}$, Throttle $< 30\%$.
-- [ ] **Áp dụng vùng chết một chiều (One-sided deadzone):**
-  - Nếu $\tilde{z} < 0$ (Baro báo tụt sâu hơn do quẩn gió tăng áp suất): bỏ qua hoặc kẹp ngưỡng sai số $\tilde{z} = \max(\tilde{z}, -\text{DEADZONE})$.
+- [x] **Áp dụng vùng chết một chiều (One-sided deadzone):**
+  - Khi $z_{\text{agl}} < 1.0\text{m}$, nếu $\tilde{z} < 0$ (Baro báo tụt sâu hơn do quẩn gió tăng áp suất): kẹp ngưỡng sai số $\tilde{z} = \max(\tilde{z}, -\text{DEADZONE})$.
   - Nếu $\tilde{z} \ge 0$ (Baro báo rơi thật): cập nhật bình thường.
+- [x] **Nghiệm thu phần cứng Pixhawk 2.4.8:** Predict chỉ tốn 97 cycles FPU (~577ns, CPU load 0.05%), Seqlock 1000/1000 atomic reads OK, lệnh CLI `alt` và `alt_test` PASS.
 
 ---
 

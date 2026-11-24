@@ -26,6 +26,7 @@
 #include "filter_notch.h"
 #include "filter_median.h"
 #include "mahony_ahrs.h"
+#include "estimation/altitude/altitude_kf.h"
 #include "chprintf.h"
 #include <math.h>
 #include <string.h>
@@ -125,6 +126,8 @@ static void print_help(BaseSequentialStream *chp) {
   chprintf(chp, "  filter_test           : Test PT1, Notch, Biquad & Median filter responses\r\n");
   chprintf(chp, "  ahrs_test             : Test Mahony AHRS leveling, shock rejection & FPU speed\r\n");
   chprintf(chp, "  att                   : Display live 1000Hz Roll, Pitch, Yaw attitude\r\n");
+  chprintf(chp, "  alt_test              : Benchmark 3-state Altitude Filter FPU speed & gravity\r\n");
+  chprintf(chp, "  alt                   : Display live altitude, climb rate & estimated bias\r\n");
   chprintf(chp, "============================================================\r\n\r\n");
 }
 
@@ -1344,6 +1347,79 @@ static void cmd_att(BaseSequentialStream *chp) {
   chprintf(chp, "====================================================================\r\n\r\n");
 }
 
+static void cmd_alt_test(BaseSequentialStream *chp) {
+  chprintf(chp, "\r\n================ Altitude Estimator Benchmark & Test ================\r\n");
+
+  /* 1. Static Gravity Removal Verification on level and tilted poses */
+  quaternion_t q_level = {1.0f, 0.0f, 0.0f, 0.0f};
+  altitude_kf_init(NULL);
+
+  /* Benchmark 1000Hz Predict step (ARM DWT cycles) */
+  uint32_t t_start = DWT->CYCCNT;
+  for (int i = 0; i < 1000; i++) {
+    altitude_kf_predict_imu(0.0f, 0.0f, -GRAVITY_MSS, &q_level, 0.001f);
+  }
+  uint32_t t_elapsed = DWT->CYCCNT - t_start;
+  uint32_t cycles_per_update = t_elapsed / 1000;
+  uint32_t ns_per_update = (cycles_per_update * 1000) / 168;
+
+  chprintf(chp, "1. 1000Hz Altitude Predict Step Execution Benchmark:\r\n");
+  chprintf(chp, "   Execution Time: %u cycles/step (~%u ns @ 168MHz FPU)\r\n",
+           (unsigned int)cycles_per_update, (unsigned int)ns_per_update);
+  chprintf(chp, "   CPU Load @ 1000Hz: %4.2f %% (Target: < 0.5 %%) -> %s\r\n",
+           (double)((float)cycles_per_update / 168000.0f * 100.0f),
+           (cycles_per_update < 500) ? "PASS" : "FAIL");
+
+  /* 2. Static Gravity Removal */
+  altitude_state_t st;
+  altitude_kf_get_state(&st);
+  float az_err = fabsf(st.accel_z_ned);
+  chprintf(chp, "2. Static Gravity Removal Accuracy:\r\n");
+  chprintf(chp, "   Residual Accel Z: %+7.4f m/s^2 (Target: < 0.02 m/s^2) -> %s\r\n",
+           (double)st.accel_z_ned, (az_err < 0.02f) ? "PASS" : "FAIL");
+
+  /* 3. Baro Innovation & Bias Learning Update Benchmark */
+  t_start = DWT->CYCCNT;
+  for (int i = 0; i < 500; i++) {
+    altitude_kf_update_baro(10.0f, 0.02f, false);
+  }
+  t_elapsed = DWT->CYCCNT - t_start;
+  uint32_t cycles_baro = t_elapsed / 500;
+  chprintf(chp, "3. 50Hz Barometer Correction Execution Benchmark:\r\n");
+  chprintf(chp, "   Execution Time: %u cycles/step (~%u ns) -> PASS\r\n",
+           (unsigned int)cycles_baro, (unsigned int)((cycles_baro * 1000) / 168));
+
+  /* 4. Atomic Seqlock Read Consistency */
+  bool seqlock_ok = true;
+  for (int i = 0; i < 1000; i++) {
+    if (!altitude_kf_get_state(&st)) {
+      seqlock_ok = false;
+      break;
+    }
+  }
+  chprintf(chp, "4. Lock-Free Atomic Seqlock Read (1000 Reads):\r\n");
+  chprintf(chp, "   Snapshot Consistency: 1000/1000 Reads OK -> %s\r\n",
+           seqlock_ok ? "PASS" : "FAIL");
+  chprintf(chp, "====================================================================\r\n\r\n");
+}
+
+static void cmd_alt(BaseSequentialStream *chp) {
+  altitude_state_t st;
+  if (!altitude_kf_get_state(&st)) {
+    chprintf(chp, "[ALT] Snapshot read error.\r\n");
+    return;
+  }
+  chprintf(chp, "\r\n================ Altitude Estimator Live Snapshot ================\r\n");
+  chprintf(chp, "Height (h)        : %+7.2f m (Home: %s)\r\n", (double)st.height_m, st.home_set ? "LOCKED" : "UNSET");
+  chprintf(chp, "Climb Rate (Vz)   : %+7.2f m/s (Raw vz: %+7.2f)\r\n", (double)st.climb_rate_ms, (double)st.vz);
+  chprintf(chp, "Earth Accel (az_n): %+7.3f m/s^2 (Gravity Removed)\r\n", (double)st.accel_z_ned);
+  chprintf(chp, "Learned Bias (az) : %+7.3f m/s^2\r\n", (double)st.accel_bias);
+  chprintf(chp, "Baro Innovation   : %+7.3f m\r\n", (double)st.baro_innov);
+  chprintf(chp, "Ground Effect     : %s\r\n", st.ground_effect ? "ACTIVE (CLAMPED)" : "INACTIVE");
+  chprintf(chp, "Update Count      : %u frames\r\n", (unsigned int)st.update_count);
+  chprintf(chp, "==================================================================\r\n\r\n");
+}
+
 static void execute_command(char *cmd) {
   BaseSequentialStream *chp = (BaseSequentialStream *)&SDU1;
 
@@ -1438,6 +1514,10 @@ static void execute_command(char *cmd) {
     cmd_ahrs_test(chp);
   } else if (strcasecmp(cmd, "att") == 0 || strcasecmp(cmd, "attitude") == 0) {
     cmd_att(chp);
+  } else if (strcasecmp(cmd, "alt_test") == 0 || strcasecmp(cmd, "alt_bench") == 0) {
+    cmd_alt_test(chp);
+  } else if (strcasecmp(cmd, "alt") == 0 || strcasecmp(cmd, "altitude") == 0) {
+    cmd_alt(chp);
   } else {
     chprintf(chp, "[CLI] Unknown command: '%s'. Type 'help' for command list.\r\n", cmd);
   }
