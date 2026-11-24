@@ -19,6 +19,12 @@
 #include "i2c_bus.h"
 #include "ist8310.h"
 #include "hmc5883l.h"
+#include "fast_math.h"
+#include "quaternion.h"
+#include "filter_pt1.h"
+#include "filter_biquad.h"
+#include "filter_notch.h"
+#include "filter_median.h"
 #include "chprintf.h"
 #include <math.h>
 #include <string.h>
@@ -114,6 +120,8 @@ static void print_help(BaseSequentialStream *chp) {
   chprintf(chp, "  safety                : Display safety supervisor, arming & pre-arm status\r\n");
   chprintf(chp, "  arm [force]           : Arm system (enables motor PWM outputs)\r\n");
   chprintf(chp, "  disarm                : Disarm system (clamps outputs to 900 us)\r\n");
+  chprintf(chp, "  math_test             : Benchmark FPU hardware & quaternion math\r\n");
+  chprintf(chp, "  filter_test           : Test PT1, Notch, Biquad & Median filter responses\r\n");
   chprintf(chp, "============================================================\r\n\r\n");
 }
 
@@ -1110,6 +1118,151 @@ static void cmd_i2c_scan(BaseSequentialStream *chp, char *arg) {
   i2c_bus_scan_and_print(chp, bus);
 }
 
+static void cmd_math_test(BaseSequentialStream *chp) {
+  chprintf(chp, "\r\n================ Layer 3 Math & FPU Hardware Benchmark ================\r\n");
+
+  /* 1. Fast Atan2 Benchmark */
+  uint32_t t_start = DWT->CYCCNT;
+  volatile float res = 0.0f;
+  for (int i = 0; i < 1000; i++) {
+    res = fast_atan2f(1.0f, 1.0f);
+  }
+  uint32_t t_elapsed = DWT->CYCCNT - t_start;
+  float std_res = atan2f(1.0f, 1.0f);
+  float diff_deg = fabsf(res - std_res) * RAD_TO_DEG_F;
+
+  chprintf(chp, "1. Fast Atan2f(1.0, 1.0):\r\n");
+  chprintf(chp, "   Result: %5.4f rad | Std: %5.4f rad | Diff: %7.6f deg\r\n",
+           (double)res, (double)std_res, (double)diff_deg);
+  chprintf(chp, "   Benchmark: %u cycles/call (~%u ns @ 168MHz FPU) -> %s\r\n",
+           (unsigned int)(t_elapsed / 1000),
+           (unsigned int)((t_elapsed / 1000) * 1000 / 168),
+           diff_deg < 0.01f ? "PASS" : "FAIL");
+
+  /* 2. Quaternion <-> Euler Roundtrip */
+  float roll_in = 15.0f * DEG_TO_RAD_F;
+  float pitch_in = -10.0f * DEG_TO_RAD_F;
+  float yaw_in = 45.0f * DEG_TO_RAD_F;
+  quaternion_t q;
+  quat_from_euler(&q, roll_in, pitch_in, yaw_in);
+
+  float roll_out = 0.0f, pitch_out = 0.0f, yaw_out = 0.0f;
+  quat_to_euler(&q, &roll_out, &pitch_out, &yaw_out);
+
+  float err_r = fabsf(roll_in - roll_out) * RAD_TO_DEG_F;
+  float err_p = fabsf(pitch_in - pitch_out) * RAD_TO_DEG_F;
+  float err_y = fabsf(yaw_in - yaw_out) * RAD_TO_DEG_F;
+  float max_err = err_r > err_p ? (err_r > err_y ? err_r : err_y) : (err_p > err_y ? err_p : err_y);
+
+  chprintf(chp, "2. Quaternion <-> Euler Roundtrip (R=15, P=-10, Y=45 deg):\r\n");
+  chprintf(chp, "   Quat: [%5.4f, %5.4f, %5.4f, %5.4f] | Norm: %6.5f\r\n",
+           (double)q.q0, (double)q.q1, (double)q.q2, (double)q.q3, (double)quat_norm(&q));
+  chprintf(chp, "   Reconstructed: R=%5.2f, P=%5.2f, Y=%5.2f deg\r\n",
+           (double)(roll_out * RAD_TO_DEG_F),
+           (double)(pitch_out * RAD_TO_DEG_F),
+           (double)(yaw_out * RAD_TO_DEG_F));
+  chprintf(chp, "   Max Euler Error: %7.6f deg (PASS: < 0.001 deg) -> %s\r\n",
+           (double)max_err, max_err < 0.001f ? "PASS" : "FAIL");
+
+  /* 3. Quaternion 1000x Multiply & Normalize Benchmark */
+  quaternion_t dq;
+  quat_from_euler(&dq, 0.001f, 0.001f, 0.001f);
+  t_start = DWT->CYCCNT;
+  for (int i = 0; i < 1000; i++) {
+    quat_multiply(&q, &dq, &q);
+    quat_normalize(&q);
+  }
+  t_elapsed = DWT->CYCCNT - t_start;
+
+  chprintf(chp, "3. Quaternion 1000x Multiply & Normalize Benchmark:\r\n");
+  chprintf(chp, "   Time: %u cycles/step (~%u ns @ 168MHz FPU)\r\n",
+           (unsigned int)(t_elapsed / 1000),
+           (unsigned int)((t_elapsed / 1000) * 1000 / 168));
+  chprintf(chp, "   Final Norm: %7.6f | Valid Check: %s -> %s\r\n",
+           (double)quat_norm(&q), quat_is_valid(&q) ? "TRUE" : "FALSE",
+           quat_is_valid(&q) ? "PASS" : "FAIL");
+
+  /* 4. DCM Rotation Matrix Generation & Orthogonality */
+  float dcm[3][3];
+  quat_to_dcm(&q, dcm);
+  float det = dcm[0][0]*(dcm[1][1]*dcm[2][2] - dcm[1][2]*dcm[2][1]) -
+              dcm[0][1]*(dcm[1][0]*dcm[2][2] - dcm[1][2]*dcm[2][0]) +
+              dcm[0][2]*(dcm[1][0]*dcm[2][1] - dcm[1][1]*dcm[2][0]);
+  chprintf(chp, "4. Direction Cosine Matrix (DCM):\r\n");
+  chprintf(chp, "   Matrix Determinant: %7.6f (Expected: 1.000000) -> %s\r\n",
+           (double)det, fabsf(det - 1.0f) < 0.001f ? "PASS" : "FAIL");
+  chprintf(chp, "========================================================================\r\n\r\n");
+}
+
+static void cmd_filter_test(BaseSequentialStream *chp) {
+  chprintf(chp, "\r\n================ Layer 3 Digital Filters Real-Time Test ================\r\n");
+
+  /* 1. PT1 Lowpass Filter (90 Hz @ 1000 Hz) */
+  filter_pt1_t pt1;
+  filter_pt1_init(&pt1, 90.0f, 0.001f);
+  float max_pt1_out = 0.0f;
+  for (int i = 0; i < 1000; i++) {
+    float t = (float)i * 0.001f;
+    float in = sinf(M_TWOPI_F * 90.0f * t);
+    float out = filter_pt1_apply(&pt1, in);
+    if (i > 500 && fabsf(out) > max_pt1_out) {
+      max_pt1_out = fabsf(out);
+    }
+  }
+  float pt1_gain_db = 20.0f * log10f(max_pt1_out > 0.0001f ? max_pt1_out : 0.0001f);
+  chprintf(chp, "1. PT1 Lowpass Filter (Cutoff 90 Hz @ 1000 Hz rate):\r\n");
+  chprintf(chp, "   At 90 Hz Cutoff: Measured Gain = %5.2f dB (Expected: -3.01 dB) -> %s\r\n",
+           (double)pt1_gain_db, (pt1_gain_db >= -3.5f && pt1_gain_db <= -2.5f) ? "PASS" : "FAIL");
+
+  /* 2. Notch Filter (180 Hz, Q=3.0 @ 1000 Hz) - LX450 Motor 1000KV Blade Frequency */
+  filter_notch_t notch;
+  filter_notch_init(&notch, 180.0f, 3.0f, 0.001f);
+  float max_notch_out = 0.0f;
+  for (int i = 0; i < 1000; i++) {
+    float t = (float)i * 0.001f;
+    float in = sinf(M_TWOPI_F * 180.0f * t);
+    float out = filter_notch_apply(&notch, in);
+    if (i > 500 && fabsf(out) > max_notch_out) {
+      max_notch_out = fabsf(out);
+    }
+  }
+  float notch_atten_db = -20.0f * log10f(max_notch_out > 0.0001f ? max_notch_out : 0.0001f);
+  chprintf(chp, "2. Notch Filter 180 Hz Q=3.0 (LX450 Hover Blade Vibration Peak):\r\n");
+  chprintf(chp, "   180 Hz Peak Attenuation: %5.2f dB (> 20 dB rejection) -> %s\r\n",
+           (double)notch_atten_db, notch_atten_db >= 20.0f ? "PASS" : "FAIL");
+
+  /* 3. Biquad 2nd-order Butterworth (30 Hz @ 1000 Hz) - Accel Vibration Filter */
+  filter_biquad_t bq;
+  filter_biquad_init_lowpass(&bq, 30.0f, 1000.0f);
+  float max_bq_out = 0.0f;
+  for (int i = 0; i < 1000; i++) {
+    float t = (float)i * 0.001f;
+    float in = sinf(M_TWOPI_F * 180.0f * t);
+    float out = filter_biquad_apply(&bq, in);
+    if (i > 500 && fabsf(out) > max_bq_out) {
+      max_bq_out = fabsf(out);
+    }
+  }
+  float bq_atten_db = -20.0f * log10f(max_bq_out > 0.0001f ? max_bq_out : 0.0001f);
+  chprintf(chp, "3. Biquad Butterworth 30 Hz Lowpass (Accel Vibration Guard):\r\n");
+  chprintf(chp, "   180 Hz Motor Vibration Rejection: %5.2f dB (> 25 dB) -> %s\r\n",
+           (double)bq_atten_db, bq_atten_db >= 25.0f ? "PASS" : "FAIL");
+
+  /* 4. Median 5-sample Window Filter (Barometer Spike Guard) */
+  filter_median5_t med;
+  filter_median5_init(&med);
+  float samples[5] = {100.0f, 100.0f, 999.0f, 100.0f, 100.0f};
+  float med_out = 0.0f;
+  for (int i = 0; i < 5; i++) {
+    med_out = filter_median5_apply(&med, samples[i]);
+  }
+  chprintf(chp, "4. Median 5-sample Filter (Barometer Spike Rejection):\r\n");
+  chprintf(chp, "   Spike Input: 999.0m | Filtered Output: %5.1fm (Expected: 100.0m) -> %s\r\n",
+           (double)med_out, (fabsf(med_out - 100.0f) < 0.01f) ? "PASS" : "FAIL");
+
+  chprintf(chp, "========================================================================\r\n\r\n");
+}
+
 static void execute_command(char *cmd) {
   BaseSequentialStream *chp = (BaseSequentialStream *)&SDU1;
 
@@ -1196,6 +1349,10 @@ static void execute_command(char *cmd) {
     cmd_arm(chp, arg);
   } else if (strcasecmp(cmd, "disarm") == 0) {
     cmd_disarm(chp);
+  } else if (strcasecmp(cmd, "math_test") == 0 || strcasecmp(cmd, "math") == 0) {
+    cmd_math_test(chp);
+  } else if (strcasecmp(cmd, "filter_test") == 0 || strcasecmp(cmd, "filter") == 0) {
+    cmd_filter_test(chp);
   } else {
     chprintf(chp, "[CLI] Unknown command: '%s'. Type 'help' for command list.\r\n", cmd);
   }
