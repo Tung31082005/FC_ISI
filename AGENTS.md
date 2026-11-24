@@ -147,11 +147,11 @@
 - [x] Xây dựng module Giám sát An toàn & Arming Supervisor (`src/safety/safety.h/.c` - Tầng 5) tích hợp công tắc an toàn vật lý PX4IO PB5/PB13 qua USART6, cần gạt RC CH5, 5 chốt chặn Pre-Arm checks (Safety Switch, IMU health, RC link, Throttle min, Battery), cơ chế tự động Failsafe khi mất sóng RC và đồng bộ trạng thái trực quan với RGB LED & Còi Buzzer.
 - [x] Rà soát an toàn tĩnh 21 file mã nguồn (`firmware_safety_audit.md`) và kiểm định xung đột đa luồng 100% không deadlock (`test_concurrency_simulation.py`). Sửa 7 lỗi rủi ro (giải phóng mutex bus SPI1 MPU6000, kiểm tra reply code PX4IO, telemetry độc lập USB, ngưỡng 2S LiPo, phòng vệ UB unpack UBX, timeout ghi Blackbox chống nghẽn ring buffer).
 - [ ] **Triển khai Tầng 3 (State Estimation & Sensor Fusion)** - Xem chi tiết tại [LAYER3_ESTIMATION_ROADMAP.md](file:///d:/Project/UAV/Flight-Controller/docs/LAYER3_ESTIMATION_ROADMAP.md):
-  - [ ] **Mục 1 (Toán học):** Thư viện số học nhúng Quaternion và Fast Math (`src/math/quaternion.h/.c`, `fast_math.h/.c`).
-  - [ ] **Mục 2 (Bộ lọc số):** PT1 Lowpass, Biquad Butterworth, Notch triệt rung motor, Median gạt gai Baro (`src/filters/`).
-  - [ ] **Mục 3 (AHRS Tư thế 400Hz):** Thuật toán Mahony AHRS (SO(3) Complementary Filter), cổng khóa trọng lực lượn cua Accel Gating, bộ đệm snapshot nguyên tử (`src/estimation/ahrs/`).
-  - [ ] **Mục 4 (La bàn & Hướng bay):** Dung hợp từ trường vào Mahony Yaw, bù từ thiên WMM, bù dòng động cơ CompassMot, phát hiện dị thường từ tính (`src/estimation/ahrs/`, `compass_fusion`).
-  - [ ] **Mục 5 (Độ cao & Vận tốc leo):** Khử trọng lực, bộ lọc quán tính 3-State ($z, v_z, a_{\text{bias}}$) dung hợp Baro 50Hz + Gia tốc kế Z 1000Hz, khóa hiệu ứng mặt đất (`src/estimation/altitude/`).
-  - [ ] **Mục 6 (Vị trí phẳng NED):** Chuyển đổi WGS84 sang NED, bộ đệm trễ pha GPS, suy đoán quán tính khi mất GPS (`src/estimation/position/`).
-  - [ ] **Mục 7 (Đồng bộ GCS & Failsafe):** Giám sát rung chấn Clipping/SRE, đồng bộ Quaternion thời gian thực lên Artificial Horizon GCS.
+  - [ ] **Mục 1 (Toán học):** Thư viện số học nhúng Quaternion (chuẩn NED/FRD) và Fast Math (`src/math/quaternion.h/.c`, `fast_math.h/.c`).
+  - [ ] **Mục 2 (Bộ lọc số):** PT1 Lowpass, Biquad Transposed DF-II, Notch triệt rung motor, Median Baro (`src/filters/`).
+  - [ ] **Mục 3 (AHRS Tư thế @ 1000Hz/500Hz):** Mahony AHRS đồng bộ ngắt IMU DRDY, đo chu kỳ thật $\Delta t$, cổng gia tốc trọng số mềm Soft Gating, Seqlock/Double-buffer (`src/estimation/ahrs/`).
+  - [ ] **Mục 4 (La bàn & Hướng bay):** La bàn ngoài, dung hợp chỉ sửa Yaw (Heading-only), bù từ thiên WMM, bù dòng động cơ CompassMot (`src/estimation/ahrs/`, `compass_fusion`).
+  - [ ] **Mục 5 (Độ cao & Vận tốc leo):** Khử trọng lực NED ($a_{z,n} = R_{3\cdot}a + g$), bộ lọc quán tính 3-State ($z, v_z, a_{\text{bias}}$) dung hợp Baro 50Hz + Gia tốc Z 1000Hz, Land Detector chống hiệu ứng mặt đất (`src/estimation/altitude/`).
+  - [ ] **Mục 6 (Vị trí phẳng NED):** GPS tọa độ gốc `int32_t` $10^{-7\circ}$ đổi sang mét phẳng NED, bộ đệm trễ Ring Buffer GPS, giới hạn Dead Reckoning 2-3s và Failsafe tự chuyển Alt-Hold/Land (`src/estimation/position/`).
+  - [ ] **Mục 7 (Đồng bộ GCS, Blackbox Logging & Failsafe):** Ghi log Gyro thô/lọc 1000Hz, giám sát Clipping, đồng bộ Quaternion 25-30Hz lên Artificial Horizon GCS (nội suy 60FPS).
 - [ ] Tích hợp bộ điều khiển bay Cascaded PID (Angle PID -> Rate PID) và Mixer xuất PWM Timer AUX 1-4.
