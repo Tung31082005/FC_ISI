@@ -37,6 +37,11 @@ pub struct GcsApp {
     pub cli_history: Vec<String>,
     pub cli_cmd_history: Vec<String>,
     pub cli_history_idx: Option<usize>,
+    pub param_synced_on_connect: bool,
+    // Slide-to-Confirm Arming Safety Supervisor
+    pub arm_slider_open: bool,
+    pub arm_slider_val: f32,
+    pub arm_slider_open_time: f64,
 }
 
 impl GcsApp {
@@ -77,6 +82,10 @@ impl GcsApp {
             ],
             cli_cmd_history: Vec::new(),
             cli_history_idx: None,
+            param_synced_on_connect: false,
+            arm_slider_open: false,
+            arm_slider_val: 0.0_f32,
+            arm_slider_open_time: 0.0_f64,
         }
     }
 
@@ -114,13 +123,31 @@ impl eframe::App for GcsApp {
             self.available_ports = ports;
         }
 
+        // Auto-query parameters from Pixhawk FRAM immediately upon establishing serial connection
+        if self.state.connected {
+            if !self.param_synced_on_connect {
+                let _ = self.tx_cmd.send("param_list\r\n".to_string());
+                self.param_synced_on_connect = true;
+            }
+        } else {
+            self.param_synced_on_connect = false;
+        }
+
         // Drain pending incoming CLI responses from Pixhawk
+        let mut any_param_parsed = false;
         while let Ok(line) = self.rx_cli.try_recv() {
-            self.param_mgr.parse_cli_line(&line);
+            if self.param_mgr.parse_cli_line(&line) {
+                any_param_parsed = true;
+            }
             self.cli_history.push(line);
             if self.cli_history.len() > 500 {
                 self.cli_history.remove(0);
             }
+        }
+
+        // Synchronize Tab RC switch assignments whenever parameters are received from FRAM
+        if any_param_parsed {
+            self.radio_state.sync_from_param_mgr(&self.param_mgr);
         }
 
         // Apply Multi-Stage Telemetry Filter:
@@ -228,84 +255,120 @@ impl eframe::App for GcsApp {
 
                     ui.add_space(6.0_f32);
 
-                    // --- INTERACTIVE COM PORT CONTROLS ---
-                    // 1. COM Port Dropdown
-                    let current_port_label = if self.selected_port.is_empty() {
+                    // --- COMPACT UNIFIED COM PORT & CONNECTION CONTROLS ---
+                    // 1. COM Port Selector / Text Box (Auto-updated in background)
+                    let current_port_label = if self.state.connected && !self.state.port_name.is_empty() {
+                        self.state.port_name.clone()
+                    } else if self.selected_port.is_empty() {
                         "AUTO".to_string()
                     } else {
                         self.selected_port.clone()
                     };
-                    egui::ComboBox::from_id_source("top_com_port_combo")
-                        .width(78.0_f32)
-                        .selected_text(
-                            egui::RichText::new(&current_port_label)
-                                .monospace()
-                                .size(9.5_f32)
-                                .color(Color32::from_rgb(0xE2, 0xE8, 0xF0)),
-                        )
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.selected_port, "AUTO".to_string(), "AUTO");
-                            for port in &self.available_ports {
-                                ui.selectable_value(&mut self.selected_port, port.clone(), port);
-                            }
-                        });
 
-                    ui.add_space(2.0_f32);
+                    ui.add_enabled_ui(!self.state.connected, |ui| {
+                        egui::ComboBox::from_id_source("top_com_port_combo")
+                            .width(72.0_f32)
+                            .selected_text(
+                                egui::RichText::new(&current_port_label)
+                                    .monospace()
+                                    .size(9.5_f32)
+                                    .color(Color32::from_rgb(0xE2, 0xE8, 0xF0)),
+                            )
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.selected_port, "AUTO".to_string(), "AUTO (Auto-detect)");
+                                for port in &self.available_ports {
+                                    ui.selectable_value(&mut self.selected_port, port.clone(), port);
+                                }
+                                ui.separator();
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new("Custom:").size(9.0_f32).color(Color32::from_rgb(0x94, 0xA3, 0xB8)));
+                                    ui.text_edit_singleline(&mut self.selected_port);
+                                });
+                            });
+                    });
 
-                    // 2. Baud Rate Dropdown
-                    egui::ComboBox::from_id_source("top_baud_rate_combo")
-                        .width(68.0_f32)
-                        .selected_text(
-                            egui::RichText::new(format!("{}", self.selected_baud))
-                                .monospace()
-                                .size(9.5_f32)
-                                .color(Color32::from_rgb(0xE2, 0xE8, 0xF0)),
-                        )
-                        .show_ui(ui, |ui| {
-                            for &baud in &[57600, 115200, 921600, 38400] {
-                                ui.selectable_value(&mut self.selected_baud, baud, format!("{}", baud));
-                            }
-                        });
+                    ui.add_space(3.0_f32);
 
-                    ui.add_space(2.0_f32);
+                    // 2. Baud Rate Box
+                    ui.add_enabled_ui(!self.state.connected, |ui| {
+                        egui::ComboBox::from_id_source("top_baud_rate_combo")
+                            .width(62.0_f32)
+                            .selected_text(
+                                egui::RichText::new(format!("{}", self.selected_baud))
+                                    .monospace()
+                                    .size(9.5_f32)
+                                    .color(Color32::from_rgb(0xE2, 0xE8, 0xF0)),
+                            )
+                            .show_ui(ui, |ui| {
+                                for &baud in &[57600, 115200, 921600, 38400] {
+                                    ui.selectable_value(&mut self.selected_baud, baud, format!("{}", baud));
+                                }
+                            });
+                    });
 
-                    // 3. Rescan button
-                    let rescan_btn = egui::Button::new(
-                        egui::RichText::new("⟲")
-                            .monospace()
-                            .size(11.0_f32)
-                            .color(Color32::from_rgb(0x94, 0xA3, 0xB8)),
-                    )
-                    .fill(Color32::from_rgb(0x13, 0x1C, 0x2E));
-                    if ui.add(rescan_btn).on_hover_text("Rescan available COM ports").clicked() {
-                        let _ = self.tx_ctrl.send(SerialControl::Rescan);
-                    }
+                    ui.add_space(4.0_f32);
 
-                    ui.add_space(2.0_f32);
-
-                    // 4. Action Button (CONNECT / DISCONNECT)
+                    // 3. Connection Status & Action Controls
                     if self.state.connected {
-                        let disconnect_btn = egui::Button::new(
-                            egui::RichText::new("DISCONNECT")
+                        // Connection Status Badge (Only shown when connection is successful!)
+                        let rate_info = if self.state.imu_rate_hz > 0 {
+                            format!(" • {}Hz", self.state.imu_rate_hz)
+                        } else {
+                            String::new()
+                        };
+                        let status_text = format!("● CONNECTED{}", rate_info);
+                        let badge_w = if self.state.imu_rate_hz > 0 { 128.0_f32 } else { 92.0_f32 };
+
+                        let (badge_rect, badge_resp) = ui.allocate_exact_size(vec2(badge_w, 22.0_f32), egui::Sense::hover());
+                        ui.painter().rect_filled(badge_rect, 3.0_f32, Color32::from_rgb(0x06, 0x2E, 0x20));
+                        ui.painter().rect_stroke(badge_rect, 3.0_f32, Stroke::new(1.0_f32, Color32::from_rgb(0x10, 0xB9, 0x81)));
+                        ui.painter().text(
+                            badge_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            status_text,
+                            egui::FontId::monospace(9.5_f32),
+                            Color32::from_rgb(0x34, 0xD3, 0x99),
+                        );
+                        badge_resp.on_hover_text(format!(
+                            "Connection Status: ACTIVE\nDevice: Pixhawk 2.4.8\nPort: {}\nBaud: {} bps\nIMU Rate: {} Hz\nBaro Rate: {} Hz",
+                            self.state.port_name, self.state.baud_rate, self.state.imu_rate_hz, self.state.baro_rate_hz
+                        ));
+
+                        ui.add_space(3.0_f32);
+
+                        // Dedicated Disconnect Action Button
+                        let disconn_btn = egui::Button::new(
+                            egui::RichText::new("✕ DISCONNECT")
                                 .monospace()
                                 .size(9.0_f32)
                                 .strong()
-                                .color(Color32::from_rgb(0xFE, 0xF2, 0xF2)),
+                                .color(Color32::from_rgb(0xFC, 0xA5, 0xA5)),
                         )
-                        .fill(Color32::from_rgb(0x7F, 0x1D, 0x1D));
-                        if ui.add(disconnect_btn).on_hover_text("Disconnect serial port").clicked() {
+                        .fill(Color32::from_rgb(0x1E, 0x29, 0x3B))
+                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0xEF, 0x44, 0x44)))
+                        .rounding(3.0_f32);
+
+                        if ui.add(disconn_btn).on_hover_text("Disconnect active serial telemetry link").clicked() {
                             let _ = self.tx_ctrl.send(SerialControl::Disconnect);
                         }
                     } else {
-                        let connect_btn = egui::Button::new(
-                            egui::RichText::new("CONNECT")
+                        // When disconnected, show only the Connect button (no redundant red disconnected badge)
+                        let conn_btn = egui::Button::new(
+                            egui::RichText::new("⚡ CONNECT")
                                 .monospace()
-                                .size(9.0_f32)
+                                .size(9.5_f32)
                                 .strong()
                                 .color(Color32::from_rgb(0x06, 0x2E, 0x20)),
                         )
-                        .fill(Color32::from_rgb(0x10, 0xB9, 0x81));
-                        if ui.add(connect_btn).on_hover_text("Open selected serial port").clicked() {
+                        .fill(Color32::from_rgb(0x10, 0xB9, 0x81))
+                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x34, 0xD3, 0x99)))
+                        .rounding(3.0_f32);
+
+                        if ui
+                            .add(conn_btn)
+                            .on_hover_text("Open serial telemetry link with Pixhawk (ports auto-refresh in background)")
+                            .clicked()
+                        {
                             let port_to_connect = if self.selected_port.is_empty() {
                                 "AUTO".to_string()
                             } else {
@@ -318,108 +381,152 @@ impl eframe::App for GcsApp {
                         }
                     }
 
-                    ui.add_space(4.0_f32);
-
-                    // 5. Live Connection Status Badge
-                    let (status_bg, status_border, status_dot, status_text) = if self.state.connected {
-                        let rate_info = if self.state.imu_rate_hz > 0 {
-                            format!(" • {}Hz", self.state.imu_rate_hz)
-                        } else {
-                            String::new()
-                        };
-                        (
-                            Color32::from_rgb(0x06, 0x2E, 0x20),
-                            Color32::from_rgb(0x05, 0x96, 0x69),
-                            Color32::from_rgb(0x10, 0xB9, 0x81),
-                            format!("● CONNECTED [{} @ {}]{}", self.state.port_name, self.state.baud_rate, rate_info),
-                        )
-                    } else {
-                        (
-                            Color32::from_rgb(0x3B, 0x0D, 0x0D),
-                            Color32::from_rgb(0xDC, 0x26, 0x26),
-                            Color32::from_rgb(0xEF, 0x44, 0x44),
-                            "○ DISCONNECTED".to_string(),
-                        )
-                    };
-
-                    let badge_w = if self.state.connected { 180.0_f32 } else { 110.0_f32 };
-                    let (stat_rect, _) = ui.allocate_exact_size(vec2(badge_w, 22.0_f32), egui::Sense::hover());
-                    ui.painter().rect_filled(stat_rect, 3.0_f32, status_bg);
-                    ui.painter().rect_stroke(stat_rect, 3.0_f32, Stroke::new(1.0_f32, status_border));
-                    ui.painter().circle_filled(
-                        pos2(stat_rect.left() + 8.0_f32, stat_rect.center().y),
-                        3.5_f32,
-                        status_dot,
-                    );
-                    ui.painter().text(
-                        pos2(stat_rect.left() + 16.0_f32, stat_rect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        status_text,
-                        egui::FontId::monospace(9.0_f32),
-                        Color32::from_rgb(0xE2, 0xE8, 0xF0),
-                    );
-
                     ui.add_space(6.0_f32);
 
-                    // Safety Supervisor / Arming State Chip (Click to Arm/Disarm)
-                    let (arm_bg, arm_border, arm_fg, arm_text) = if self.state.is_armed {
-                        (
-                            Color32::from_rgb(0x7F, 0x1D, 0x1D),
-                            Color32::from_rgb(0xEF, 0x44, 0x44),
-                            Color32::from_rgb(0xFE, 0xF2, 0xF2),
-                            "ARMED",
-                        )
-                    } else {
-                        (
-                            Color32::from_rgb(0x45, 0x1A, 0x03),
-                            Color32::from_rgb(0xF5, 0x9E, 0x0B),
-                            Color32::from_rgb(0xFE, 0xF3, 0xC7),
-                            "DISARMED",
-                        )
-                    };
-                    let (arm_rect, arm_resp) = ui.allocate_exact_size(vec2(80.0_f32, 22.0_f32), egui::Sense::click());
-                    if arm_resp.clicked() {
-                        if self.state.is_armed {
-                            self.dispatch_cmd("disarm");
-                        } else {
-                            // Bench Arm: Clear safety lock and force arm outputs
-                            self.dispatch_cmd("safety_off");
-                            self.dispatch_cmd("arm force");
+                    // --- UNIFIED FLIGHT SAFETY ARMING & SLIDE-TO-CONFIRM CONTROL ---
+                    if self.arm_slider_open {
+                        let cur_time = ui.input(|i| i.time);
+                        // Auto-close slider after 8 seconds of inactivity
+                        if cur_time - self.arm_slider_open_time > 8.0 {
+                            self.arm_slider_open = false;
+                            self.arm_slider_val = 0.0;
                         }
-                    }
-                    ui.painter().rect_filled(arm_rect, 3.0_f32, arm_bg);
-                    ui.painter().rect_stroke(arm_rect, 3.0_f32, Stroke::new(1.0_f32, arm_border));
-                    ui.painter().text(
-                        arm_rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        arm_text,
-                        egui::FontId::monospace(10.0_f32),
-                        arm_fg,
-                    );
-                    arm_resp.on_hover_text(if self.state.is_armed {
-                        "Click to DISARM system (clamps outputs to 900µs)"
+
+                        let slider_w = 175.0_f32;
+                        let slider_h = 22.0_f32;
+                        let (slider_rect, slider_resp) = ui.allocate_exact_size(vec2(slider_w, slider_h), egui::Sense::click_and_drag());
+
+                        // Handle drag interaction
+                        if slider_resp.dragged() {
+                            if let Some(mouse_pos) = ui.input(|i| i.pointer.hover_pos()) {
+                                let progress = ((mouse_pos.x - slider_rect.left() - 11.0) / (slider_rect.width() - 22.0)).clamp(0.0, 1.0);
+                                self.arm_slider_val = progress;
+                                self.arm_slider_open_time = cur_time;
+                            }
+                        } else if !slider_resp.dragged() && self.arm_slider_val < 0.90 {
+                            // Spring-back to 0 if released before completion (Safety barrier)
+                            self.arm_slider_val = 0.0;
+                        }
+
+                        // Colors and Text depending on whether we are Arming or Disarming
+                        let (track_bg, track_border, fill_color, label_text, knob_color) = if self.state.is_armed {
+                            (
+                                Color32::from_rgb(0x3B, 0x0D, 0x0D),
+                                Color32::from_rgb(0xDC, 0x26, 0x26),
+                                Color32::from_rgb(0xEF, 0x44, 0x44),
+                                "SLIDE TO DISARM ❯❯",
+                                Color32::from_rgb(0xFE, 0xCA, 0xCA),
+                            )
+                        } else {
+                            (
+                                Color32::from_rgb(0x3D, 0x22, 0x03),
+                                Color32::from_rgb(0xF5, 0x9E, 0x0B),
+                                Color32::from_rgb(0xFB, 0xBF, 0x24),
+                                "SLIDE TO ARM ❯❯",
+                                Color32::from_rgb(0xFE, 0xF3, 0xC7),
+                            )
+                        };
+
+                        // 1. Draw Track
+                        ui.painter().rect_filled(slider_rect, 4.0_f32, track_bg);
+                        ui.painter().rect_stroke(slider_rect, 4.0_f32, Stroke::new(1.0_f32, track_border));
+
+                        // 2. Draw Progress Fill behind knob
+                        let knob_min_x = slider_rect.left() + 2.0;
+                        let knob_max_x = slider_rect.right() - 24.0;
+                        let knob_x = knob_min_x + self.arm_slider_val * (knob_max_x - knob_min_x);
+
+                        let fill_rect = Rect::from_min_max(slider_rect.left_top(), pos2(knob_x + 12.0, slider_rect.bottom()));
+                        ui.painter().rect_filled(fill_rect, 4.0_f32, Color32::from_rgba_unmultiplied(fill_color.r(), fill_color.g(), fill_color.b(), 65));
+
+                        // 3. Draw Track Label
+                        ui.painter().text(
+                            pos2(slider_rect.center().x + 8.0, slider_rect.center().y),
+                            egui::Align2::CENTER_CENTER,
+                            label_text,
+                            egui::FontId::monospace(8.5_f32),
+                            Color32::from_rgba_unmultiplied(240, 240, 240, 160),
+                        );
+
+                        // 4. Draw Draggable Knob
+                        let knob_rect = Rect::from_min_size(pos2(knob_x, slider_rect.top() + 2.0), vec2(22.0, slider_h - 4.0));
+                        ui.painter().rect_filled(knob_rect, 3.0_f32, fill_color);
+                        ui.painter().rect_stroke(knob_rect, 3.0_f32, Stroke::new(1.0_f32, knob_color));
+                        ui.painter().text(
+                            knob_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            "❯",
+                            egui::FontId::monospace(10.0_f32),
+                            Color32::from_rgb(0x06, 0x0B, 0x14),
+                        );
+
+                        // 5. Cancel Button (✕)
+                        ui.add_space(2.0_f32);
+                        let cancel_btn = egui::Button::new(
+                            egui::RichText::new("✕")
+                                .monospace()
+                                .size(9.0_f32)
+                                .color(Color32::from_rgb(0x94, 0xA3, 0xB8)),
+                        )
+                        .fill(Color32::from_rgb(0x13, 0x1C, 0x2E));
+                        if ui.add(cancel_btn).on_hover_text("Cancel").clicked() {
+                            self.arm_slider_open = false;
+                            self.arm_slider_val = 0.0;
+                        }
+
+                        // 6. Threshold Trigger Execution (>= 90%)
+                        if self.arm_slider_val >= 0.90 {
+                            if self.state.is_armed {
+                                self.dispatch_cmd("disarm");
+                                self.dispatch_cmd("safety_on");
+                            } else {
+                                self.dispatch_cmd("safety_off");
+                                self.dispatch_cmd("arm force");
+                            }
+                            self.arm_slider_open = false;
+                            self.arm_slider_val = 0.0;
+                        }
                     } else {
-                        "Click to ARM system (unlocks safety switch & enables motor PWM outputs)"
-                    });
+                        // Default Standby Badge / Button (Click to reveal slider)
+                        let (arm_bg, arm_border, arm_fg, arm_text) = if self.state.is_armed {
+                            (
+                                Color32::from_rgb(0x45, 0x0A, 0x0A),
+                                Color32::from_rgb(0xEF, 0x44, 0x44),
+                                Color32::from_rgb(0xEF, 0x44, 0x44),
+                                "● ARMED",
+                            )
+                        } else {
+                            (
+                                Color32::from_rgb(0x2D, 0x16, 0x00),
+                                Color32::from_rgb(0xF5, 0x9E, 0x0B),
+                                Color32::from_rgb(0xF5, 0x9E, 0x0B),
+                                "○ DISARMED",
+                            )
+                        };
 
-                    ui.add_space(6.0_f32);
+                        let (arm_rect, arm_resp) = ui.allocate_exact_size(vec2(88.0_f32, 22.0_f32), egui::Sense::click());
+                        if arm_resp.clicked() {
+                            self.arm_slider_open = true;
+                            self.arm_slider_val = 0.0;
+                            self.arm_slider_open_time = ui.input(|i| i.time);
+                        }
 
-                    // Emergency Stop Button (E-STOP)
-                    let (estop_rect, estop_resp) = ui.allocate_exact_size(vec2(76.0_f32, 22.0_f32), egui::Sense::click());
-                    if estop_resp.clicked() {
-                        self.dispatch_cmd("disarm");
-                        self.dispatch_cmd("safety_on");
+                        ui.painter().rect_filled(arm_rect, 3.0_f32, arm_bg);
+                        ui.painter().rect_stroke(arm_rect, 3.0_f32, Stroke::new(1.0_f32, arm_border));
+                        ui.painter().text(
+                            arm_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            arm_text,
+                            egui::FontId::monospace(9.5_f32),
+                            arm_fg,
+                        );
+
+                        arm_resp.on_hover_text(if self.state.is_armed {
+                            "Aircraft is ARMED! Click to reveal 'Slide to Disarm / Kill'"
+                        } else {
+                            "Aircraft is DISARMED. Click to reveal 'Slide to Arm'"
+                        });
                     }
-                    ui.painter().rect_filled(estop_rect, 3.0_f32, Color32::from_rgb(0x45, 0x0A, 0x0A));
-                    ui.painter().rect_stroke(estop_rect, 3.0_f32, Stroke::new(1.0_f32, Color32::from_rgb(0xDC, 0x26, 0x26)));
-                    ui.painter().text(
-                        estop_rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        "⛔ E-STOP",
-                        egui::FontId::monospace(9.5_f32),
-                        Color32::from_rgb(0xFE, 0xF2, 0xF2),
-                    );
-                    estop_resp.on_hover_text("EMERGENCY STOP:\nInstantly disarms all motors (disarm) and locks PX4IO safety switch (safety_on)");
 
                     // Right-to-Left System Health Telemetry Chips (Responsive & Collision-Free)
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -810,12 +917,26 @@ impl eframe::App for GcsApp {
             }
             2 => {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    crate::ui::actuator_view::render_actuator_view(
-                        ui,
-                        &mut self.actuator_config,
-                        &self.state,
-                        &self.tx_cmd,
-                    );
+                    let full_rect = ui.max_rect();
+                    ui.add_enabled_ui(self.state.connected, |ui| {
+                        crate::ui::actuator_view::render_actuator_view(
+                            ui,
+                            &mut self.actuator_config,
+                            &self.state,
+                            &self.tx_cmd,
+                        );
+                    });
+                    if !self.state.connected {
+                        crate::ui::overlay::render_disconnected_overlay(
+                            ui,
+                            full_rect,
+                            "Motor & Actuator Testing",
+                            &self.selected_port,
+                            self.selected_baud,
+                            &self.available_ports,
+                            &self.tx_ctrl,
+                        );
+                    }
                 });
             }
             3 => {
@@ -825,23 +946,51 @@ impl eframe::App for GcsApp {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::default().fill(Color32::from_rgb(0x08, 0x0B, 0x11)).inner_margin(8.0_f32))
                     .show(ctx, |ui| {
-                        crate::ui::param_view::render_param_view(
-                            ui,
-                            &mut self.param_mgr,
-                            &self.tx_cmd,
-                        );
+                        let full_rect = ui.max_rect();
+                        ui.add_enabled_ui(self.state.connected, |ui| {
+                            crate::ui::param_view::render_param_view(
+                                ui,
+                                &mut self.param_mgr,
+                                &self.tx_cmd,
+                            );
+                        });
+                        if !self.state.connected {
+                            crate::ui::overlay::render_disconnected_overlay(
+                                ui,
+                                full_rect,
+                                "Vehicle Parameters (FRAM)",
+                                &self.selected_port,
+                                self.selected_baud,
+                                &self.available_ports,
+                                &self.tx_ctrl,
+                            );
+                        }
                     });
             }
             5 => {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::default().fill(Color32::from_rgb(0x08, 0x0B, 0x11)).inner_margin(8.0_f32))
                     .show(ctx, |ui| {
-                        crate::ui::radio_view::render_radio_view(
-                            ui,
-                            &self.state,
-                            &mut self.radio_state,
-                            &self.tx_cmd,
-                        );
+                        let full_rect = ui.max_rect();
+                        ui.add_enabled_ui(self.state.connected, |ui| {
+                            crate::ui::radio_view::render_radio_view(
+                                ui,
+                                &self.state,
+                                &mut self.radio_state,
+                                &self.tx_cmd,
+                            );
+                        });
+                        if !self.state.connected {
+                            crate::ui::overlay::render_disconnected_overlay(
+                                ui,
+                                full_rect,
+                                "Radio Transmitter Setup",
+                                &self.selected_port,
+                                self.selected_baud,
+                                &self.available_ports,
+                                &self.tx_ctrl,
+                            );
+                        }
                     });
             }
             _ => {
@@ -1270,6 +1419,19 @@ impl GcsApp {
                     sub_val,
                     egui::FontId::monospace(9.0_f32),
                     Color32::from_rgb(0x94, 0xA3, 0xB8),
+                );
+            }
+
+            // QGroundControl Disconnected Blur Overlay & Quick Connect Action Card
+            if !self.state.connected {
+                crate::ui::overlay::render_disconnected_overlay(
+                    ui,
+                    rect,
+                    "Primary Flight Display (HUD)",
+                    &self.selected_port,
+                    self.selected_baud,
+                    &self.available_ports,
+                    &self.tx_ctrl,
                 );
             }
         });

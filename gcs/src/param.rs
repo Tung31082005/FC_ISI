@@ -8,6 +8,7 @@ pub enum ParamCategory {
     Attitude,
     Rate,
     Safety,
+    Radio,
 }
 
 impl ParamCategory {
@@ -17,7 +18,8 @@ impl ParamCategory {
             Self::Sensors => "Sensors / Compass",
             Self::Attitude => "Attitude PID",
             Self::Rate => "Rate PID",
-            Self::Safety => "Safety & Battery",
+            Self::Safety => "Safety & Circuit Breakers",
+            Self::Radio => "RC Transmitter Mapping",
         }
     }
 
@@ -27,7 +29,8 @@ impl ParamCategory {
             Self::Sensors => "🧭",
             Self::Attitude => "📐",
             Self::Rate => "⚡",
-            Self::Safety => "🔋",
+            Self::Safety => "🛡",
+            Self::Radio => "📻",
         }
     }
 }
@@ -265,6 +268,83 @@ impl ParamManager {
             25, "CAL_MAG0_ZOFF", 0.000, -2.00, 2.00, ParamCategory::Sensors,
             "External magnetometer Hard-Iron bias offset on Z axis.", "Gauss", vec![]
         ));
+
+        // 26: Circuit Breaker (PX4 Standard)
+        p.push(ParamItem::new(
+            26, "CBRK_IO_SAFETY", 22027.0, 0.0, 22027.0, ParamCategory::Safety,
+            "PX4 Circuit breaker: 22027 disables physical IO safety button requirement for bench testing.", "enum",
+            vec![
+                (22027.0, "22027: Bypassed / Disabled Button Requirement"),
+                (0.0, "0: Enforce Physical Safety Button"),
+            ]
+        ));
+
+        // 27..31: RC Channel Mapping (PX4 Standard 1..16, 0=Disabled)
+        p.push(ParamItem::new(
+            27, "RC_MAP_ARM_SW", 5.0, 0.0, 16.0, ParamCategory::Radio,
+            "RC channel mapped to ARM / DISARM toggle switch (1-based, 0=Disabled).", "chan",
+            vec![
+                (0.0, "0: Disabled"),
+                (5.0, "CH5 (Default Arm)"),
+                (6.0, "CH6"),
+                (7.0, "CH7"),
+                (8.0, "CH8"),
+                (9.0, "CH9"),
+                (10.0, "CH10"),
+            ]
+        ));
+        p.push(ParamItem::new(
+            28, "RC_MAP_MODE_SW", 6.0, 0.0, 16.0, ParamCategory::Radio,
+            "RC channel mapped to FLIGHT MODE 3-position switch.", "chan",
+            vec![
+                (0.0, "0: Disabled"),
+                (5.0, "CH5"),
+                (6.0, "CH6 (Default Mode)"),
+                (7.0, "CH7"),
+                (8.0, "CH8"),
+                (9.0, "CH9"),
+                (10.0, "CH10"),
+            ]
+        ));
+        p.push(ParamItem::new(
+            29, "RC_MAP_RTL_SW", 7.0, 0.0, 16.0, ParamCategory::Radio,
+            "RC channel mapped to RETURN TO HOME (RTL) switch.", "chan",
+            vec![
+                (0.0, "0: Disabled"),
+                (5.0, "CH5"),
+                (6.0, "CH6"),
+                (7.0, "CH7 (Default RTL)"),
+                (8.0, "CH8"),
+                (9.0, "CH9"),
+                (10.0, "CH10"),
+            ]
+        ));
+        p.push(ParamItem::new(
+            30, "RC_MAP_KILL_SW", 8.0, 0.0, 16.0, ParamCategory::Radio,
+            "RC channel mapped to EMERGENCY STOP (KILL) switch.", "chan",
+            vec![
+                (0.0, "0: Disabled"),
+                (5.0, "CH5"),
+                (6.0, "CH6"),
+                (7.0, "CH7"),
+                (8.0, "CH8 (Default Kill)"),
+                (9.0, "CH9"),
+                (10.0, "CH10"),
+            ]
+        ));
+        p.push(ParamItem::new(
+            31, "RC_MAP_BEEP_SW", 9.0, 0.0, 16.0, ParamCategory::Radio,
+            "RC channel mapped to BEEPER alarm button.", "chan",
+            vec![
+                (0.0, "0: Disabled"),
+                (5.0, "CH5"),
+                (6.0, "CH6"),
+                (7.0, "CH7"),
+                (8.0, "CH8"),
+                (9.0, "CH9 (Default Beeper)"),
+                (10.0, "CH10"),
+            ]
+        ));
     }
 
     /// Parse machine-parseable `[PARAM_VAL] <id> <name> <val> <def> <min> <max>` from Pixhawk CLI
@@ -288,6 +368,27 @@ impl ParamManager {
                             }
                         }
                         self.status_msg = format!("Synced parameter [{:02}] {} = {:.4}", id, name, val);
+                        self.status_is_err = false;
+                        return true;
+                    } else {
+                        // Dynamically append any uncatalogued parameter reported by Pixhawk CLI
+                        let def_val = tokens.get(4).and_then(|s| s.parse::<f32>().ok()).unwrap_or(val);
+                        let min_val = tokens.get(5).and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0);
+                        let max_val = tokens.get(6).and_then(|s| s.parse::<f32>().ok()).unwrap_or(100.0);
+                        let mut new_p = ParamItem::new(
+                            id,
+                            name,
+                            def_val,
+                            min_val,
+                            max_val,
+                            ParamCategory::All,
+                            "Dynamic flight parameter from Pixhawk",
+                            "",
+                            vec![],
+                        );
+                        new_p.set_value(val);
+                        self.params.push(new_p);
+                        self.status_msg = format!("Discovered parameter [{:02}] {} = {:.4}", id, name, val);
                         self.status_is_err = false;
                         return true;
                     }
@@ -347,11 +448,12 @@ mod tests {
     #[test]
     fn test_param_default_catalog_initialization() {
         let mgr = ParamManager::new();
-        assert_eq!(mgr.params.len(), 26);
+        assert_eq!(mgr.params.len(), 32);
         assert_eq!(mgr.category_count(ParamCategory::Sensors), 7);
         assert_eq!(mgr.category_count(ParamCategory::Attitude), 4);
         assert_eq!(mgr.category_count(ParamCategory::Rate), 12);
-        assert_eq!(mgr.category_count(ParamCategory::Safety), 3);
+        assert_eq!(mgr.category_count(ParamCategory::Safety), 4);
+        assert_eq!(mgr.category_count(ParamCategory::Radio), 5);
 
         // Verify Compass parameters exist
         let mag_prio = mgr.params.iter().find(|p| p.name == "CAL_MAG_PRIO").unwrap();

@@ -400,4 +400,29 @@ mod tests {
         assert_eq!(SerialReader::classify_line(""), None);
         assert_eq!(SerialReader::classify_line("   \r\n\t  "), None);
     }
+
+    #[test]
+    fn test_live_available_ports() {
+        let ports = serialport::available_ports().unwrap_or_default();
+        let _ = prioritize_serial_ports(ports);
+    }
+
+    #[test]
+    fn test_full_reader_pipeline() {
+        let (tx_state, rx_state) = crossbeam_channel::unbounded::<FlightState>();
+        let (_tx_cmd, rx_cmd) = crossbeam_channel::unbounded::<String>();
+        let (tx_cli, _rx_cli) = crossbeam_channel::unbounded::<String>();
+        let (_tx_ctrl, rx_ctrl) = crossbeam_channel::unbounded::<SerialControl>();
+        let (tx_ports, _rx_ports) = crossbeam_channel::unbounded::<Vec<String>>();
+
+        let reader = SerialReader::new();
+        reader.start(tx_state, tx_cli, rx_cmd, rx_ctrl, tx_ports);
+
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let mut _any_received = false;
+        while let Ok(_) = rx_state.try_recv() {
+            _any_received = true;
+        }
+        reader.stop();
+    }
 }

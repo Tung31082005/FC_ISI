@@ -77,6 +77,32 @@ impl Default for RadioViewState {
     }
 }
 
+impl RadioViewState {
+    /// Synchronize switch channel mappings from Pixhawk parameters (loaded from FRAM Sector 2)
+    pub fn sync_from_param_mgr(&mut self, param_mgr: &crate::param::ParamManager) {
+        let mappings = [
+            ("RC_MAP_BEEP_SW", "BEEPER"),
+            ("RC_MAP_MODE_SW", "FLIGHT MODE"),
+            ("RC_MAP_ARM_SW", "ARM / DISARM"),
+            ("RC_MAP_RTL_SW", "RETURN TO HOME"),
+            ("RC_MAP_KILL_SW", "E-STOP (KILL)"),
+        ];
+
+        for (param_name, func_name) in mappings {
+            if let Some(p) = param_mgr.params.iter().find(|item| item.name.eq_ignore_ascii_case(param_name)) {
+                let ch_1based = p.val.round() as usize;
+                if ch_1based >= 1 && ch_1based <= 16 {
+                    let ch_idx = ch_1based - 1;
+                    // Find the switch card currently assigned to this function
+                    if let Some(sw_idx) = self.switch_assignments.iter().position(|f| f == func_name) {
+                        self.switch_channels[sw_idx] = ch_idx;
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(target_os = "windows")]
 #[repr(C)]
 struct JoyInfoEx {
@@ -1342,11 +1368,11 @@ fn render_top_header(
                                 _ => None,
                             };
                             if let Some(p_name) = param_name {
-                                let _ = tx_cmd.send(format!("param_set {} {}\n", p_name, ch_num));
+                                let _ = tx_cmd.send(format!("param_set {} {}\r\n", p_name, ch_num));
                             }
                         }
                         // Command Pixhawk to commit in-RAM parameter cache to FRAM non-volatile storage
-                        let _ = tx_cmd.send("param_save\n".to_string());
+                        let _ = tx_cmd.send("param_save\r\n".to_string());
                         radio_state.saved_to_fram_time = ui.input(|i| i.time);
                     }
                 });

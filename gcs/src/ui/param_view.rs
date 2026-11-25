@@ -40,6 +40,7 @@ pub fn render_param_view(
                     ParamCategory::Attitude,
                     ParamCategory::Rate,
                     ParamCategory::Safety,
+                    ParamCategory::Radio,
                 ];
 
                 for cat in categories {

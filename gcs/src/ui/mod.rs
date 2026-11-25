@@ -2,6 +2,7 @@ pub mod actuator_view;
 pub mod app;
 pub mod compass;
 pub mod horizon;
+pub mod overlay;
 pub mod param_view;
 pub mod radio_view;
 
