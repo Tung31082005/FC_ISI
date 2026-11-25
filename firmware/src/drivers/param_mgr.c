@@ -58,6 +58,13 @@ static param_entry_t param_table[PARAM_COUNT] = {
 
   /* Circuit Breakers (PX4 Standard) */
   [PARAM_CBRK_IO_SAFETY]    = {"CBRK_IO_SAFETY", 22027.000f, 0.00f, 22027.00f, 22027.000f},
+
+  /* RC Channel Mapping (PX4 Standard: 1..16, 0=Disabled) */
+  [PARAM_RC_MAP_ARM_SW]     = {"RC_MAP_ARM_SW",  5.000f, 0.00f, 16.00f, 5.000f},
+  [PARAM_RC_MAP_MODE_SW]    = {"RC_MAP_MODE_SW", 6.000f, 0.00f, 16.00f, 6.000f},
+  [PARAM_RC_MAP_RTL_SW]     = {"RC_MAP_RTL_SW",  7.000f, 0.00f, 16.00f, 7.000f},
+  [PARAM_RC_MAP_KILL_SW]    = {"RC_MAP_KILL_SW", 8.000f, 0.00f, 16.00f, 8.000f},
+  [PARAM_RC_MAP_BEEP_SW]    = {"RC_MAP_BEEP_SW", 9.000f, 0.00f, 16.00f, 9.000f},
 };
 
 /**

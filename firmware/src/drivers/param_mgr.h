@@ -109,6 +109,13 @@ typedef enum {
   /* Circuit Breakers (PX4 Standard) */
   PARAM_CBRK_IO_SAFETY,     /* 22027=Disable physical safety button requirement */
 
+  /* RC Channel Mapping (PX4 Standard, 1-based channel index: 1..16, 0=Disabled) */
+  PARAM_RC_MAP_ARM_SW,      /* Default: 5 (CH5) */
+  PARAM_RC_MAP_MODE_SW,     /* Default: 6 (CH6) */
+  PARAM_RC_MAP_RTL_SW,      /* Default: 7 (CH7) */
+  PARAM_RC_MAP_KILL_SW,     /* Default: 8 (CH8) */
+  PARAM_RC_MAP_BEEP_SW,     /* Default: 9 (CH9) */
+
   PARAM_COUNT
 } param_id_t;
 

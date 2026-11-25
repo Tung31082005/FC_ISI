@@ -1,13 +1,36 @@
-use eframe::egui::{self, vec2, Color32, Pos2, Rect, Stroke, Ui};
+use eframe::egui::{self, pos2, vec2, Color32, Pos2, Rect, Stroke, Ui};
 use crate::state::FlightState;
 
 /// State and options for the QGC Radio & Transmitter Calibration Tab
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RadioViewState {
     pub transmitter_mode: usize, // 1: Mode 1, 2: Mode 2 (Default), 3: Mode 3, 4: Mode 4
     pub is_calibrating: bool,
     pub cal_step: usize,
     pub channel_names: [&'static str; 16],
+    pub chassis_texture: Option<egui::TextureHandle>,
+    pub switch_assignments: [String; 6], // [SE, SB, SA, S1, SC, SD]
+    pub switch_channels: [usize; 6],     // 0..15 channel mapping for [SE, SB, SA, S1, SC, SD]
+    pub virtual_se_pressed: bool,
+    pub virtual_s1_val: f32, // -1.0 .. 1.0 for simulated knob
+    pub saved_to_fram_time: f64, // timestamp of last save to FRAM action
+}
+
+impl std::fmt::Debug for RadioViewState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RadioViewState")
+            .field("transmitter_mode", &self.transmitter_mode)
+            .field("is_calibrating", &self.is_calibrating)
+            .field("cal_step", &self.cal_step)
+            .field("channel_names", &self.channel_names)
+            .field("chassis_texture_loaded", &self.chassis_texture.is_some())
+            .field("switch_assignments", &self.switch_assignments)
+            .field("switch_channels", &self.switch_channels)
+            .field("virtual_se_pressed", &self.virtual_se_pressed)
+            .field("virtual_s1_val", &self.virtual_s1_val)
+            .field("saved_to_fram_time", &self.saved_to_fram_time)
+            .finish()
+    }
 }
 
 impl Default for RadioViewState {
@@ -34,6 +57,150 @@ impl Default for RadioViewState {
                 "CH15 (Aux 11)",
                 "CH16 (RSSI / Spare)",
             ],
+            chassis_texture: None,
+            switch_assignments: [
+                "BEEPER".to_string(),        // SE
+                "FLIGHT MODE".to_string(),   // SB
+                "ARM / DISARM".to_string(),  // SA
+                "CAMERA PITCH".to_string(),  // S1
+                "RETURN TO HOME".to_string(),// SC
+                "E-STOP (KILL)".to_string(), // SD
+            ],
+            // Matched to RadioMaster Pocket EdgeTX USB Joystick mapping:
+            // SE -> CH5 (idx 4), SB -> CH6 (idx 5), SA -> CH9 (idx 8),
+            // S1 -> CH8 (idx 7), SC -> CH7 (idx 6), SD -> CH10 (idx 9)
+            switch_channels: [4, 5, 8, 7, 6, 9],
+            virtual_se_pressed: false,
+            virtual_s1_val: 0.0_f32,
+            saved_to_fram_time: 0.0_f64,
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
+struct JoyInfoEx {
+    dw_size: u32,
+    dw_flags: u32,
+    dw_xpos: u32,
+    dw_ypos: u32,
+    dw_zpos: u32,
+    dw_rpos: u32,
+    dw_upos: u32,
+    dw_vpos: u32,
+    dw_buttons: u32,
+    dw_button_number: u32,
+    dw_pov: u32,
+    dw_reserved1: u32,
+    dw_reserved2: u32,
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "winmm")]
+extern "system" {
+    fn joyGetPosEx(uJoyID: u32, pji: *mut JoyInfoEx) -> u32;
+}
+
+/// Direct USB Joystick Reader (Zero-alloc, WinMM DirectInput FFI)
+#[derive(Clone, Copy, Debug)]
+pub struct UsbJoystickState {
+    pub connected: bool,
+    pub channels: [u16; 16],
+}
+
+impl UsbJoystickState {
+    pub fn poll() -> Self {
+        #[cfg(target_os = "windows")]
+        unsafe {
+            let mut info = JoyInfoEx {
+                dw_size: std::mem::size_of::<JoyInfoEx>() as u32,
+                dw_flags: 0xFF, // JOY_RETURNALL
+                dw_xpos: 32767,
+                dw_ypos: 32767,
+                dw_zpos: 32767,
+                dw_rpos: 32767,
+                dw_upos: 32767,
+                dw_vpos: 32767,
+                dw_buttons: 0,
+                dw_button_number: 0,
+                dw_pov: 0,
+                dw_reserved1: 0,
+                dw_reserved2: 0,
+            };
+
+            if joyGetPosEx(0, &mut info) == 0 {
+                let map_axis = |v: u32| -> u16 {
+                    (1000.0 + (v.min(65535) as f32 / 65535.0) * 1000.0).round() as u16
+                };
+
+                let mut ch = [1500u16; 16];
+                // EdgeTX RadioMaster Pocket USB Joystick mapping (Direct Natural Direction):
+                // CH1 (Roll)  <- X axis
+                // CH2 (Pitch) <- Y axis (Push up = 2000µs, pull down = 1000µs)
+                // CH3 (Throt) <- Z axis (Throttle up = 2000µs, throttle down = 1000µs)
+                // CH4 (Yaw)   <- V axis (Pocket sends Yaw on dwVpos)
+                ch[0] = map_axis(info.dw_xpos);
+                ch[1] = map_axis(info.dw_ypos);
+                ch[2] = map_axis(info.dw_zpos);
+                ch[3] = map_axis(info.dw_vpos);
+
+                // Aux controls (Knob S1, Switch Channels)
+                ch[4] = map_axis(info.dw_upos); // CH5
+                ch[5] = map_axis(info.dw_rpos); // CH6 (corrected: dwRpos is CH6)
+
+                // Map buttons to CH7..CH16
+                for btn_idx in 0..10 {
+                    if (info.dw_buttons & (1 << btn_idx)) != 0 {
+                        ch[6 + btn_idx] = 2000;
+                    } else {
+                        ch[6 + btn_idx] = 1000;
+                    }
+                }
+
+                Self {
+                    connected: true,
+                    channels: ch,
+                }
+            } else {
+                Self {
+                    connected: false,
+                    channels: [1500; 16],
+                }
+            }
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            Self {
+                connected: false,
+                channels: [1500; 16],
+            }
+        }
+    }
+}
+
+/// Unified effective RC State across Pixhawk telemetry and Direct USB Joystick
+#[derive(Clone, Debug)]
+pub struct EffectiveRcState {
+    pub active: bool,
+    pub protocol: String,
+    pub channel_count: u8,
+    pub channels: [u16; 16],
+}
+
+/// Loads the RadioMaster Pocket base chassis texture once into GPU VRAM
+fn load_chassis_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let image_bytes = include_bytes!("../../assets/radiomaster_pocket.jpg");
+    match image::load_from_memory(image_bytes) {
+        Ok(dynamic_image) => {
+            let size = [dynamic_image.width() as usize, dynamic_image.height() as usize];
+            let rgba = dynamic_image.to_rgba8();
+            let color_image = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+            Some(ctx.load_texture("radiomaster_pocket_chassis", color_image, egui::TextureOptions::LINEAR))
+        }
+        Err(err) => {
+            log::error!("Failed to decode radiomaster_pocket.jpg: {}", err);
+            None
         }
     }
 }
@@ -43,28 +210,1022 @@ pub fn render_radio_view(
     ui: &mut Ui,
     state: &FlightState,
     radio_state: &mut RadioViewState,
-    tx_cmd: &crossbeam_channel::Sender<String>,
+    _tx_cmd: &crossbeam_channel::Sender<String>,
 ) {
+    // Ensure chassis texture is loaded into GPU memory (lazy one-time load)
+    if radio_state.chassis_texture.is_none() {
+        radio_state.chassis_texture = load_chassis_texture(ui.ctx());
+    }
+
+    // Determine unified effective RC state: Serial Telemetry first, fallback to Direct USB Joystick
+    let usb_joy = UsbJoystickState::poll();
+    let eff_rc = if state.rc_active {
+        EffectiveRcState {
+            active: true,
+            protocol: state.rc_protocol.clone(),
+            channel_count: state.rc_channel_count,
+            channels: state.rc_channels,
+        }
+    } else if usb_joy.connected {
+        EffectiveRcState {
+            active: true,
+            protocol: "USB JOYSTICK (PC)".to_string(),
+            channel_count: 16,
+            channels: usb_joy.channels,
+        }
+    } else {
+        EffectiveRcState {
+            active: false,
+            protocol: "NO RECEIVER".to_string(),
+            channel_count: 0,
+            channels: [1500; 16],
+        }
+    };
+
     ui.vertical(|ui| {
         // 1. TOP HEADER BAR: Connection, Protocol, Channel Count & Transmitter Mode
-        render_top_header(ui, state, radio_state);
-        ui.add_space(8.0_f32);
+        render_top_header(ui, &eff_rc, radio_state, _tx_cmd);
+        ui.add_space(6.0_f32);
 
-        // 2. MAIN 2-COLUMN VIEW
-        ui.columns(2, |columns| {
-            // COLUMN 0: 2D GIMBAL STICK MONITORS & CALIBRATION
-            render_gimbals_column(&mut columns[0], state, radio_state, tx_cmd);
-
-            // COLUMN 1: 16 PWM CHANNELS MONITOR
-            render_channels_column(&mut columns[1], state, radio_state);
-        });
+        // 2. CENTRAL 16:9 VIEWPORT (RadioMaster Pocket Chassis & 60 FPS Dynamic Layers)
+        render_radiomaster_viewport(ui, &eff_rc, radio_state);
     });
+}
+
+/// Renders the 16:9 Central Viewport with dark background and RadioMaster Pocket chassis
+fn render_radiomaster_viewport(
+    ui: &mut Ui,
+    rc_eff: &EffectiveRcState,
+    radio_state: &mut RadioViewState,
+) {
+    let available_size = ui.available_size();
+    if available_size.x <= 10.0 || available_size.y <= 10.0 {
+        return;
+    }
+
+    let (response, painter) = ui.allocate_painter(available_size, egui::Sense::hover());
+    let canvas_rect = response.rect;
+
+    // Layer 0: Background dark aerospace canvas (#0B131E)
+    painter.rect_filled(canvas_rect, 0.0, Color32::from_rgb(0x0B, 0x13, 0x1E));
+
+    // Layer 1: Calculate 16:9 Controller Rectangle centered in canvas
+    let target_aspect = 16.0 / 9.0;
+    let canvas_width = canvas_rect.width();
+    let canvas_height = canvas_rect.height();
+
+    // Leave a small margin (16px) around the controller
+    let max_w = (canvas_width - 32.0).max(100.0);
+    let max_h = (canvas_height - 32.0).max(100.0);
+
+    let (ctrl_w, ctrl_h) = if max_w / max_h > target_aspect {
+        // Limited by height
+        (max_h * target_aspect, max_h)
+    } else {
+        // Limited by width
+        (max_w, max_w / target_aspect)
+    };
+
+    let ctrl_min_x = canvas_rect.left() + (canvas_width - ctrl_w) * 0.5;
+    let ctrl_min_y = canvas_rect.top() + (canvas_height - ctrl_h) * 0.5;
+    let controller_rect = Rect::from_min_size(pos2(ctrl_min_x, ctrl_min_y), vec2(ctrl_w, ctrl_h));
+
+    // Draw base chassis texture if loaded
+    if let Some(ref texture) = radio_state.chassis_texture {
+        painter.image(
+            texture.id(),
+            controller_rect,
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    } else {
+        painter.rect_stroke(
+            controller_rect,
+            8.0_f32,
+            Stroke::new(2.0_f32, Color32::from_rgb(0x1E, 0x29, 0x3B)),
+        );
+        painter.text(
+            controller_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "LOADING RADIOMASTER CHASSIS...",
+            egui::FontId::proportional(16.0_f32),
+            Color32::from_rgb(0x94, 0xA3, 0xB8),
+        );
+    }
+
+    // Layer 2 & 3: 3D Stick Gimbals & Integrated HUD Gauges
+    render_gimbals_and_hud_gauges(&painter, controller_rect, rc_eff, radio_state);
+
+    // Layer 4: Symmetrical 6-Card Function Panels & Orthogonal Leader-Lines (Interactive)
+    render_function_cards_and_leaderlines(ui, &painter, controller_rect, rc_eff, radio_state);
+}
+
+/// Helper mapping normalized UV (0.0..1.0) of controller_rect to screen coordinates
+#[inline]
+fn uv_to_screen(controller_rect: Rect, u: f32, v: f32) -> Pos2 {
+    pos2(
+        controller_rect.left() + u * controller_rect.width(),
+        controller_rect.top() + v * controller_rect.height(),
+    )
+}
+
+/// Renders 3D tilting sticks inside hollow gimbals and surrounding HUD gauges
+fn render_gimbals_and_hud_gauges(
+    painter: &egui::Painter,
+    controller_rect: Rect,
+    rc_eff: &EffectiveRcState,
+    radio_state: &RadioViewState,
+) {
+    let ctrl_w = controller_rect.width();
+    let _ctrl_h = controller_rect.height();
+
+    // UV coordinates of hollow gimbal sockets (calibrated from 1024x576 base asset)
+    let left_center = uv_to_screen(controller_rect, 0.398_f32, 0.530_f32);
+    let right_center = uv_to_screen(controller_rect, 0.612_f32, 0.530_f32);
+
+    let travel_radius = ctrl_w * 0.0225_f32; // max mechanical travel of stick tip
+    let head_radius = ctrl_w * 0.0095_f32;   // radius of knurled stick head
+
+    // Extract live channel values with fallback
+    let is_active = rc_eff.active;
+    let ch = rc_eff.channels;
+
+    // Mode 2 default:
+    // Left: Yaw (CH4 - idx 3), Throttle (CH3 - idx 2)
+    // Right: Roll (CH1 - idx 0), Pitch (CH2 - idx 1)
+    let (ch_roll, ch_pitch, ch_throt, ch_yaw) = if radio_state.transmitter_mode == 1 {
+        // Mode 1: Left (Yaw, Pitch), Right (Roll, Throttle)
+        (ch[0], ch[1], ch[2], ch[3])
+    } else {
+        // Mode 2 (Default)
+        (ch[0], ch[1], ch[2], ch[3])
+    };
+
+    let norm_roll = if is_active { ((ch_roll as f32 - 1500.0) / 500.0).clamp(-1.0, 1.0) } else { 0.0 };
+    let norm_pitch = if is_active { ((ch_pitch as f32 - 1500.0) / 500.0).clamp(-1.0, 1.0) } else { 0.0 };
+    let norm_throt = if is_active { ((ch_throt as f32 - 1500.0) / 500.0).clamp(-1.0, 1.0) } else { -1.0 };
+    let norm_yaw = if is_active { ((ch_yaw as f32 - 1500.0) / 500.0).clamp(-1.0, 1.0) } else { 0.0 };
+
+    // --- 1. RENDER LEFT STICK (Yaw / Throttle) ---
+    render_single_3d_stick(
+        painter,
+        left_center,
+        norm_yaw,
+        norm_throt,
+        travel_radius,
+        head_radius,
+        is_active,
+    );
+
+    // --- 2. RENDER RIGHT STICK (Roll / Pitch) ---
+    render_single_3d_stick(
+        painter,
+        right_center,
+        norm_roll,
+        norm_pitch,
+        travel_radius,
+        head_radius,
+        is_active,
+    );
+
+    // --- 3. HUD MINI-GAUGES SÁT Ổ GIMBAL (4 THANH CÙNG ĐỘ DÀI & ĐỘ DÀY) ---
+    let gauge_font = egui::FontId::monospace(ctrl_w * 0.0085_f32);
+    let label_font = egui::FontId::proportional(ctrl_w * 0.0080_f32);
+
+    // Chuẩn hóa kích thước đồng nhất tuyệt đối cho cả 4 thanh
+    let bar_length = ctrl_w * 0.082_f32; // Chiều dài chuẩn hóa đồng nhất
+    let bar_thickness = (ctrl_w * 0.005_f32).max(4.0_f32); // Độ dày đồng nhất
+
+    // Dịch THR & PIT ra phía bên ngoài xa hơn nữa, YAW & ROL căn chỉnh cùng hàng
+    let offset_x = ctrl_w * 0.112_f32; // Dịch xa sang 2 bên sườn
+    let offset_y = ctrl_w * 0.070_f32; // Dịch dưới gầm gimbal
+
+    // 3.1. Left Gimbal: Throttle Vertical Gauge (dịch ra sườn trái, căn giữa theo trục Y)
+    let throt_rect = Rect::from_min_size(
+        pos2(
+            left_center.x - offset_x - bar_thickness,
+            left_center.y - bar_length * 0.5_f32,
+        ),
+        vec2(bar_thickness, bar_length),
+    );
+
+    render_vertical_gauge(
+        painter,
+        throt_rect,
+        if is_active { ch_throt } else { 1000 },
+        1000,
+        2000,
+        false, // not center-zero (bottom-to-top)
+        "THR",
+        is_active,
+        &gauge_font,
+        &label_font,
+    );
+
+    // 3.2. Left Gimbal: Yaw Horizontal Gauge (dịch thấp xuống dưới, căn giữa theo trục X)
+    let yaw_rect = Rect::from_min_size(
+        pos2(
+            left_center.x - bar_length * 0.5_f32,
+            left_center.y + offset_y,
+        ),
+        vec2(bar_length, bar_thickness),
+    );
+
+    render_horizontal_gauge(
+        painter,
+        yaw_rect,
+        if is_active { ch_yaw } else { 1500 },
+        "YAW",
+        is_active,
+        &gauge_font,
+        &label_font,
+    );
+
+    // 3.3. Right Gimbal: Pitch Vertical Gauge (dịch ra sườn phải, căn giữa theo trục Y)
+    let pitch_rect = Rect::from_min_size(
+        pos2(
+            right_center.x + offset_x,
+            right_center.y - bar_length * 0.5_f32,
+        ),
+        vec2(bar_thickness, bar_length),
+    );
+
+    render_vertical_gauge(
+        painter,
+        pitch_rect,
+        if is_active { ch_pitch } else { 1500 },
+        1000,
+        2000,
+        true, // center-zero
+        "PIT",
+        is_active,
+        &gauge_font,
+        &label_font,
+    );
+
+    // 3.4. Right Gimbal: Roll Horizontal Gauge (dịch thấp xuống dưới, căn giữa theo trục X)
+    let roll_rect = Rect::from_min_size(
+        pos2(
+            right_center.x - bar_length * 0.5_f32,
+            right_center.y + offset_y,
+        ),
+        vec2(bar_length, bar_thickness),
+    );
+
+    render_horizontal_gauge(
+        painter,
+        roll_rect,
+        if is_active { ch_roll } else { 1500 },
+        "ROL",
+        is_active,
+        &gauge_font,
+        &label_font,
+    );
+}
+
+const FUNCTION_OPTIONS: [&str; 13] = [
+    "ARM / DISARM",
+    "STABILIZED / ANGLE",
+    "ALTCTL / ALTITUDE",
+    "POSHOLD / LOITER",
+    "ACRO / RATE",
+    "OFFBOARD (COMPANION)",
+    "RETURN TO HOME",
+    "E-STOP (KILL)",
+    "BEEPER",
+    "CAMERA PITCH",
+    "LANDING GEAR",
+    "PAYLOAD / GRIPPER",
+    "DISABLED",
+];
+
+/// Renders the 6 symmetrical function assignment cards and orthogonal leader-lines
+fn render_function_cards_and_leaderlines(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    controller_rect: Rect,
+    rc_eff: &EffectiveRcState,
+    radio_state: &mut RadioViewState,
+) {
+    let ctrl_w = controller_rect.width();
+    let ctrl_h = controller_rect.height();
+    let is_active = rc_eff.active;
+    let ch = rc_eff.channels;
+
+    let card_w = ctrl_w * 0.170_f32;
+    let card_h = 66.0_f32;
+
+    let left_card_x = controller_rect.left() + ctrl_w * 0.035_f32;
+    let right_card_x = controller_rect.right() - ctrl_w * 0.035_f32 - card_w;
+
+    // --- Calibrate Heights for 100% Horizontal Straight Lines ---
+    let node_y = controller_rect.top() + ctrl_h * 0.180_f32; // Row 1: SE and S1
+    let inner_sw_y = controller_rect.top() + ctrl_h * 0.292_f32; // Row 2: SB and SC
+    let card3_center_y = controller_rect.top() + ctrl_h * 0.420_f32; // Row 3: SA and SD origin
+
+    let card1_y = node_y - card_h * 0.5_f32;
+    let card2_y = inner_sw_y - card_h * 0.5_f32;
+    let card3_y = card3_center_y - card_h * 0.5_f32;
+
+    // Helper to extract channel value by mapped index with safe fallback
+    let get_ch_val = |ch_idx: usize, default_val: u16| -> u16 {
+        if is_active && ch_idx < ch.len() {
+            ch[ch_idx]
+        } else {
+            default_val
+        }
+    };
+
+    let ch_se_idx = radio_state.switch_channels[0];
+    let ch_sb_idx = radio_state.switch_channels[1];
+    let ch_sa_idx = radio_state.switch_channels[2];
+    let ch_s1_idx = radio_state.switch_channels[3];
+    let ch_sc_idx = radio_state.switch_channels[4];
+    let ch_sd_idx = radio_state.switch_channels[5];
+
+    let val_se = if is_active && ch_se_idx < ch.len() {
+        ch[ch_se_idx]
+    } else if radio_state.virtual_se_pressed {
+        2000
+    } else {
+        1000
+    };
+
+    let val_s1 = if is_active && ch_s1_idx < ch.len() {
+        ch[ch_s1_idx]
+    } else {
+        (1500.0 + radio_state.virtual_s1_val * 500.0) as u16
+    };
+
+    let val_sb = get_ch_val(ch_sb_idx, 1500);
+    let val_sa = get_ch_val(ch_sa_idx, 1000);
+    let val_sc = get_ch_val(ch_sc_idx, 1500);
+    let val_sd = get_ch_val(ch_sd_idx, 1000);
+
+    // --- LEFT COLUMN CARDS ---
+    let left_rect1 = Rect::from_min_size(pos2(left_card_x, card1_y), vec2(card_w, card_h));
+    render_single_function_card(
+        ui,
+        painter,
+        left_rect1,
+        "SE",
+        "Momentary",
+        &mut radio_state.switch_channels[0],
+        &mut radio_state.switch_assignments[0],
+        val_se,
+        is_active,
+        false,
+    );
+
+    let left_rect2 = Rect::from_min_size(pos2(left_card_x, card2_y), vec2(card_w, card_h));
+    render_single_function_card(
+        ui,
+        painter,
+        left_rect2,
+        "SB",
+        "3-Pos Switch",
+        &mut radio_state.switch_channels[1],
+        &mut radio_state.switch_assignments[1],
+        val_sb,
+        is_active,
+        true,
+    );
+
+    let left_rect3 = Rect::from_min_size(pos2(left_card_x, card3_y), vec2(card_w, card_h));
+    render_single_function_card(
+        ui,
+        painter,
+        left_rect3,
+        "SA",
+        "2-Pos Latch",
+        &mut radio_state.switch_channels[2],
+        &mut radio_state.switch_assignments[2],
+        val_sa,
+        is_active,
+        false,
+    );
+
+    // --- RIGHT COLUMN CARDS ---
+    let right_rect1 = Rect::from_min_size(pos2(right_card_x, card1_y), vec2(card_w, card_h));
+    render_single_function_card(
+        ui,
+        painter,
+        right_rect1,
+        "S1",
+        "Rotary Knob",
+        &mut radio_state.switch_channels[3],
+        &mut radio_state.switch_assignments[3],
+        val_s1,
+        is_active,
+        false,
+    );
+
+    let right_rect2 = Rect::from_min_size(pos2(right_card_x, card2_y), vec2(card_w, card_h));
+    render_single_function_card(
+        ui,
+        painter,
+        right_rect2,
+        "SC",
+        "3-Pos Switch",
+        &mut radio_state.switch_channels[4],
+        &mut radio_state.switch_assignments[4],
+        val_sc,
+        is_active,
+        true,
+    );
+
+    let right_rect3 = Rect::from_min_size(pos2(right_card_x, card3_y), vec2(card_w, card_h));
+    render_single_function_card(
+        ui,
+        painter,
+        right_rect3,
+        "SD",
+        "2-Pos Latch",
+        &mut radio_state.switch_channels[5],
+        &mut radio_state.switch_assignments[5],
+        val_sd,
+        is_active,
+        false,
+    );
+
+    // --- FLOATING VIRTUAL NODES (Row 1) ---
+    let node_se_pos = pos2(controller_rect.left() + ctrl_w * 0.285_f32, node_y);
+    let node_s1_pos = pos2(controller_rect.right() - ctrl_w * 0.285_f32, node_y);
+    render_virtual_nodes_and_switches(ui, painter, rc_eff, radio_state, node_se_pos, node_s1_pos);
+
+    // --- LEADER-LINES (High-Precision Orthogonal Schematic Style) ---
+    let line_stroke = Stroke::new(1.2_f32, Color32::from_rgb(0x47, 0x55, 0x69));
+    let pin_color = Color32::from_rgb(0x38, 0xBD, 0xF8);
+    let target_dot_color = Color32::from_rgb(0x38, 0xBD, 0xF8);
+    let label_color = Color32::from_rgb(0xF8, 0xFA, 0xFC);
+    let label_font = egui::FontId::proportional(11.0_f32);
+
+    // 1. Left Line 1: Card 1 -> Virtual SE Node (Straight Horizontal)
+    let p1_start = pos2(left_rect1.right(), left_rect1.center().y);
+    let p1_end = pos2(node_se_pos.x - 60.0_f32, node_y);
+    painter.circle_filled(p1_start, 2.0_f32, pin_color);
+    painter.line_segment([p1_start, p1_end], line_stroke);
+    painter.circle_filled(p1_end, 2.5_f32, target_dot_color);
+
+    // 2. Left Line 2: Card 2 -> Switch SB (Straight Horizontal to Inner Switch)
+    let sb_pos = uv_to_screen(controller_rect, 0.415_f32, 0.292_f32);
+    let p2_start = pos2(left_rect2.right(), left_rect2.center().y);
+    painter.circle_filled(p2_start, 2.0_f32, pin_color);
+    painter.line_segment([p2_start, sb_pos], line_stroke);
+    painter.circle_filled(sb_pos, 3.0_f32, target_dot_color);
+    painter.text(pos2(sb_pos.x + 8.0_f32, sb_pos.y), egui::Align2::LEFT_CENTER, "SB", label_font.clone(), label_color);
+
+    // 3. Left Line 3: Card 3 -> Switch SA (Crisp 90-degree Orthogonal Step to Outer Switch)
+    let sa_pos = uv_to_screen(controller_rect, 0.355_f32, 0.348_f32);
+    let p3_start = pos2(left_rect3.right(), left_rect3.center().y);
+    let corner_x_left = left_rect3.right() + ctrl_w * 0.052_f32;
+    painter.circle_filled(p3_start, 2.0_f32, pin_color);
+    painter.line_segment([p3_start, pos2(corner_x_left, p3_start.y)], line_stroke);
+    painter.line_segment([pos2(corner_x_left, p3_start.y), pos2(corner_x_left, sa_pos.y)], line_stroke);
+    painter.line_segment([pos2(corner_x_left, sa_pos.y), sa_pos], line_stroke);
+    painter.circle_filled(sa_pos, 3.0_f32, target_dot_color);
+    painter.text(pos2(sa_pos.x - 8.0_f32, sa_pos.y), egui::Align2::RIGHT_CENTER, "SA", label_font.clone(), label_color);
+
+    // 4. Right Line 1: Card 1 -> Virtual S1 Node (Straight Horizontal)
+    let pr1_start = pos2(right_rect1.left(), right_rect1.center().y);
+    let pr1_end = pos2(node_s1_pos.x + 56.0_f32, node_y);
+    painter.circle_filled(pr1_start, 2.0_f32, pin_color);
+    painter.line_segment([pr1_start, pr1_end], line_stroke);
+    painter.circle_filled(pr1_end, 2.5_f32, target_dot_color);
+
+    // 5. Right Line 2: Card 2 -> Switch SC (Straight Horizontal to Inner Switch)
+    let sc_pos = uv_to_screen(controller_rect, 0.585_f32, 0.292_f32);
+    let pr2_start = pos2(right_rect2.left(), right_rect2.center().y);
+    painter.circle_filled(pr2_start, 2.0_f32, pin_color);
+    painter.line_segment([pr2_start, sc_pos], line_stroke);
+    painter.circle_filled(sc_pos, 3.0_f32, target_dot_color);
+    painter.text(pos2(sc_pos.x - 8.0_f32, sc_pos.y), egui::Align2::RIGHT_CENTER, "SC", label_font.clone(), label_color);
+
+    // 6. Right Line 3: Card 3 -> Switch SD (Crisp 90-degree Orthogonal Step to Outer Switch)
+    let sd_pos = uv_to_screen(controller_rect, 0.645_f32, 0.348_f32);
+    let pr3_start = pos2(right_rect3.left(), right_rect3.center().y);
+    let corner_x_right = right_rect3.left() - ctrl_w * 0.052_f32;
+    painter.circle_filled(pr3_start, 2.0_f32, pin_color);
+    painter.line_segment([pr3_start, pos2(corner_x_right, pr3_start.y)], line_stroke);
+    painter.line_segment([pos2(corner_x_right, pr3_start.y), pos2(corner_x_right, sd_pos.y)], line_stroke);
+    painter.line_segment([pos2(corner_x_right, sd_pos.y), sd_pos], line_stroke);
+    painter.circle_filled(sd_pos, 3.0_f32, target_dot_color);
+    painter.text(pos2(sd_pos.x + 8.0_f32, sd_pos.y), egui::Align2::LEFT_CENTER, "SD", label_font, label_color);
+}
+
+/// Renders a single function assignment card with an interactive channel selector and function dropdown
+fn render_single_function_card(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    switch_name: &str,
+    switch_type_label: &str,
+    selected_ch: &mut usize,
+    selected_func: &mut String,
+    value: u16,
+    is_active: bool,
+    is_three_pos: bool,
+) {
+    // 1. Card Background & Border
+    painter.rect_filled(rect, 5.0_f32, Color32::from_rgba_unmultiplied(15, 23, 42, 235));
+    painter.rect_stroke(rect, 5.0_f32, Stroke::new(1.0_f32, Color32::from_rgb(0x33, 0x41, 0x55)));
+
+    let pad_x = 8.0_f32;
+    let title_y = rect.top() + 11.0_f32;
+
+    // 2. Title: [SE] Momentary
+    let title_text = format!("[{}] {}", switch_name, switch_type_label);
+    painter.text(
+        pos2(rect.left() + pad_x, title_y),
+        egui::Align2::LEFT_CENTER,
+        title_text,
+        egui::FontId::proportional(10.0_f32),
+        Color32::from_rgb(0xE2, 0xE8, 0xF0),
+    );
+
+    // 2.1 Channel Selector Mini-ComboBox on top-right of the card
+    let ch_combo_w = 56.0_f32;
+    let ch_combo_h = 18.0_f32;
+    let ch_combo_rect = Rect::from_min_size(
+        pos2(rect.right() - pad_x - ch_combo_w, rect.top() + 3.0_f32),
+        vec2(ch_combo_w, ch_combo_h),
+    );
+
+    ui.allocate_ui_at_rect(ch_combo_rect, |ui| {
+        ui.style_mut().spacing.button_padding = vec2(3.0, 1.0);
+        let ch_label = format!("CH{}", *selected_ch + 1);
+        egui::ComboBox::from_id_source(format!("rc_ch_combo_{}", switch_name))
+            .selected_text(
+                egui::RichText::new(ch_label)
+                    .size(9.0_f32)
+                    .monospace()
+                    .strong()
+                    .color(Color32::from_rgb(0x38, 0xBD, 0xF8)),
+            )
+            .width(ch_combo_w - 4.0_f32)
+            .show_ui(ui, |ui| {
+                for ch_num in 1..=16 {
+                    let is_sel = *selected_ch == ch_num - 1;
+                    let label = format!("CH{}", ch_num);
+                    if ui.selectable_label(is_sel, label).clicked() {
+                        *selected_ch = ch_num - 1;
+                    }
+                }
+            });
+    });
+
+    // 3. Interactive Function Combo Box (Dropdown Style)
+    let combo_top = rect.top() + 23.0_f32;
+    let combo_h = 22.0_f32;
+    let combo_rect = Rect::from_min_size(
+        pos2(rect.left() + pad_x, combo_top),
+        vec2(rect.width() - pad_x * 2.0, combo_h),
+    );
+
+    ui.allocate_ui_at_rect(combo_rect, |ui| {
+        ui.style_mut().spacing.button_padding = vec2(4.0, 2.0);
+        egui::ComboBox::from_id_source(format!("rc_func_combo_{}", switch_name))
+            .selected_text(
+                egui::RichText::new(selected_func.as_str())
+                    .size(9.5_f32)
+                    .strong()
+                    .color(Color32::from_rgb(0xF8, 0xFA, 0xFC)),
+            )
+            .width(combo_rect.width() - 8.0_f32)
+            .show_ui(ui, |ui| {
+                for opt in &FUNCTION_OPTIONS {
+                    let is_sel = selected_func.as_str() == *opt;
+                    if ui.selectable_label(is_sel, *opt).clicked() {
+                        *selected_func = opt.to_string();
+                    }
+                }
+            });
+    });
+
+    // 4. Value Readout (Bottom Row)
+    let val_y = rect.bottom() - 9.0_f32;
+    let val_str = if is_active {
+        format!("{} µs", value)
+    } else {
+        "--- µs".to_string()
+    };
+
+    painter.text(
+        pos2(rect.left() + pad_x, val_y),
+        egui::Align2::LEFT_CENTER,
+        val_str,
+        egui::FontId::monospace(10.0_f32),
+        if is_active {
+            Color32::from_rgb(0x38, 0xBD, 0xF8)
+        } else {
+            Color32::from_rgb(0x64, 0x74, 0x8B)
+        },
+    );
+
+    // 5. Logical State Pill on right of bottom row
+    let (state_text, state_color) = if !is_active {
+        ("IDLE", Color32::from_rgb(0x47, 0x55, 0x69))
+    } else if is_three_pos {
+        if value < 1300 {
+            ("POS 1", Color32::from_rgb(0x94, 0xA3, 0xB8))
+        } else if value > 1700 {
+            ("POS 3", Color32::from_rgb(0x10, 0xB9, 0x81))
+        } else {
+            ("POS 2", Color32::from_rgb(0x38, 0xBD, 0xF8))
+        }
+    } else {
+        if value > 1500 {
+            ("ACTIVE", Color32::from_rgb(0x10, 0xB9, 0x81))
+        } else {
+            ("OFF", Color32::from_rgb(0x64, 0x74, 0x8B))
+        }
+    };
+
+    painter.text(
+        pos2(rect.right() - pad_x, val_y),
+        egui::Align2::RIGHT_CENTER,
+        state_text,
+        egui::FontId::monospace(9.0_f32),
+        state_color,
+    );
+}
+
+/// Renders the floating virtual nodes on the left and right shoulders (Interactive)
+fn render_virtual_nodes_and_switches(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    rc_eff: &EffectiveRcState,
+    radio_state: &mut RadioViewState,
+    node_se_pos: Pos2,
+    node_s1_pos: Pos2,
+) {
+    let is_active = rc_eff.active;
+    let ch_se_idx = radio_state.switch_channels[0];
+    let ch_s1_idx = radio_state.switch_channels[3];
+
+    let ch_se_val = if is_active && ch_se_idx < rc_eff.channels.len() {
+        rc_eff.channels[ch_se_idx]
+    } else if radio_state.virtual_se_pressed {
+        2000
+    } else {
+        1000
+    };
+    let ch_s1_val = if is_active && ch_s1_idx < rc_eff.channels.len() {
+        rc_eff.channels[ch_s1_idx]
+    } else {
+        (1500.0 + radio_state.virtual_s1_val * 500.0) as u16
+    };
+
+    // 1. Virtual Node SE (Momentary) - Interactive Button
+    let se_pill = Rect::from_center_size(node_se_pos, vec2(120.0_f32, 24.0_f32));
+    let mut se_resp = ui.allocate_rect(se_pill, egui::Sense::click_and_drag());
+    if se_resp.is_pointer_button_down_on() {
+        radio_state.virtual_se_pressed = true;
+    } else if !se_resp.hovered() || !ui.input(|i| i.pointer.primary_down()) {
+        radio_state.virtual_se_pressed = false;
+    }
+    let is_se_hovered = se_resp.hovered();
+    se_resp = se_resp.on_hover_text("Click & hold to test momentary press (SE - Beeper)");
+    let _ = se_resp;
+
+    let se_pressed = (is_active && ch_se_val > 1650) || (!is_active && radio_state.virtual_se_pressed);
+    let se_bg = if se_pressed {
+        Color32::from_rgb(0x0C, 0x4A, 0x6E)
+    } else {
+        Color32::from_rgba_unmultiplied(15, 23, 42, 230)
+    };
+    let se_border = if se_pressed {
+        Color32::from_rgb(0x38, 0xBD, 0xF8)
+    } else if is_se_hovered {
+        Color32::from_rgb(0x60, 0xA5, 0xFA)
+    } else {
+        Color32::from_rgb(0x33, 0x41, 0x55)
+    };
+
+    painter.rect_filled(se_pill, 12.0_f32, se_bg);
+    painter.rect_stroke(se_pill, 12.0_f32, Stroke::new(1.0_f32, se_border));
+
+    // LED indicator dot
+    let dot_center = pos2(se_pill.left() + 14.0_f32, se_pill.center().y);
+    let dot_color = if se_pressed {
+        Color32::from_rgb(0x38, 0xBD, 0xF8)
+    } else if is_active {
+        Color32::from_rgb(0x02, 0x84, 0xC7)
+    } else {
+        Color32::from_rgb(0x47, 0x55, 0x69)
+    };
+    painter.circle_filled(dot_center, 4.0_f32, dot_color);
+
+    painter.text(
+        pos2(se_pill.left() + 25.0_f32, se_pill.center().y),
+        egui::Align2::LEFT_CENTER,
+        "SE (MOMENTARY)",
+        egui::FontId::proportional(10.0_f32),
+        Color32::from_rgb(0xF8, 0xFA, 0xFC),
+    );
+
+    // 2. Virtual Node S1 (Rotary Knob) - Interactive Drag
+    let s1_pill = Rect::from_center_size(node_s1_pos, vec2(112.0_f32, 24.0_f32));
+    let mut s1_resp = ui.allocate_rect(s1_pill, egui::Sense::drag());
+    if s1_resp.dragged() {
+        let delta = s1_resp.drag_delta().x * 0.015_f32;
+        radio_state.virtual_s1_val = (radio_state.virtual_s1_val + delta).clamp(-1.0, 1.0);
+    }
+    let is_s1_active = s1_resp.hovered() || s1_resp.dragged();
+    s1_resp = s1_resp.on_hover_text("Drag horizontally to rotate dial (S1 - Rotary Knob)");
+    let _ = s1_resp;
+
+    let s1_border = if is_s1_active {
+        Color32::from_rgb(0x60, 0xA5, 0xFA)
+    } else {
+        Color32::from_rgb(0x33, 0x41, 0x55)
+    };
+
+    painter.rect_filled(s1_pill, 12.0_f32, Color32::from_rgba_unmultiplied(15, 23, 42, 230));
+    painter.rect_stroke(s1_pill, 12.0_f32, Stroke::new(1.0_f32, s1_border));
+
+    // Rotary Dial Graphic
+    let dial_center = pos2(s1_pill.left() + 14.0_f32, s1_pill.center().y);
+    painter.circle_filled(dial_center, 7.0_f32, Color32::from_rgb(0x0A, 0x0E, 0x17));
+    painter.circle_stroke(dial_center, 7.0_f32, Stroke::new(1.0_f32, Color32::from_rgb(0x38, 0xBD, 0xF8)));
+
+    // Rotary needle (maps 1000..2000 µs to -135 deg .. +135 deg)
+    let norm_s1 = if is_active {
+        ((ch_s1_val as f32 - 1500.0) / 500.0).clamp(-1.0, 1.0)
+    } else {
+        radio_state.virtual_s1_val
+    };
+    let angle_rad = norm_s1 * (135.0_f32).to_radians() - std::f32::consts::FRAC_PI_2;
+    let needle_tip = pos2(
+        dial_center.x + angle_rad.cos() * 5.5_f32,
+        dial_center.y + angle_rad.sin() * 5.5_f32,
+    );
+    painter.line_segment([dial_center, needle_tip], Stroke::new(1.5_f32, Color32::from_rgb(0x38, 0xBD, 0xF8)));
+
+    painter.text(
+        pos2(s1_pill.left() + 25.0_f32, s1_pill.center().y),
+        egui::Align2::LEFT_CENTER,
+        "S1 (ROTARY)",
+        egui::FontId::proportional(10.0_f32),
+        Color32::from_rgb(0xF8, 0xFA, 0xFC),
+    );
+}
+
+/// Renders a single 3D stick with tilting perspective metallic shaft and knurled head
+fn render_single_3d_stick(
+    painter: &egui::Painter,
+    center: Pos2,
+    norm_x: f32,
+    norm_y: f32, // +1.0 is up, -1.0 is down
+    travel_radius: f32,
+    head_radius: f32,
+    is_active: bool,
+) {
+    let tip = pos2(
+        center.x + norm_x * travel_radius,
+        center.y - norm_y * travel_radius, // invert screen Y
+    );
+
+    // 1. Subtle Socket Reference Crosshair (shows neutral center)
+    let cross_len = travel_radius * 0.35_f32;
+    let cross_color = Color32::from_rgba_unmultiplied(148, 163, 184, 40);
+    painter.line_segment(
+        [pos2(center.x - cross_len, center.y), pos2(center.x + cross_len, center.y)],
+        Stroke::new(1.0_f32, cross_color),
+    );
+    painter.line_segment(
+        [pos2(center.x, center.y - cross_len), pos2(center.x, center.y + cross_len)],
+        Stroke::new(1.0_f32, cross_color),
+    );
+
+    // 2. 3D Perspective Tilting Shaft (Metallic Chrome)
+    let dx = tip.x - center.x;
+    let dy = tip.y - center.y;
+    let dist = (dx * dx + dy * dy).sqrt();
+
+    if dist > 1.0_f32 {
+        // Shaft base shadow
+        painter.line_segment(
+            [center, tip],
+            Stroke::new(head_radius * 0.55_f32, Color32::from_rgb(0x02, 0x06, 0x17)),
+        );
+        // Main chrome metallic shaft
+        let shaft_color = if is_active {
+            Color32::from_rgb(0x94, 0xA3, 0xB8)
+        } else {
+            Color32::from_rgb(0x47, 0x55, 0x69)
+        };
+        painter.line_segment([center, tip], Stroke::new(head_radius * 0.38_f32, shaft_color));
+
+        // Highlight reflection glint on top side of shaft
+        let glint_color = if is_active {
+            Color32::from_rgb(0xE2, 0xE8, 0xF0)
+        } else {
+            Color32::from_rgb(0x64, 0x74, 0x8B)
+        };
+        painter.line_segment([center, tip], Stroke::new(head_radius * 0.15_f32, glint_color));
+    }
+
+    // 3. Knurled Stick Head (Cap)
+    if is_active {
+        // Outer cyan glow halo
+        painter.circle_filled(
+            tip,
+            head_radius * 1.55_f32,
+            Color32::from_rgba_unmultiplied(6, 182, 212, 35),
+        );
+        // Dark outer beveled rim
+        painter.circle_filled(tip, head_radius, Color32::from_rgb(0x08, 0x2F, 0x49));
+        // Vibrant cyan anodized face
+        painter.circle_filled(tip, head_radius * 0.82_f32, Color32::from_rgb(0x02, 0x84, 0xC7));
+        // Outer knurling ring
+        painter.circle_stroke(
+            tip,
+            head_radius * 0.82_f32,
+            Stroke::new(1.2_f32, Color32::from_rgb(0x38, 0xBD, 0xF8)),
+        );
+        // Center CNC indent dot
+        painter.circle_filled(tip, head_radius * 0.32_f32, Color32::from_rgb(0xF0, 0xF9, 0xFF));
+    } else {
+        // Inactive / No Receiver: Muted graphite gray
+        painter.circle_filled(tip, head_radius, Color32::from_rgb(0x1E, 0x29, 0x3B));
+        painter.circle_filled(tip, head_radius * 0.82_f32, Color32::from_rgb(0x33, 0x41, 0x55));
+        painter.circle_stroke(
+            tip,
+            head_radius * 0.82_f32,
+            Stroke::new(1.0_f32, Color32::from_rgb(0x64, 0x74, 0x8B)),
+        );
+        painter.circle_filled(tip, head_radius * 0.32_f32, Color32::from_rgb(0x94, 0xA3, 0xB8));
+    }
+}
+
+/// Renders a vertical HUD gauge for Throttle or Pitch
+fn render_vertical_gauge(
+    painter: &egui::Painter,
+    rect: Rect,
+    value: u16,
+    min_val: u16,
+    max_val: u16,
+    center_zero: bool,
+    name: &str,
+    is_active: bool,
+    font_val: &egui::FontId,
+    font_lbl: &egui::FontId,
+) {
+    // 0. Instrument Card Backdrop (occludes wireframe lines completely)
+    let card_rect = Rect::from_center_size(
+        rect.center(),
+        vec2(rect.width() + 38.0_f32, rect.height() + 32.0_f32),
+    );
+    painter.rect_filled(card_rect, 4.0_f32, Color32::from_rgba_unmultiplied(11, 19, 30, 235));
+    painter.rect_stroke(card_rect, 4.0_f32, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(30, 41, 59, 200)));
+
+    // 1. Background Track
+    painter.rect_filled(rect, 2.0_f32, Color32::from_rgb(0x0A, 0x0E, 0x17));
+    painter.rect_stroke(rect, 2.0_f32, Stroke::new(1.0_f32, Color32::from_rgb(0x33, 0x41, 0x55)));
+
+    // 2. Active Fill Bar
+    let bar_color = if is_active {
+        Color32::from_rgb(0x06, 0xB6, 0xD4)
+    } else {
+        Color32::from_rgb(0x47, 0x55, 0x69)
+    };
+
+    if center_zero {
+        // Center zero (e.g. Pitch: 1500 is mid, 1000 is bottom, 2000 is top)
+        let mid_y = rect.center().y;
+        painter.line_segment(
+            [pos2(rect.left() - 1.0, mid_y), pos2(rect.right() + 1.0, mid_y)],
+            Stroke::new(1.0_f32, Color32::from_rgb(0x64, 0x74, 0x8B)),
+        );
+
+        let norm = ((value as f32 - 1500.0) / 500.0).clamp(-1.0, 1.0);
+        let bar_h = norm * (rect.height() * 0.5);
+        if bar_h.abs() > 0.5 {
+            let fill_rect = if norm > 0.0 {
+                Rect::from_min_max(pos2(rect.left(), mid_y - bar_h), pos2(rect.right(), mid_y))
+            } else {
+                Rect::from_min_max(pos2(rect.left(), mid_y), pos2(rect.right(), mid_y - bar_h))
+            };
+            painter.rect_filled(fill_rect, 1.0_f32, bar_color);
+        }
+    } else {
+        // Bottom to Top (e.g. Throttle: 1000 is bottom, 2000 is top)
+        let range = (max_val - min_val).max(1) as f32;
+        let frac = ((value.saturating_sub(min_val)) as f32 / range).clamp(0.0, 1.0);
+        let fill_top = rect.bottom() - frac * rect.height();
+        let fill_rect = Rect::from_min_max(pos2(rect.left(), fill_top), rect.right_bottom());
+        painter.rect_filled(fill_rect, 1.0_f32, bar_color);
+    }
+
+    // 3. Text Readout (Label above bar, Value below bar)
+    let val_str = if is_active {
+        format!("{} µs", value)
+    } else {
+        "--- µs".to_string()
+    };
+
+    painter.text(
+        pos2(rect.center().x, rect.top() - 4.0_f32),
+        egui::Align2::CENTER_BOTTOM,
+        name,
+        font_lbl.clone(),
+        Color32::from_rgb(0x94, 0xA3, 0xB8),
+    );
+
+    painter.text(
+        pos2(rect.center().x, rect.bottom() + 4.0_f32),
+        egui::Align2::CENTER_TOP,
+        val_str,
+        font_val.clone(),
+        if is_active {
+            Color32::from_rgb(0x38, 0xBD, 0xF8)
+        } else {
+            Color32::from_rgb(0x64, 0x74, 0x8B)
+        },
+    );
+}
+
+/// Renders a horizontal HUD gauge for Yaw or Roll (with inline name on left and value on right on the same row)
+fn render_horizontal_gauge(
+    painter: &egui::Painter,
+    rect: Rect,
+    value: u16,
+    name: &str,
+    is_active: bool,
+    font_val: &egui::FontId,
+    font_lbl: &egui::FontId,
+) {
+    let val_str = if is_active {
+        format!("{} µs", value)
+    } else {
+        "--- µs".to_string()
+    };
+
+    // 0. Instrument Card Backdrop (encloses [NAME] [BAR] [VALUE] in a single inline horizontal pill)
+    let card_rect = Rect::from_center_size(
+        rect.center(),
+        vec2(rect.width() + 82.0_f32, 20.0_f32),
+    );
+    painter.rect_filled(card_rect, 4.0_f32, Color32::from_rgba_unmultiplied(11, 19, 30, 235));
+    painter.rect_stroke(card_rect, 4.0_f32, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(30, 41, 59, 200)));
+
+    // 1. Inline Label on Left of Track (same row)
+    painter.text(
+        pos2(rect.left() - 6.0_f32, rect.center().y),
+        egui::Align2::RIGHT_CENTER,
+        name,
+        font_lbl.clone(),
+        Color32::from_rgb(0x94, 0xA3, 0xB8),
+    );
+
+    // 2. Background Track
+    painter.rect_filled(rect, 2.0_f32, Color32::from_rgb(0x0A, 0x0E, 0x17));
+    painter.rect_stroke(rect, 2.0_f32, Stroke::new(1.0_f32, Color32::from_rgb(0x33, 0x41, 0x55)));
+
+    // 3. Active Center-Zero Fill Bar
+    let mid_x = rect.center().x;
+    painter.line_segment(
+        [pos2(mid_x, rect.top() - 1.0), pos2(mid_x, rect.bottom() + 1.0)],
+        Stroke::new(1.0_f32, Color32::from_rgb(0x64, 0x74, 0x8B)),
+    );
+
+    let bar_color = if is_active {
+        Color32::from_rgb(0x06, 0xB6, 0xD4)
+    } else {
+        Color32::from_rgb(0x47, 0x55, 0x69)
+    };
+
+    let norm = ((value as f32 - 1500.0) / 500.0).clamp(-1.0, 1.0);
+    let bar_w = norm * (rect.width() * 0.5);
+    if bar_w.abs() > 0.5 {
+        let fill_rect = if norm > 0.0 {
+            Rect::from_min_max(pos2(mid_x, rect.top()), pos2(mid_x + bar_w, rect.bottom()))
+        } else {
+            Rect::from_min_max(pos2(mid_x + bar_w, rect.top()), pos2(mid_x, rect.bottom()))
+        };
+        painter.rect_filled(fill_rect, 1.0_f32, bar_color);
+    }
+
+    // 4. Inline Value on Right of Track (same row)
+    painter.text(
+        pos2(rect.right() + 6.0_f32, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        val_str,
+        font_val.clone(),
+        if is_active {
+            Color32::from_rgb(0x38, 0xBD, 0xF8)
+        } else {
+            Color32::from_rgb(0x64, 0x74, 0x8B)
+        },
+    );
 }
 
 fn render_top_header(
     ui: &mut Ui,
-    state: &FlightState,
+    rc_eff: &EffectiveRcState,
     radio_state: &mut RadioViewState,
+    tx_cmd: &crossbeam_channel::Sender<String>,
 ) {
     egui::Frame::none()
         .fill(Color32::from_rgb(0x0F, 0x17, 0x2A))
@@ -83,9 +1244,9 @@ fn render_top_header(
                 ui.add_space(12.0_f32);
 
                 // Protocol badge
-                let (proto_bg, proto_text) = if state.rc_active {
-                    (Color32::from_rgb(0x06, 0x4E, 0x3B), format!("PROTOCOL: {}", state.rc_protocol))
-                } else if state.rc_protocol == "FAILSAFE" {
+                let (proto_bg, proto_text) = if rc_eff.active {
+                    (Color32::from_rgb(0x06, 0x4E, 0x3B), format!("PROTOCOL: {}", rc_eff.protocol))
+                } else if rc_eff.protocol == "FAILSAFE" {
                     (Color32::from_rgb(0x7F, 0x1D, 0x1D), "STATUS: FAILSAFE".to_string())
                 } else {
                     (Color32::from_rgb(0x33, 0x41, 0x55), "STATUS: NO RECEIVER".to_string())
@@ -108,8 +1269,8 @@ fn render_top_header(
                 let _ = badge_resp;
 
                 ui.add_space(8.0_f32);
-                let ch_str = if state.rc_active {
-                    format!("{} CHANNELS ACTIVE", state.rc_channel_count)
+                let ch_str = if rc_eff.active {
+                    format!("{} CHANNELS ACTIVE", rc_eff.channel_count)
                 } else {
                     "0 CHANNELS".to_string()
                 };
@@ -119,8 +1280,9 @@ fn render_top_header(
                         .color(Color32::from_rgb(0x94, 0xA3, 0xB8)),
                 );
 
-                // Right side: Transmitter Mode selector
+                // Right side widgets (Transmitter Mode + Save to FRAM)
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // 1. Transmitter Mode selector
                     egui::ComboBox::from_id_source("rc_mode_selector")
                         .selected_text(match radio_state.transmitter_mode {
                             1 => "Mode 1 (Right Throttle)",
@@ -140,11 +1302,59 @@ fn render_top_header(
                             .size(11.0_f32)
                             .color(Color32::from_rgb(0x94, 0xA3, 0xB8)),
                     );
+
+                    ui.add_space(8.0_f32);
+                    ui.separator();
+                    ui.add_space(8.0_f32);
+
+                    // 2. Save Confirmation Badge
+                    let cur_time = ui.input(|i| i.time);
+                    if cur_time - radio_state.saved_to_fram_time < 3.0 {
+                        ui.label(
+                            egui::RichText::new("✓ FRAM SAVED")
+                                .size(11.0_f32)
+                                .strong()
+                                .color(Color32::from_rgb(0x10, 0xB9, 0x81)),
+                        );
+                        ui.add_space(4.0_f32);
+                    }
+
+                    // 3. Save to FRAM Button
+                    let save_btn = egui::Button::new(
+                        egui::RichText::new("💾 SAVE TO FRAM")
+                            .size(10.5_f32)
+                            .strong()
+                            .color(Color32::from_rgb(0x06, 0x2E, 0x20)),
+                    )
+                    .fill(Color32::from_rgb(0x10, 0xB9, 0x81));
+
+                    if ui.add(save_btn).on_hover_text("Send RC switch mapping to Pixhawk and save permanently into FRAM FM25V02A").clicked() {
+                        // Scan switch assignments and send corresponding param_set CLI commands
+                        for i in 0..6 {
+                            let ch_num = radio_state.switch_channels[i] + 1;
+                            let func = radio_state.switch_assignments[i].as_str();
+                            let param_name = match func {
+                                "ARM / DISARM" => Some("RC_MAP_ARM_SW"),
+                                "FLIGHT MODE" => Some("RC_MAP_MODE_SW"),
+                                "RETURN TO HOME" => Some("RC_MAP_RTL_SW"),
+                                "E-STOP (KILL)" => Some("RC_MAP_KILL_SW"),
+                                "BEEPER" => Some("RC_MAP_BEEP_SW"),
+                                _ => None,
+                            };
+                            if let Some(p_name) = param_name {
+                                let _ = tx_cmd.send(format!("param_set {} {}\n", p_name, ch_num));
+                            }
+                        }
+                        // Command Pixhawk to commit in-RAM parameter cache to FRAM non-volatile storage
+                        let _ = tx_cmd.send("param_save\n".to_string());
+                        radio_state.saved_to_fram_time = ui.input(|i| i.time);
+                    }
                 });
             });
         });
 }
 
+#[allow(dead_code)]
 fn render_gimbals_column(
     ui: &mut Ui,
     state: &FlightState,
@@ -354,6 +1564,7 @@ fn render_calibration_wizard(
         });
 }
 
+#[allow(dead_code)]
 fn render_channels_column(
     ui: &mut Ui,
     state: &FlightState,

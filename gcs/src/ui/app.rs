@@ -421,11 +421,12 @@ impl eframe::App for GcsApp {
                     );
                     estop_resp.on_hover_text("EMERGENCY STOP:\nInstantly disarms all motors (disarm) and locks PX4IO safety switch (safety_on)");
 
-                    // Right-to-Left System Health Telemetry Chips
+                    // Right-to-Left System Health Telemetry Chips (Responsive & Collision-Free)
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add_space(10.0_f32);
+                        ui.add_space(8.0_f32);
+                        let avail_w = ui.available_width();
 
-                        // Loop Rates chip
+                        // 1. Loop Rates chip (Always show first from right, with plenty of room)
                         ui.label(
                             egui::RichText::new(format!(
                                 "IMU: {}Hz • Baro: {}Hz",
@@ -436,54 +437,57 @@ impl eframe::App for GcsApp {
                             .color(Color32::from_rgb(0x94, 0xA3, 0xB8)),
                         );
 
-                        ui.separator();
+                        // 2. Clean IO Coprocessor Info (Show if width permits)
+                        if avail_w > 260.0_f32 {
+                            ui.separator();
+                            let io_clean = if self.state.io_coprocessor.contains("OK") {
+                                "IO v5.2"
+                            } else {
+                                "IO Standby"
+                            };
+                            ui.label(
+                                egui::RichText::new(io_clean)
+                                    .monospace()
+                                    .size(10.0_f32)
+                                    .color(Color32::from_rgb(0x94, 0xA3, 0xB8)),
+                            );
+                        }
 
-                        // Clean IO Coprocessor Info (Strip redundant prefix)
-                        let io_clean = if self.state.io_coprocessor.contains("OK") {
-                            "IO v5.2 (Safe)"
-                        } else {
-                            "IO Standby"
-                        };
-                        ui.label(
-                            egui::RichText::new(io_clean)
-                                .monospace()
-                                .size(10.0_f32)
-                                .color(Color32::from_rgb(0x94, 0xA3, 0xB8)),
-                        );
+                        // 3. Clean SD Card Info (Show if width permits)
+                        if avail_w > 330.0_f32 {
+                            ui.separator();
+                            let sd_clean = if self.state.sd_card_info.contains("3833MB") || self.state.sd_card_info.contains("OK") {
+                                "SD 3.8GB"
+                            } else {
+                                "No SD"
+                            };
+                            ui.label(
+                                egui::RichText::new(sd_clean)
+                                    .monospace()
+                                    .size(10.0_f32)
+                                    .color(Color32::from_rgb(0x94, 0xA3, 0xB8)),
+                            );
+                        }
 
-                        ui.separator();
+                        // 4. Battery / USB Power Chip (Only show if there is still clear room before E-STOP)
+                        if avail_w > 420.0_f32 {
+                            ui.separator();
+                            let (batt_col, batt_text) = if self.state.battery_volt < 5.5_f32 {
+                                (Color32::from_rgb(0xF5, 0x9E, 0x0B), format!("PWR: {:.2}V (USB)", self.state.battery_volt))
+                            } else if self.state.battery_volt >= 11.1_f32 {
+                                (Color32::from_rgb(0x10, 0xB9, 0x81), format!("BAT: {:.2}V ({}%)", self.state.battery_volt, self.state.battery_soc))
+                            } else {
+                                (Color32::from_rgb(0xEF, 0x44, 0x44), format!("BAT: {:.2}V ({}%)", self.state.battery_volt, self.state.battery_soc))
+                            };
 
-                        // Clean SD Card Info (Strip redundant prefix)
-                        let sd_clean = if self.state.sd_card_info.contains("3833MB") || self.state.sd_card_info.contains("OK") {
-                            "SD 3.8GB"
-                        } else {
-                            "No SD"
-                        };
-                        ui.label(
-                            egui::RichText::new(sd_clean)
-                                .monospace()
-                                .size(10.0_f32)
-                                .color(Color32::from_rgb(0x94, 0xA3, 0xB8)),
-                        );
-
-                        ui.separator();
-
-                        // Battery / USB Power Chip
-                        let (batt_col, batt_text) = if self.state.battery_volt < 5.5_f32 {
-                            (Color32::from_rgb(0xF5, 0x9E, 0x0B), format!("PWR: {:.2}V (USB)", self.state.battery_volt))
-                        } else if self.state.battery_volt >= 11.1_f32 {
-                            (Color32::from_rgb(0x10, 0xB9, 0x81), format!("BAT: {:.2}V ({}%)", self.state.battery_volt, self.state.battery_soc))
-                        } else {
-                            (Color32::from_rgb(0xEF, 0x44, 0x44), format!("BAT: {:.2}V ({}%)", self.state.battery_volt, self.state.battery_soc))
-                        };
-
-                        ui.label(
-                            egui::RichText::new(batt_text)
-                                .monospace()
-                                .size(10.5_f32)
-                                .strong()
-                                .color(batt_col),
-                        );
+                            ui.label(
+                                egui::RichText::new(batt_text)
+                                    .monospace()
+                                    .size(10.0_f32)
+                                    .strong()
+                                    .color(batt_col),
+                            );
+                        }
                     });
                 });
             });

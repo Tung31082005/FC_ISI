@@ -5,6 +5,7 @@
 
 #include "rc_input.h"
 #include "px4io.h"
+#include "param_mgr.h"
 #include <string.h>
 
 static mutex_t          rc_mutex;
@@ -99,18 +100,34 @@ void rc_input_update(void) {
       rc_data.throttle = normalize_throttle(io.rc_pwm[RC_CHAN_THROTTLE], RC_THROTTLE_DEADBAND_US);
       rc_data.yaw      = normalize_stick(io.rc_pwm[RC_CHAN_YAW], RC_STICK_DEADBAND_US);
 
-      /* Auxiliary Switches */
-      if (io.rc_count > RC_CHAN_ARM) {
-        rc_data.arm_switch = decode_switch(io.rc_pwm[RC_CHAN_ARM]);
+      /* Auxiliary Switches mapped from FRAM parameters (1-based index) */
+      uint8_t arm_ch  = (uint8_t)param_get(PARAM_RC_MAP_ARM_SW);
+      uint8_t mode_ch = (uint8_t)param_get(PARAM_RC_MAP_MODE_SW);
+      uint8_t rtl_ch  = (uint8_t)param_get(PARAM_RC_MAP_RTL_SW);
+      uint8_t kill_ch = (uint8_t)param_get(PARAM_RC_MAP_KILL_SW);
+
+      if (arm_ch >= 1 && arm_ch <= io.rc_count) {
+        rc_data.arm_switch = decode_switch(io.rc_pwm[arm_ch - 1]);
+      } else {
+        rc_data.arm_switch = RC_SWITCH_LOW;
       }
-      if (io.rc_count > RC_CHAN_MODE) {
-        rc_data.mode_switch = decode_switch(io.rc_pwm[RC_CHAN_MODE]);
+
+      if (mode_ch >= 1 && mode_ch <= io.rc_count) {
+        rc_data.mode_switch = decode_switch(io.rc_pwm[mode_ch - 1]);
+      } else {
+        rc_data.mode_switch = RC_SWITCH_LOW;
       }
-      if (io.rc_count > RC_CHAN_AUX3) {
-        rc_data.aux3_switch = decode_switch(io.rc_pwm[RC_CHAN_AUX3]);
+
+      if (rtl_ch >= 1 && rtl_ch <= io.rc_count) {
+        rc_data.aux3_switch = decode_switch(io.rc_pwm[rtl_ch - 1]);
+      } else {
+        rc_data.aux3_switch = RC_SWITCH_LOW;
       }
-      if (io.rc_count > RC_CHAN_AUX4) {
-        rc_data.aux4_switch = decode_switch(io.rc_pwm[RC_CHAN_AUX4]);
+
+      if (kill_ch >= 1 && kill_ch <= io.rc_count) {
+        rc_data.aux4_switch = decode_switch(io.rc_pwm[kill_ch - 1]);
+      } else {
+        rc_data.aux4_switch = RC_SWITCH_LOW;
       }
     }
   } else {
