@@ -163,3 +163,28 @@
   - [x] **Mục 3 (Angle / Attitude Controller @ 250Hz):** Vòng lặp ngoài kiểm soát góc nghiêng bằng Quaternion sai số $\mathbf{q}_{\text{err}} = \mathbf{q}^{-1} \otimes \mathbf{q}_{\text{sp}}$, quy tắc đường đi ngắn nhất ($q_{\text{err}, w} \ge 0$), kẹp góc nghiêng tối đa $45^\circ$, và hàm căn bậc hai Square Root Controller ($\sqrt{2 a_{\max} |e|}$) chống bão hòa quán tính xoay (`src/control/attitude/attitude_control.h/.c`). Đã kiểm chứng 5 ca test đối kháng (`test_attitude_controller.py`) PASS 100%, tích hợp lệnh CLI `att_ctrl_test`.
   - [x] **Mục 4 (Ma trận động cơ Quad-X Mixer):** Ánh xạ mô-men $[T, L, M, N]$ ra 4 động cơ, thuật toán Dynamic Desaturation bảo toàn lực điều khiển góc khi kịch ga ($u_{\max} > 1.0$), nâng sàn ga AirMode ($u_{\min} < 0.05$) khi hạ hết ga, và phân tầng ưu tiên Roll/Pitch trước Yaw (`src/control/mixer/mixer.h/.c`). Đã kiểm chứng 5 ca test đối kháng (`test_quad_mixer.py`) PASS 100%, tích hợp lệnh CLI `mixer_test`.
   - [x] **Mục 5 (Altitude Hold PID @ 50Hz):** Vòng ngoài kiểm soát độ cao tĩnh và vận tốc leo tự động (`src/control/altitude/alt_control.h/.c`). Vùng chết cần ga $\pm 10\%$ tự động khóa độ cao, kẹp vận tốc leo $+2.5\text{m/s}$ và hạ $-1.5\text{m/s}$ chống xoáy quẩn Vortex Ring State, bù góc nghiêng khí động $1/\max(\cos\theta, \cos 45^\circ)$, chống bão hòa tích phân khi ở mặt đất. Đã kiểm chứng 5 ca test đối kháng (`test_alt_hold_controller.py`) PASS 100%, thực nghiệm Pixhawk đạt 200 cycles (~1.19µs, tải CPU 0.0059% @ 50Hz). Lệnh CLI `alt_ctrl_test` PASS 100%. Đóng gói hoàn tất 100% Tầng 4.
+- [x] **Triển khai Phase 4B (Flight Loop Integration & Trạm Mặt Đất Aero-Rust GCS):**
+  - [x] **Đồng bộ tham số FRAM & Radio Subsystem:** Mở rộng bảng danh mục 32 tham số bay (bổ sung danh mục Radio `CBRK_IO_SAFETY`, `RC_MAP_ARM_SW`, `RC_MAP_MODE_SW`, `RC_MAP_RTL_SW`, `RC_MAP_KILL_SW`, `RC_MAP_BEEP_SW`). Tự động tải thông số từ chip FRAM FM25V02A qua lệnh `param_list` ngay khi cắm cáp kết nối và liên kết trực tiếp với UI RadioMaster Pocket.
+  - [x] **Lớp phủ làm mờ tương tác (QGroundControl Disconnected Scrim):** Xây dựng module `gcs/src/ui/overlay.rs` hiển thị lớp phủ làm mờ 88% và thẻ thông báo kính mờ `○ VEHICLE NOT CONNECTED` trên toàn bộ các trang HUD, MOT, PRM, RC khi chưa kết nối; tự động giải phóng giao diện và stream dữ liệu 1000Hz ngay khi kết nối thành công.
+  - [x] **Cụm kết nối Top Bar thông minh:** Tự động quét và nhận diện cổng COM trong nền, tích hợp hộp Port & Baud thu gọn, loại bỏ thanh trạng thái đỏ rườm rà. Khi kết nối thành công, tự động khóa an toàn ComboBox và hiển thị huy hiệu phi hành `● CONNECTED • 1000Hz` kèm nút ngắt kết nối dứt khoát `[ ✕ DISCONNECT ]`.
+  - [x] **Cơ chế thanh trượt xác nhận an toàn (Slide to Arm / Slide to Disarm):** Hợp nhất nút Dừng Khẩn Cấp `⛔ E-STOP` vào cụm Arm/Disarm, tích hợp thanh trượt kéo xác nhận $\ge 90\%$ (`SLIDE TO ARM ❯❯` / `SLIDE TO DISARM ❯❯`) kèm tự động phục hồi về 0% và timeout 8s chống chạm nhầm cánh quạt.
+  - [x] **Kiểm định chất lượng phần mềm:** Vượt qua 11/11 bài unit test Cargo nội bộ và 100% kiểm thử đối kháng `tests/test_fram_sync_adversarial.py`. Đã commit và đồng bộ thành công lên nhánh Git `feat/phase4b_flight_loop_integration`.
+
+---
+
+## 6. Kế Hoạch Tiếp Theo (Phase 5 - Autonomous Navigation & Flight Testing Readiness)
+- [ ] **Mục 1: Position Hold Controller (Loiter Mode @ 50Hz):**
+  - Tầng điều khiển vị trí ngang $x, y$ (NED) dựa trên EKF / Position KF.
+  - Bộ điều khiển vận tốc PID ngang $v_x, v_y$ sinh ra góc nghiêng Roll/Pitch setpoint cho Attitude Controller.
+- [ ] **Mục 2: Waypoint Navigation & Return-To-Launch (RTL Mode @ 10Hz):**
+  - Quản lý tọa độ Home Position và trần bay an toàn Geofence.
+  - Bộ điều hướng Waypoint Navigation chuẩn đường cong L1 / Acceptance Radius.
+  - Trình tự RTL tự động: Khóa Heading -> Leo lên độ cao an toàn RTL ($15\text{m}$) -> Bay về Home -> Hạ cánh từ từ (Auto-Land) -> Disarm.
+- [ ] **Mục 3: Calibration Wizard trên Aero-Rust GCS:**
+  - Hướng dẫn hiệu chuẩn cảm biến trực quan 6 hướng (Accel Calib 6-Point).
+  - Vòng xoay la bàn 360° (Compass Sphere Fitting / Ellipsoid Mag Calib) tính toán Hard-Iron offsets $X_{\text{off}}, Y_{\text{off}}, Z_{\text{off}}$ lưu trực tiếp vào FRAM.
+  - Hiệu chuẩn hành trình tay điều khiển RC (Min/Trim/Max).
+- [ ] **Mục 4: Bench Test & Flight Readiness Checklist (Pre-Flight Ground Validation):**
+  - Kiểm tra an toàn bàn nâng cánh quạt (Prop-off Bench Test).
+  - Đánh giá rung động Blackbox FFT và tinh chỉnh bộ lọc Notch động.
+  - Chuyến bay thử nghiệm đầu tiên (Maiden Flight) ở chế độ STABILIZED / ALT_HOLD.
