@@ -170,13 +170,13 @@ void flight_controller_update_outer_loop(const rc_input_data_t *rc,
     yaw_locked = false;
     yaw_sp_valid = false;
     rate_sp[0] = rc->roll * MAX_ACRO_RATE_RAD_S;
-    rate_sp[1] = rc->pitch * MAX_ACRO_RATE_RAD_S;
+    rate_sp[1] = -rc->pitch * MAX_ACRO_RATE_RAD_S;
     rate_sp[2] = rc->yaw * MAX_YAW_RATE_RAD_S;
     effective_thrust = rc->throttle;
   } else {
     /* Stabilize or Altitude Hold: Angle Control Mode */
     target_roll_rad  = rc->roll * att_ctrl.max_tilt_rad;
-    target_pitch_rad = rc->pitch * att_ctrl.max_tilt_rad;
+    target_pitch_rad = -rc->pitch * att_ctrl.max_tilt_rad;
     attitude_control_clamp_tilt(&target_roll_rad, &target_pitch_rad, att_ctrl.max_tilt_rad);
 
     /* Heading Hold Logic: Lock yaw when stick centered, integrate continuously when deflected */
