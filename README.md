@@ -492,16 +492,21 @@ python tools/parse_blackbox.py flight_test_01.bin -o flight_test_01.csv
 
 ---
 
+- [x] **Giai đoạn 6: Tầng Lọc Số & Ước Lượng Trạng Thái (Tầng 3):**
+  - [x] Thư viện Toán học Quaternion NED/FRD, Bộ lọc số (PT1, Biquad 30Hz, Notch, Median 5 mẫu).
+  - [x] Thuật toán ước lượng góc nghiêng **Mahony AHRS Quaternion 4D** (@ 1000Hz) + La bàn IST8310/HMC5883L bù nghiêng 3D.
+  - [x] Bộ lọc hợp nhất độ cao **Inertial Altitude Estimator** (@ 1000Hz IMU + 50Hz Baro MS5607/MS5611 kèm Median 5 + PT1 3Hz & Auto-Zero mặt đất) và **Position KF** (WGS84 NED + GPS).
+- [x] **Giai đoạn 7: Bộ Điều Khiển Phân Tầng, Mixer & Trạm Mặt Đất (Tầng 4 & GCS):**
+  - [x] Bộ điều khiển góc nghiêng (Angle Square-Root P @ 50Hz), Tốc độ góc (Rate Cascaded PID @ 1000Hz + Gyro PT1 80Hz) & Alt-Hold PID.
+  - [x] Ma trận trộn ga **Quad-X Motor Mixer** xuất PWM Timer AUX 1-4 (`M1/M2 CW, M3/M4 CCW`, `1080 µs` Armed Idle).
+  - [x] Trạm mặt đất **Aero-Rust GCS** (PFD/3D HUD, Tab `MOT`, `CLI`, `PRM` đồng bộ FRAM, `RC`, `CAL` 6-Side/6-Point/Gyro Stillness, nút `📋 LOG`).
+  - [x] Bộ kiểm thử **Host-SIL C (`8/8 PASS`)** và kiểm định đa luồng/đối kháng.
+
 ### Kế Hoạch Tiếp Theo (Upcoming Milestones)
-- [ ] **Giai đoạn 6: Tầng Lọc Số & Ước Lượng Trạng Thái (Tầng 3):**
-  - [ ] Thuật toán ước lượng góc nghiêng **Mahony AHRS Quaternion 4D** (@ 400Hz).
-  - [ ] Bộ lọc Kalman mở rộng hợp nhất độ cao **Inertial Altitude Estimator EKF** (kết hợp Accel Z @ 1000Hz + Baro MS5611 @ 50Hz).
-- [ ] **Giai đoạn 7: Bộ Điều Khiển Phân Tầng & Trộn Ga (Tầng 4):**
-  - [ ] Bộ điều khiển góc nghiêng (Angle Loop P/PID) & Tốc độ góc (Rate Loop Cascaded PID @ 400Hz).
-  - [ ] Ma trận trộn ga **Quad-X Motor Mixer** xuất tín hiệu PWM Timer AUX 1-4.
-- [ ] **Giai đoạn 8: Truyền Thông Nâng Cao & Tự Hành (Tầng 5):**
-  - [ ] Giao thức **MAVLink 2.0** không dây qua TELEM1 / TELEM2 kết nối QGroundControl.
-  - [ ] Giao tiếp Companion Computer ROS 2 qua chế độ Offboard Control.
+- [ ] **Giai đoạn 8: Tự Hành Tầng 5 & Truyền Thông Nâng Cao:**
+  - [ ] Bộ điều khiển vị trí **Position Hold (Loiter)**, **Waypoint Navigation** & **RTL 5 bước**.
+  - [ ] Giao thức **MAVLink 2.0** không dây qua TELEM1 / TELEM2 & Companion Computer **ROS 2 Offboard**.
+  - [ ] Hiệu chuẩn **Level Horizon (`SENS_BOARD_*_OFF`)**, **RC Min/Trim/Max** và bay thử nghiệm hoàn chỉnh (Maiden Flight).
 
 ---
 

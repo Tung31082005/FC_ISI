@@ -169,6 +169,12 @@
   - [x] **Cụm kết nối Top Bar thông minh:** Tự động quét và nhận diện cổng COM trong nền, tích hợp hộp Port & Baud thu gọn, loại bỏ thanh trạng thái đỏ rườm rà. Khi kết nối thành công, tự động khóa an toàn ComboBox và hiển thị huy hiệu phi hành `● CONNECTED • 1000Hz` kèm nút ngắt kết nối dứt khoát `[ ✕ DISCONNECT ]`.
   - [x] **Cơ chế thanh trượt xác nhận an toàn (Slide to Arm / Slide to Disarm):** Hợp nhất nút Dừng Khẩn Cấp `⛔ E-STOP` vào cụm Arm/Disarm, tích hợp thanh trượt kéo xác nhận $\ge 90\%$ (`SLIDE TO ARM ❯❯` / `SLIDE TO DISARM ❯❯`) kèm tự động phục hồi về 0% và timeout 8s chống chạm nhầm cánh quạt.
   - [x] **Kiểm định chất lượng phần mềm:** Vượt qua 11/11 bài unit test Cargo nội bộ và 100% kiểm thử đối kháng `tests/test_fram_sync_adversarial.py`. Đã commit và đồng bộ thành công lên nhánh Git `feat/phase4b_flight_loop_integration`.
+- [x] **Triển khai Phase 4C (PX4 Calibration, Flight Hardening & Host-SIL - nhánh `feat/px4_calib_flight_hardening` đã merge vào `base_dev`):**
+  - [x] **Chuẩn hóa hệ trục FRD & Mixer:** Sửa `ist8310.c` (`raw_x = -raw_x`, giữ `+Y/+Z` chuẩn bàn tay phải hết trôi Yaw khi nghiêng Pitch/Roll); đồng bộ `mixer.c` (`M1/M2 CW, M3/M4 CCW` khớp tab `MOT`, `PWM_PULSE_IDLE = 1080 µs`); sửa cực tính stick Pitch `-rc->pitch` và bỏ biến `static` shadowing Yaw trong `flight_controller.c`.
+  - [x] **Lọc nhiễu & Đồng bộ PID:** Tách luồng `PT1 80 Hz` cho Gyro vào Rate PID (`mpu6000.c`), giảm `Ki` mặc định (`0.05`) và nối đồng bộ trực tiếp `MC_*` từ FRAM (`flight_controller_sync_params()`), tôn trọng `MC_MAX_ANG`.
+  - [x] **Sửa lỗi Pin & Baro:** Sửa `battery.c` phân biệt ngưỡng pack (`> 5V`) vs cell (`<= 5V`) cho pin 4S; thêm chuỗi `Median 5 + PT1 3 Hz` cho MS5607 và tự bám mặt đất `altitude_kf_track_ground()` khi Disarmed (`ms5611.c`, `altitude_kf.c`).
+  - [x] **Calibration Wizard & GCS (`calib_view.rs`, `app.rs`, `param_view.rs`, `parser.rs`, `param.rs`):** Hoàn thiện Compass 6-Side (yêu cầu 10/12 sector / 300°+), Accel 6-Point, Gyro PX4 Stillness (`cal_gyro` + `CAL_GYRO0_*` + IWDG safe), bộ lọc nhiễu Pre-Calib, nút `📋 LOG` trên thanh chính, sửa parser `SAFETY:[ARMED,...]`, sửa layout tab `PRM` và trùng ID `RC_MAP_*` (`34..37`), sửa `logger_flush()` & `cmd_log_dump()` timeout.
+  - [x] **Kiểm định:** `.\build.bat` (`158,084 bytes Flash`), `cargo test` (**19/19 PASS**), `Host-SIL` C runner (**8/8 PASS**).
 
 ---
 
@@ -181,10 +187,10 @@
   - Bộ điều hướng Waypoint Navigation chuẩn đường cong L1 / Acceptance Radius.
   - Trình tự RTL tự động: Khóa Heading -> Leo lên độ cao an toàn RTL ($15\text{m}$) -> Bay về Home -> Hạ cánh từ từ (Auto-Land) -> Disarm.
 - [ ] **Mục 3: Calibration Wizard trên Aero-Rust GCS:**
-  - Hướng dẫn hiệu chuẩn cảm biến trực quan 6 hướng (Accel Calib 6-Point).
-  - Vòng xoay la bàn 360° (Compass Sphere Fitting / Ellipsoid Mag Calib) tính toán Hard-Iron offsets $X_{\text{off}}, Y_{\text{off}}, Z_{\text{off}}$ lưu trực tiếp vào FRAM.
-  - Hiệu chuẩn hành trình tay điều khiển RC (Min/Trim/Max).
+  - [x] Hướng dẫn hiệu chuẩn cảm biến trực quan 6 hướng (Accel Calib 6-Point).
+  - [x] Vòng xoay la bàn 360° (Compass 6-Side Kasa Sphere Fitting + 10/12 sector gate) & Gyro Stillness (`cal_gyro`) lưu trực tiếp vào FRAM.
+  - [ ] Hiệu chuẩn hành trình tay điều khiển RC (Min/Trim/Max) & Level Horizon (`SENS_BOARD_*_OFF`).
 - [ ] **Mục 4: Bench Test & Flight Readiness Checklist (Pre-Flight Ground Validation):**
-  - Kiểm tra an toàn bàn nâng cánh quạt (Prop-off Bench Test).
-  - Đánh giá rung động Blackbox FFT và tinh chỉnh bộ lọc Notch động.
-  - Chuyến bay thử nghiệm đầu tiên (Maiden Flight) ở chế độ STABILIZED / ALT_HOLD.
+  - [x] Kiểm tra an toàn bàn nâng cánh quạt (Prop-off Bench Test), Dynamic Tilt Test & Failsafe RC.
+  - [ ] Đánh giá rung động Blackbox FFT (`LOG0144`/`LOG0145`) và tinh chỉnh bộ lọc Notch động.
+  - [ ] Chuyến bay thử nghiệm hoàn chỉnh (Maiden Flight) ở chế độ STABILIZED / ALT_HOLD.

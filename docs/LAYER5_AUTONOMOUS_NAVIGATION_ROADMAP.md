@@ -108,31 +108,28 @@ flowchart TD
 ---
 
 ### 📌 MỤC 3: Trình Hướng Dẫn Hiệu Chuẩn Cảm Biến Trên GCS (Calibration Wizard)
-- [ ] **Wizard La Bàn 3D (Compass 360° Sphere Fitting):**
-  - GCS thu thập vector từ trường 3D từ cổng Telemetry, vẽ đám mây điểm quả cầu 3D xoay thời gian thực.
+- [x] **Wizard La Bàn 3D (Compass 360° Sphere Fitting):**
+  - GCS thu thập vector từ trường 3D từ cổng Telemetry, vẽ đám mây điểm quả cầu 3D xoay thời gian thực, kiểm tra đủ 10/12 sector (300°+) mỗi mặt và lọc xung nhiễu từ.
   - Thuật toán Hồi quy cầu Kasa $4 \times 4$ tính toán chính xác sai số sắt cứng (Hard-Iron Offsets: $X_{\text{off}}, Y_{\text{off}}, Z_{\text{off}}$) trong $< 1\text{ms}$.
   - Gửi lệnh CLI `param_set CAL_MAG0_XOFF <val>` ghi thẳng vào chip FRAM FM25V02A (Sector 2).
-- [ ] **Wizard Cảm Biến Gia Tốc (Accelerometer 6-Point Calibration):**
-  - Hướng dẫn úp/ngửa/nghiêng 6 mặt bo mạch Pixhawk (Nose Down, Tail Down, Left, Right, Flat Up, Flat Down).
-  - Bù sai số $1g$ trọng trường Trái Đất, lưu giá trị Calib vào FRAM.
-- [ ] **Wizard Tay Điều Khiển RC (Transmitter Calibration):**
-  - Đo dải xung thực tế của tay cầm RadioMaster Pocket (1000µs - 1500µs - 2000µs).
-  - Cấu hình vùng chết (Deadband) và hướng đảo kênh (Reverse).
+- [x] **Wizard Cảm Biến Gia Tốc (Accelerometer 6-Point Calibration) & Gyro Stillness:**
+  - Hướng dẫn úp/ngửa/nghiêng 6 mặt bo mạch Pixhawk (Nose Down, Tail Down, Left, Right, Flat Up, Flat Down) kèm kiểm tra đứng yên & chuẩn trọng lực $\|a\| \approx 1g$.
+  - Tích hợp `cal_gyro` (PX4 Stillness Check) lưu `CAL_GYRO0_*OFF` vào FRAM.
+- [ ] **Wizard Tay Điều Khiển RC (Transmitter Calibration) & Level Horizon:**
+  - Đo dải xung thực tế của tay cầm RadioMaster Pocket (1000µs - 1500µs - 2000µs) và bù góc lắp đặt `SENS_BOARD_*_OFF`.
 
 ---
 
 ### 📌 MỤC 4: Quy Trình Thẩm Định Bàn Nâng & Chuẩn Bị Bay Thực Tế (Bench Test & Maiden Flight)
-- [ ] **Kiểm tra an toàn tháo cánh quạt (Prop-off Motor Test):**
-  - Sử dụng Tab 2 (`MOT`) trên Aero-Rust GCS kích hoạt từng động cơ $5\%$ ga.
-  - Xác nhận thứ tự Quad-X: $M_1$ (Front-Right, CCW), $M_2$ (Rear-Left, CCW), $M_3$ (Front-Left, CW), $M_4$ (Rear-Right, CW).
-- [ ] **Thử nghiệm phản ứng bù góc động học (Dynamic Attitude Compensation Test):**
-  - Cầm máy bay trên tay, Arm ở mức ga nhàn rỗi (Idle).
-  - Nghiêng máy bay về phía trước $\rightarrow$ Xác nhận 2 motor trước ($M_1, M_3$) tự động tăng ga đẩy lên.
-  - Nghiêng máy bay sang phải $\rightarrow$ Xác nhận 2 motor phải ($M_1, M_4$) tự động tăng ga đẩy thăng bằng lại.
-- [ ] **Thử nghiệm cắt khẩn cấp Failsafe:**
-  - Tắt công tắc RC hoặc gạt cần Kill Switch $\rightarrow$ Cắt toàn bộ xung PWM về $900\mu s$ trong vòng $< 1\text{ms}$.
-- [ ] **Chuyến bay thử nghiệm đầu tiên (Maiden Flight):**
-  - Bay treo thử nghiệm (Hover) ở độ cao $1\text{m}$ trong chế độ `ALT_HOLD` (30 giây).
+- [x] **Kiểm tra an toàn tháo cánh quạt (Prop-off Motor Test):**
+  - Sử dụng Tab 2 (`MOT`) trên Aero-Rust GCS kích hoạt từng động cơ.
+  - Xác nhận thứ tự Quad-X khớp tab `MOT` & `mixer.c`: $M_1$ (Front-Right, CW), $M_2$ (Rear-Left, CW), $M_3$ (Front-Left, CCW), $M_4$ (Rear-Right, CCW).
+- [x] **Thử nghiệm phản ứng bù góc động học (Dynamic Attitude Compensation Test):**
+  - Cầm máy bay trên tay, Arm ở mức ga nhàn rỗi (`1080 µs`), kiểm tra phản lực bù Roll/Pitch/Yaw đúng chiều.
+- [x] **Thử nghiệm cắt khẩn cấp Failsafe:**
+  - Tắt công tắc RC hoặc gạt cần Disarm $\rightarrow$ Cắt toàn bộ xung PWM về $900\mu s$ trong vòng $< 1\text{ms}$.
+- [ ] **Chuyến bay thử nghiệm hoàn chỉnh (Maiden Flight):**
+  - Bay treo thử nghiệm (Hover) ở độ cao $1\text{m}$ trong chế độ `STABILIZE` / `ALT_HOLD` (30 giây).
   - Tải log MicroSD bằng tiện ích `download_log.py` và chạy FFT phân tích quang phổ rung động.
 
 ---
