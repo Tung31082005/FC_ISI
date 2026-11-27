@@ -77,6 +77,19 @@ void i2c_bus_init(void) {
   i2cStart(&I2CD2, &i2c2_cfg);
 }
 
+void i2c_bus_recover(I2CDriver *i2cp) {
+  i2cAcquireBus(i2cp);
+  i2cStop(i2cp);
+  if (i2cp == &I2CD1) {
+    i2c1_bus_clear();
+    i2cStart(&I2CD1, &i2c1_cfg);
+  } else if (i2cp == &I2CD2) {
+    i2c2_bus_clear();
+    i2cStart(&I2CD2, &i2c2_cfg);
+  }
+  i2cReleaseBus(i2cp);
+}
+
 bool i2c_bus_probe(I2CDriver *i2cp, uint8_t addr) {
   uint8_t rx_buf = 0;
 
@@ -89,14 +102,7 @@ bool i2c_bus_probe(I2CDriver *i2cp, uint8_t addr) {
 
   if (status == MSG_TIMEOUT) {
     /* Reset driver and clear bus if transaction locked */
-    i2cStop(i2cp);
-    if (i2cp == &I2CD1) {
-      i2c1_bus_clear();
-      i2cStart(&I2CD1, &i2c1_cfg);
-    } else if (i2cp == &I2CD2) {
-      i2c2_bus_clear();
-      i2cStart(&I2CD2, &i2c2_cfg);
-    }
+    i2c_bus_recover(i2cp);
     return false;
   }
 
@@ -150,6 +156,9 @@ static void scan_single_bus(BaseSequentialStream *chp, I2CDriver *i2cp, const ch
       }
 
       bool ack = i2c_bus_probe(i2cp, addr);
+#if HAL_USE_WDG == TRUE
+      wdgReset(&WDGD1);
+#endif
       if (ack) {
         chprintf(chp, "%02X ", addr);
         if (found_count < (uint8_t)sizeof(found_addrs)) {

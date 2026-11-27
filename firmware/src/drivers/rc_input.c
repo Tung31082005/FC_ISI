@@ -11,6 +11,8 @@
 static mutex_t          rc_mutex;
 static rc_input_data_t  rc_data;
 static uint32_t         prev_frame_count = 0;
+static uint32_t         last_new_frame_ms = 0;
+static bool             frame_timer_init = false;
 
 static float normalize_stick(uint16_t pwm, uint16_t deadband) {
   if (pwm < RC_PWM_MIN) pwm = RC_PWM_MIN;
@@ -56,6 +58,8 @@ void rc_input_init(void) {
   memset(&rc_data, 0, sizeof(rc_data));
   rc_data.status = RC_STATUS_DISCONNECTED;
   prev_frame_count = 0;
+  last_new_frame_ms = 0;
+  frame_timer_init = false;
 }
 
 void rc_input_update(void) {
@@ -74,31 +78,45 @@ void rc_input_update(void) {
     rc_data.lost_frame_count = io.rc_lost_frame_count;
     rc_data.last_frame_ms    = now_ms; /* Valid RC signal confirmed by PX4IO hardware */
 
-    if (io.rc_frame_count != prev_frame_count) {
+    if (!frame_timer_init || io.rc_frame_count != prev_frame_count) {
       prev_frame_count = io.rc_frame_count;
+      last_new_frame_ms = now_ms;
+      frame_timer_init = true;
     }
+
+    bool stale_timeout = ((uint32_t)(now_ms - last_new_frame_ms) > 500U);
 
     memcpy(rc_data.raw_pwm, io.rc_pwm, sizeof(rc_data.raw_pwm));
 
-    /* Check receiver failsafe flag reported by PX4IO hardware */
-    if (io.rc_failsafe) {
-      rc_data.status   = RC_STATUS_FAILSAFE;
-      rc_data.active   = false;
-      rc_data.failsafe = true;
-      rc_data.roll     = 0.0f;
-      rc_data.pitch    = 0.0f;
-      rc_data.yaw      = 0.0f;
-      rc_data.throttle = 0.0f;
+    /* Check receiver failsafe flag or frozen frame counter (prioritize explicit FAILSAFE over TIMEOUT) */
+    if (io.rc_failsafe || stale_timeout) {
+      rc_data.status      = io.rc_failsafe ? RC_STATUS_FAILSAFE : RC_STATUS_TIMEOUT;
+      rc_data.active      = false;
+      rc_data.failsafe    = true;
+      rc_data.roll        = 0.0f;
+      rc_data.pitch       = 0.0f;
+      rc_data.yaw         = 0.0f;
+      rc_data.throttle    = 0.0f;
+      rc_data.arm_switch  = RC_SWITCH_LOW;
+      rc_data.mode_switch = RC_SWITCH_LOW;
+      rc_data.aux3_switch = RC_SWITCH_LOW;
+      rc_data.aux4_switch = RC_SWITCH_LOW;
     } else {
       rc_data.status   = RC_STATUS_OK;
       rc_data.active   = true;
       rc_data.failsafe = false;
 
+      /* Read configurable normalized stick deadband (e.g. 0.040 = 4% = 20 us) from FRAM */
+      float db_param = param_get(PARAM_RC_DEADBAND);
+      uint16_t stick_db = (db_param >= 0.0f && db_param <= 0.25f)
+                              ? (uint16_t)(db_param * 500.0f + 0.5f)
+                              : RC_STICK_DEADBAND_US;
+
       /* Standard AETR Decoding */
-      rc_data.roll     = normalize_stick(io.rc_pwm[RC_CHAN_ROLL], RC_STICK_DEADBAND_US);
-      rc_data.pitch    = normalize_stick(io.rc_pwm[RC_CHAN_PITCH], RC_STICK_DEADBAND_US);
+      rc_data.roll     = normalize_stick(io.rc_pwm[RC_CHAN_ROLL], stick_db);
+      rc_data.pitch    = normalize_stick(io.rc_pwm[RC_CHAN_PITCH], stick_db);
       rc_data.throttle = normalize_throttle(io.rc_pwm[RC_CHAN_THROTTLE], RC_THROTTLE_DEADBAND_US);
-      rc_data.yaw      = normalize_stick(io.rc_pwm[RC_CHAN_YAW], RC_STICK_DEADBAND_US);
+      rc_data.yaw      = normalize_stick(io.rc_pwm[RC_CHAN_YAW], stick_db);
 
       /* Auxiliary Switches mapped from FRAM parameters (1-based index) */
       uint8_t arm_ch  = (uint8_t)param_get(PARAM_RC_MAP_ARM_SW);
@@ -132,13 +150,21 @@ void rc_input_update(void) {
     }
   } else {
     /* No receiver or IO coprocessor offline */
-    rc_data.status   = (rc_data.frame_count > 0 || rc_data.last_frame_ms > 0) ? RC_STATUS_TIMEOUT : RC_STATUS_DISCONNECTED;
-    rc_data.active   = false;
-    rc_data.failsafe = true;
-    rc_data.roll     = 0.0f;
-    rc_data.pitch    = 0.0f;
-    rc_data.yaw      = 0.0f;
-    rc_data.throttle = 0.0f;
+    if (io.online && io.rc_failsafe) {
+      rc_data.status = RC_STATUS_FAILSAFE;
+    } else {
+      rc_data.status = (rc_data.frame_count > 0 || rc_data.last_frame_ms > 0) ? RC_STATUS_TIMEOUT : RC_STATUS_DISCONNECTED;
+    }
+    rc_data.active      = false;
+    rc_data.failsafe    = true;
+    rc_data.roll        = 0.0f;
+    rc_data.pitch       = 0.0f;
+    rc_data.yaw         = 0.0f;
+    rc_data.throttle    = 0.0f;
+    rc_data.arm_switch  = RC_SWITCH_LOW;
+    rc_data.mode_switch = RC_SWITCH_LOW;
+    rc_data.aux3_switch = RC_SWITCH_LOW;
+    rc_data.aux4_switch = RC_SWITCH_LOW;
   }
 
   chMtxUnlock(&rc_mutex);
@@ -174,7 +200,7 @@ const char *rc_input_get_protocol_name(uint8_t protocol) {
     case 33: return "SBUS";
     case 4:  return "ST24";
     case 5:  return "SUMD";
-    default: return "NONE";
+    default: return "RC";
   }
 }
 

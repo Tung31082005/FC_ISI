@@ -27,6 +27,9 @@ static bool prev_safety_off = false;
 static rc_switch_state_t prev_arm_switch = RC_SWITCH_LOW;
 static uint32_t arm_start_ms = 0;
 static mutex_t safety_mutex;
+static volatile bool pending_io_arm = false;
+static volatile bool pending_io_disarm = false;
+static volatile bool pending_io_safety_off = false;
 
 static bool safety_check_prearm(safety_prearm_error_t *error_out) {
   /* 1. Check physical safety switch (unless bypassed by CBRK_IO_SAFETY) */
@@ -96,8 +99,8 @@ static bool safety_arm_internal(safety_prearm_error_t *error_out) {
   safety_status.last_prearm_error = PREARM_OK;
   arm_start_ms = (uint32_t)(hrt_micros() / 1000ULL);
 
-  /* Arm hardware outputs */
-  px4io_arm();
+  /* Queue hardware arm outside safety_mutex to avoid HIGHPRIO priority inversion */
+  pending_io_arm = true;
 
   /* Visual and acoustic feedback */
   buzzer_play_tune(BUZZER_TUNE_ARMED);
@@ -116,9 +119,9 @@ static void safety_disarm_internal(void) {
 
   safety_status.is_armed = false;
 
-  /* Disarm hardware outputs to safe 900 us */
-  px4io_disarm();
+  /* Disarm FMU AUX hardware outputs immediately (6ns, zero mutex), queue PX4IO disarm */
   pwm_aux_disarm_all();
+  pending_io_disarm = true;
 
   /* Return to READY or SAFE depending on safety button state */
   if (safety_status.safety_switch_off || (param_get(PARAM_CBRK_IO_SAFETY) == 22027.0f)) {
@@ -151,14 +154,24 @@ void safety_init(void) {
 bool safety_arm(safety_prearm_error_t *error_out) {
   chMtxLock(&safety_mutex);
   bool ret = safety_arm_internal(error_out);
+  bool do_arm = pending_io_arm;
+  pending_io_arm = false;
   chMtxUnlock(&safety_mutex);
+  if (do_arm) {
+    px4io_arm();
+  }
   return ret;
 }
 
 void safety_disarm(void) {
   chMtxLock(&safety_mutex);
   safety_disarm_internal();
+  bool do_disarm = pending_io_disarm;
+  pending_io_disarm = false;
   chMtxUnlock(&safety_mutex);
+  if (do_disarm) {
+    px4io_disarm();
+  }
 }
 
 bool safety_force_arm(void) {
@@ -170,13 +183,14 @@ bool safety_force_arm(void) {
   safety_status.safety_switch_off = true;
   arm_start_ms = (uint32_t)(hrt_micros() / 1000ULL);
 
-  px4io_force_safety_off();
-  px4io_arm();
   buzzer_play_tune(BUZZER_TUNE_ARMED);
   rgbled_set_status(RGBLED_STATUS_ARMED);
   logger_log_event("SYSTEM_FORCE_ARMED");
 
   chMtxUnlock(&safety_mutex);
+
+  px4io_force_safety_off();
+  px4io_arm();
   return true;
 }
 
@@ -200,7 +214,7 @@ void safety_update(void) {
     if (!safety_status.safety_switch_off) {
       safety_status.safety_switch_off = true;
       prev_safety_off = true;
-      px4io_force_safety_off();
+      pending_io_safety_off = true;
       if (!safety_status.is_armed && safety_status.state == SAFETY_STATE_SAFE) {
         safety_status.state = SAFETY_STATE_READY;
       }
@@ -238,7 +252,12 @@ void safety_update(void) {
       rgbled_set_status(RGBLED_STATUS_FAILSAFE);
       buzzer_play_tune(BUZZER_TUNE_ERROR);
       logger_log_event("FAILSAFE_RC_LOST");
+      bool do_disarm = pending_io_disarm;
+      pending_io_disarm = false;
       chMtxUnlock(&safety_mutex);
+      if (do_disarm) {
+        px4io_disarm();
+      }
       return;
     }
   }
@@ -269,7 +288,25 @@ void safety_update(void) {
     safety_status.armed_time_ms = 0;
   }
 
+  bool do_safety_off = pending_io_safety_off;
+  bool do_arm        = pending_io_arm;
+  bool do_disarm     = pending_io_disarm;
+  pending_io_safety_off = false;
+  pending_io_arm        = false;
+  pending_io_disarm     = false;
+
   chMtxUnlock(&safety_mutex);
+
+  /* Execute blocking PX4IO UART commands strictly outside safety_mutex */
+  if (do_safety_off) {
+    px4io_force_safety_off();
+  }
+  if (do_arm) {
+    px4io_arm();
+  }
+  if (do_disarm) {
+    px4io_disarm();
+  }
 }
 
 bool safety_is_armed(void) {
@@ -308,7 +345,25 @@ void safety_trigger_failsafe(const char *reason) {
   } else {
     logger_log_event("FAILSAFE_TRIGGERED");
   }
+  bool do_safety_off = pending_io_safety_off;
+  bool do_arm        = pending_io_arm;
+  bool do_disarm     = pending_io_disarm;
+  pending_io_safety_off = false;
+  pending_io_arm        = false;
+  pending_io_disarm     = false;
+
   chMtxUnlock(&safety_mutex);
+
+  /* Execute blocking PX4IO UART commands strictly outside safety_mutex */
+  if (do_safety_off) {
+    px4io_force_safety_off();
+  }
+  if (do_arm) {
+    px4io_arm();
+  }
+  if (do_disarm) {
+    px4io_disarm();
+  }
 }
 
 bool safety_check_attitude_crash(float roll_deg, float pitch_deg,

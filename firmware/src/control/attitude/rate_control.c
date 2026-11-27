@@ -11,21 +11,21 @@ void rate_control_init(rate_controller_t *ctrl) {
     return;
   }
 
-  /* Roll rate controller: Kp=0.20, Ki=0.80, Kd=0.003, Kff=0.0, clamp=[-1.0, 1.0], integ=[-0.4, 0.4], d_lp=30Hz */
+  /* Roll rate controller: Kp=0.15, Ki=0.05, Kd=0.003, Kff=0.0, clamp=[-1.0, 1.0], integ=[-0.4, 0.4], d_lp=30Hz */
   pid_init(&ctrl->pid_roll,
-           0.20f, 0.80f, 0.003f, 0.0f,
+           0.15f, 0.05f, 0.003f, 0.0f,
            -1.0f, 1.0f,
            0.40f, 30.0f);
 
   /* Pitch rate controller: Symmetric with Roll */
   pid_init(&ctrl->pid_pitch,
-           0.20f, 0.80f, 0.003f, 0.0f,
+           0.15f, 0.05f, 0.003f, 0.0f,
            -1.0f, 1.0f,
            0.40f, 30.0f);
 
-  /* Yaw rate controller: Propeller counter-torque reaction (Higher Kp, Kd=0 to avoid motor singing) */
+  /* Yaw rate controller: Propeller counter-torque reaction (Kd=0 to avoid motor singing) */
   pid_init(&ctrl->pid_yaw,
-           0.30f, 0.80f, 0.000f, 0.0f,
+           0.20f, 0.10f, 0.000f, 0.0f,
            -1.0f, 1.0f,
            0.40f, 0.0f);
 

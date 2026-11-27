@@ -527,6 +527,25 @@ static void parse_nmea_sentence(char *line) {
     gps_state.last_packet_time = chVTGetSystemTime();
     rate_packet_count++;
 
+    static uint32_t last_gga_us = 0;
+    uint32_t now_gga_us = hrt_micros();
+    float dt_gga = (last_gga_us > 0U) ? ((float)(now_gga_us - last_gga_us) * 1e-6f) : 0.20f;
+    if (dt_gga <= 0.0f || dt_gga > 1.0f) dt_gga = 0.20f;
+    last_gga_us = now_gga_us;
+
+    if (gps_state.fix_ok && (gps_state.fix_type >= GPS_FIX_3D)) {
+      float est_hacc = (gps_state.hdop > 0.1f) ? (gps_state.hdop * 1.5f) : 2.0f;
+      position_state_t cur_pos;
+      if (position_kf_get_state(&cur_pos) && !cur_pos.home_set && est_hacc < 6.0f) {
+        position_kf_set_home(gps_state.lat_raw_1e7, gps_state.lon_raw_1e7);
+      }
+      float hdg_rad = gps_state.heading_deg * (3.14159265f / 180.0f);
+      float vn = gps_state.ground_speed_m_s * cosf(hdg_rad);
+      float ve = gps_state.ground_speed_m_s * sinf(hdg_rad);
+      position_kf_update_gps(gps_state.lat_raw_1e7, gps_state.lon_raw_1e7,
+                             vn, ve, est_hacc, 0.5f, dt_gga);
+    }
+
     chMtxUnlock(&gps_mutex);
   }
   /* $..RMC: Recommended Minimum Specific GNSS Data */
@@ -696,11 +715,19 @@ static THD_FUNCTION(GPS_Thread, arg) {
   gps_send_ubx_cfg();
 
   while (!chThdShouldTerminateX()) {
-    /* Efficiently drain all available incoming bytes from UART4 queue */
+    /* Efficiently drain up to 256 incoming bytes per wakeup from UART4 queue */
+    uint16_t rx_budget = 256U;
     msg_t c = chnGetTimeout(&SD4, TIME_MS2I(20));
-    while (c >= Q_OK) {
+    while (c >= Q_OK && rx_budget > 0U) {
       gps_parse_byte((uint8_t)c);
-      c = chnGetTimeout(&SD4, TIME_IMMEDIATE);
+      rx_budget--;
+      if (rx_budget > 0U) {
+        c = chnGetTimeout(&SD4, TIME_IMMEDIATE);
+      }
+    }
+    if (rx_budget == 0U) {
+      /* Yield to lower-priority threads (main/IWDG) if UART4 RX is flooded */
+      chThdSleepMilliseconds(1);
     }
 
     systime_t now = chVTGetSystemTime();

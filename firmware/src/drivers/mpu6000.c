@@ -11,6 +11,7 @@
 #include "estimation/altitude/altitude_kf.h"
 #include "estimation/position/position_kf.h"
 #include "filters/filter_biquad.h"
+#include "filters/filter_pt1.h"
 #include "safety/safety.h"
 #include "drivers/logger.h"
 #include "control/flight_controller.h"
@@ -52,6 +53,12 @@ static const SPIConfig mpu6000_spicfg_highspeed = {
  */
 static float gyro_bias[3] = { 0.0f, 0.0f, 0.0f };
 static bool gyro_calibrated = false;
+
+/*
+ * Accelerometer Calibration Offsets (m/s^2) & Scale Factors
+ */
+static float accel_bias[3] = { 0.0f, 0.0f, 0.0f };
+static float accel_scale_cal[3] = { 1.0f, 1.0f, 1.0f };
 
 /*
  * Helper: Read single register over SPI1
@@ -188,11 +195,21 @@ msg_t mpu6000_read(mpu6000_data_t *data) {
     return status;
   }
 
+  /* Snapshot calibration offsets/scales atomically */
+  float g_bias[3], a_bias[3], a_scale[3];
+  chSysLock();
+  for (int i = 0; i < 3; i++) {
+    g_bias[i]  = gyro_bias[i];
+    a_bias[i]  = accel_bias[i];
+    a_scale[i] = accel_scale_cal[i];
+  }
+  chSysUnlock();
+
   /* Scale Accelerometer (±16g -> 2048 LSB/g, 1g = 9.80665 m/s^2) */
-  const float accel_scale = 9.80665f / 2048.0f;
-  data->accel_m_s2[0] = (float)raw.accel_raw[0] * accel_scale;
-  data->accel_m_s2[1] = (float)raw.accel_raw[1] * accel_scale;
-  data->accel_m_s2[2] = (float)raw.accel_raw[2] * accel_scale;
+  const float accel_raw_scale = 9.80665f / 2048.0f;
+  data->accel_m_s2[0] = ((float)raw.accel_raw[0] * accel_raw_scale - a_bias[0]) * a_scale[0];
+  data->accel_m_s2[1] = ((float)raw.accel_raw[1] * accel_raw_scale - a_bias[1]) * a_scale[1];
+  data->accel_m_s2[2] = ((float)raw.accel_raw[2] * accel_raw_scale - a_bias[2]) * a_scale[2];
 
   /* Scale Temperature (Datasheet formula: Temp = raw / 340.0 + 36.53) */
   data->temp_deg_c = ((float)raw.temp_raw) / 340.0f + 36.53f;
@@ -201,9 +218,9 @@ msg_t mpu6000_read(mpu6000_data_t *data) {
   const float gyro_dps_scale = 1.0f / 16.4f;
   const float deg2rad = 3.141592653589793f / 180.0f;
 
-  float g_dps_x = (float)raw.gyro_raw[0] * gyro_dps_scale - gyro_bias[0];
-  float g_dps_y = (float)raw.gyro_raw[1] * gyro_dps_scale - gyro_bias[1];
-  float g_dps_z = (float)raw.gyro_raw[2] * gyro_dps_scale - gyro_bias[2];
+  float g_dps_x = (float)raw.gyro_raw[0] * gyro_dps_scale - g_bias[0];
+  float g_dps_y = (float)raw.gyro_raw[1] * gyro_dps_scale - g_bias[1];
+  float g_dps_z = (float)raw.gyro_raw[2] * gyro_dps_scale - g_bias[2];
 
   data->gyro_dps[0] = g_dps_x;
   data->gyro_dps[1] = g_dps_y;
@@ -220,7 +237,8 @@ msg_t mpu6000_read(mpu6000_data_t *data) {
 }
 
 /*
- * Calibrates gyroscope zero-rate offset while the board is held stationary
+ * Calibrates gyroscope zero-rate offset while the board is held stationary (PX4 Stillness Check).
+ * Rejects calibration with MSG_TIMEOUT if gyro or accel peak-to-peak spread exceeds threshold.
  */
 msg_t mpu6000_calibrate_gyro(uint16_t num_samples) {
   if (num_samples == 0) {
@@ -228,28 +246,92 @@ msg_t mpu6000_calibrate_gyro(uint16_t num_samples) {
   }
 
   float sum[3] = { 0.0f, 0.0f, 0.0f };
+  float g_min[3] = {  1e6f,  1e6f,  1e6f };
+  float g_max[3] = { -1e6f, -1e6f, -1e6f };
+  float a_min[3] = {  1e6f,  1e6f,  1e6f };
+  float a_max[3] = { -1e6f, -1e6f, -1e6f };
+
   const float gyro_dps_scale = 1.0f / 16.4f;
+  const float accel_ms2_scale = 9.80665f / 2048.0f;
 
   for (uint16_t i = 0; i < num_samples; i++) {
+#if defined(HAL_USE_WDG) && (HAL_USE_WDG == TRUE)
+    wdgReset(&WDGD1);
+#endif
     mpu6000_raw_data_t raw;
     msg_t status = mpu6000_read_raw(&raw);
     if (status != MSG_OK) {
       return status;
     }
 
-    sum[0] += (float)raw.gyro_raw[0] * gyro_dps_scale;
-    sum[1] += (float)raw.gyro_raw[1] * gyro_dps_scale;
-    sum[2] += (float)raw.gyro_raw[2] * gyro_dps_scale;
+    for (int k = 0; k < 3; k++) {
+      float gd = (float)raw.gyro_raw[k] * gyro_dps_scale;
+      float am = (float)raw.accel_raw[k] * accel_ms2_scale;
+      sum[k] += gd;
+      if (gd < g_min[k]) g_min[k] = gd;
+      if (gd > g_max[k]) g_max[k] = gd;
+      if (am < a_min[k]) a_min[k] = am;
+      if (am > a_max[k]) a_max[k] = am;
+    }
 
     chThdSleepMilliseconds(2); /* 500 Hz sampling interval */
   }
 
+  /* PX4 Stillness Gate: reject if board was moved or bumped during sampling */
+  for (int k = 0; k < 3; k++) {
+    if ((g_max[k] - g_min[k]) > 3.5f || (a_max[k] - a_min[k]) > 1.2f) {
+      return MSG_TIMEOUT;
+    }
+  }
+
+  chSysLock();
   gyro_bias[0] = sum[0] / (float)num_samples;
   gyro_bias[1] = sum[1] / (float)num_samples;
   gyro_bias[2] = sum[2] / (float)num_samples;
   gyro_calibrated = true;
+  chSysUnlock();
 
   return MSG_OK;
+}
+
+void mpu6000_set_gyro_calib(const float bias_dps[3]) {
+  if (bias_dps == NULL) {
+    return;
+  }
+  chSysLock();
+  gyro_bias[0] = bias_dps[0];
+  gyro_bias[1] = bias_dps[1];
+  gyro_bias[2] = bias_dps[2];
+  gyro_calibrated = true;
+  chSysUnlock();
+}
+
+void mpu6000_get_gyro_calib(float bias_dps[3]) {
+  if (bias_dps == NULL) {
+    return;
+  }
+  chSysLock();
+  bias_dps[0] = gyro_bias[0];
+  bias_dps[1] = gyro_bias[1];
+  bias_dps[2] = gyro_bias[2];
+  chSysUnlock();
+}
+
+bool mpu6000_is_gyro_calibrated(void) {
+  return gyro_calibrated;
+}
+
+void mpu6000_set_accel_calib(const float bias[3], const float scale[3]) {
+  if (bias != NULL) {
+    accel_bias[0] = bias[0];
+    accel_bias[1] = bias[1];
+    accel_bias[2] = bias[2];
+  }
+  if (scale != NULL) {
+    accel_scale_cal[0] = (scale[0] > 0.5f && scale[0] < 1.5f) ? scale[0] : 1.0f;
+    accel_scale_cal[1] = (scale[1] > 0.5f && scale[1] < 1.5f) ? scale[1] : 1.0f;
+    accel_scale_cal[2] = (scale[2] > 0.5f && scale[2] < 1.5f) ? scale[2] : 1.0f;
+  }
 }
 
 /*
@@ -338,7 +420,7 @@ static void mpu6000_recover_bus(void) {
  * Eliminates clock drift, filters corrupted frames, and executes automatic bus recovery.
  * Stack size increased to 1024 bytes to provide ample headroom for digital filtering.
  */
-static THD_WORKING_AREA(waFastSensor, 1024);
+static THD_WORKING_AREA(waFastSensor, 2048);
 static THD_FUNCTION(FastSensorThread, arg) {
   (void)arg;
   chRegSetThreadName("mpu6000_drdy");
@@ -407,6 +489,7 @@ static THD_FUNCTION(FastSensorThread, arg) {
        * Conforms to aviation NED/FRD standards and PX4 ROTATION_YAW_270.
        */
       static filter_biquad_t accel_biquad[3];
+      static filter_pt1_t gyro_pt1[3];
       static bool biquad_init_done = false;
       static uint32_t last_ahrs_timestamp_us = 0;
       static bool ahrs_initialized = false;
@@ -414,6 +497,7 @@ static THD_FUNCTION(FastSensorThread, arg) {
       if (!biquad_init_done) {
         for (int i = 0; i < 3; i++) {
           filter_biquad_init_lowpass(&accel_biquad[i], 30.0f, 1000.0f);
+          filter_pt1_init(&gyro_pt1[i], 80.0f, 1000.0f);
         }
         biquad_init_done = true;
       }
@@ -471,16 +555,22 @@ static THD_FUNCTION(FastSensorThread, arg) {
           altitude_kf_predict_imu(ax_filt, ay_filt, az_filt, &ahrs_cur.q, dt);
           position_kf_predict_imu(ax_filt, ay_filt, az_filt, &ahrs_cur.q, dt);
 
-          /* Dynamic Crash / Flip-Over Safety Monitoring */
-          safety_check_attitude_crash(ahrs_cur.roll_deg, ahrs_cur.pitch_deg,
-                                      ahrs_cur.rates_deg,
-                                      ahrs_cur.anomaly_detected,
-                                      1);
+          /* Dynamic Crash / Flip-Over Safety Monitoring (Disabled in ACRO mode to allow inverted flight) */
+          if (flight_controller_get_mode() != FLIGHT_MODE_ACRO) {
+            safety_check_attitude_crash(ahrs_cur.roll_deg, ahrs_cur.pitch_deg,
+                                        ahrs_cur.rates_deg,
+                                        ahrs_cur.anomaly_detected,
+                                        1);
+          }
         }
 
-        /* Layer 4: Master Fast Inner Loop (Rate PID + Quad-X Mixer -> AUX 1-4 @ 1000Hz) */
-        const float gyro_body[3] = {gx_body, gy_body, gz_body};
-        flight_controller_update_fast_loop(gyro_body, NULL);
+        /* Layer 4: Master Fast Inner Loop (80Hz PT1 Gyro Filter + Rate PID + Quad-X Mixer -> AUX 1-4 @ 1000Hz) */
+        const float gyro_filt[3] = {
+          filter_pt1_apply(&gyro_pt1[0], gx_body),
+          filter_pt1_apply(&gyro_pt1[1], gy_body),
+          filter_pt1_apply(&gyro_pt1[2], gz_body)
+        };
+        flight_controller_update_fast_loop(gyro_filt, NULL);
 
         /* 1000Hz Dual Raw & Filtered Gyro Blackbox Logging (Non-blocking) */
         if (logger_is_active()) {
@@ -489,9 +579,9 @@ static THD_FUNCTION(FastSensorThread, arg) {
           fast_pkt.gyro_raw[0] = gx_body;
           fast_pkt.gyro_raw[1] = gy_body;
           fast_pkt.gyro_raw[2] = gz_body;
-          fast_pkt.gyro_filtered[0] = gx_body;
-          fast_pkt.gyro_filtered[1] = gy_body;
-          fast_pkt.gyro_filtered[2] = gz_body;
+          fast_pkt.gyro_filtered[0] = gyro_filt[0];
+          fast_pkt.gyro_filtered[1] = gyro_filt[1];
+          fast_pkt.gyro_filtered[2] = gyro_filt[2];
           logger_log_fast_imu(&fast_pkt);
         }
       }

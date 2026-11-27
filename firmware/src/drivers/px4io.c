@@ -127,7 +127,7 @@ static bool px4io_transaction(uint8_t code, uint8_t page, uint8_t offset,
   uint8_t rx_buf[sizeof(px4io_packet_t)];
   size_t bytes_read = 0;
   while (bytes_read < 4) {
-    msg_t b = chnGetTimeout(&SD6, TIME_MS2I(20));
+    msg_t b = chnGetTimeout(&SD6, TIME_MS2I(5));
     if (b < Q_OK) {
       chMtxUnlock(&io_mutex);
       return false; /* Timeout */
@@ -147,7 +147,7 @@ static bool px4io_transaction(uint8_t code, uint8_t page, uint8_t offset,
   /* Read the remaining payload (reply_count * 2 bytes) */
   size_t total_reply_len = reply_count * 2 + 4;
   while (bytes_read < total_reply_len) {
-    msg_t b = chnGetTimeout(&SD6, TIME_MS2I(10));
+    msg_t b = chnGetTimeout(&SD6, TIME_MS2I(3));
     if (b < Q_OK) {
       chMtxUnlock(&io_mutex);
       return false; /* Timeout */
@@ -182,43 +182,63 @@ bool px4io_write_registers(uint8_t page, uint8_t offset, uint8_t count, const ui
 }
 
 /*
+ * Helper: Configure PX4IO hardware failsafe PWM (900 us on all MAIN 1-8)
+ */
+static void px4io_configure_failsafe(void) {
+  uint16_t fs_pwm[PX4IO_MAX_MAIN_CHANNELS];
+  for (uint8_t i = 0; i < PX4IO_MAX_MAIN_CHANNELS; i++) {
+    fs_pwm[i] = PX4IO_PWM_DISARMED_US;
+  }
+  px4io_write_registers(PX4IO_PAGE_FAILSAFE_PWM, 0, PX4IO_MAX_MAIN_CHANNELS, fs_pwm);
+}
+
+/*
+ * Helper: Read-Modify-Write PX4IO_P_SETUP_ARMING register
+ */
+static bool px4io_update_arming_bits(uint16_t set_bits, uint16_t clear_bits) {
+  uint16_t arming = 0;
+  if (!px4io_read_registers(PX4IO_PAGE_SETUP, PX4IO_P_SETUP_ARMING, 1, &arming)) {
+    arming = 0; /* Fallback to safe baseline if read fails */
+  }
+  arming = (uint16_t)((arming | set_bits) & (uint16_t)(~clear_bits));
+  return px4io_write_registers(PX4IO_PAGE_SETUP, PX4IO_P_SETUP_ARMING, 1, &arming);
+}
+
+/*
  * Force Safety State
  */
 bool px4io_force_safety_off(void) {
-  /* 1. Try method A: Override safety via ARMING register */
-  uint16_t arming = PX4IO_ARMING_IO_ARM_OK | PX4IO_ARMING_FMU_ARMED | PX4IO_ARMING_SAFETY_DISABLE_OFF;
-  bool ok1 = px4io_write_registers(PX4IO_PAGE_SETUP, PX4IO_P_SETUP_ARMING, 1, &arming);
+  /* Unlock safety switch ONLY — never set FMU_ARMED here! */
+  bool ok1 = px4io_update_arming_bits(PX4IO_ARMING_SAFETY_DISABLE_OFF,
+                                      PX4IO_ARMING_SAFETY_DISABLE_ON);
 
-  /* 2. Try method B: Force safety off via dedicated register offset with magic */
   uint16_t magic = PX4IO_FORCE_SAFETY_MAGIC;
   bool ok2 = px4io_write_registers(PX4IO_PAGE_SETUP, PX4IO_P_SETUP_FORCE_SAFETY_OFF, 1, &magic);
 
   if (ok1 || ok2) {
-    chMtxLock(&io_mutex);
+    chSysLock();
     io_status.safety_off = true;
-    io_status.armed = true;
-    chMtxUnlock(&io_mutex);
-    is_armed = true;
+    chSysUnlock();
     return true;
   }
   return false;
 }
 
 bool px4io_force_safety_on(void) {
-  /* 1. Try method A: Lock safety via ARMING register */
-  uint16_t arming = PX4IO_ARMING_SAFETY_DISABLE_ON;
-  bool ok1 = px4io_write_registers(PX4IO_PAGE_SETUP, PX4IO_P_SETUP_ARMING, 1, &arming);
+  bool ok1 = px4io_update_arming_bits(PX4IO_ARMING_SAFETY_DISABLE_ON,
+                                      PX4IO_ARMING_SAFETY_DISABLE_OFF |
+                                      PX4IO_ARMING_IO_ARM_OK |
+                                      PX4IO_ARMING_FMU_ARMED);
 
-  /* 2. Try method B: Force safety on via dedicated register offset with magic */
   uint16_t magic = PX4IO_FORCE_SAFETY_MAGIC;
   bool ok2 = px4io_write_registers(PX4IO_PAGE_SETUP, PX4IO_P_SETUP_FORCE_SAFETY_ON, 1, &magic);
 
   if (ok1 || ok2) {
-    chMtxLock(&io_mutex);
+    chSysLock();
     io_status.safety_off = false;
     io_status.armed = false;
-    chMtxUnlock(&io_mutex);
     is_armed = false;
+    chSysUnlock();
     px4io_disarm_all();
     return true;
   }
@@ -229,32 +249,33 @@ bool px4io_force_safety_on(void) {
  * Arming Control
  */
 bool px4io_arm(void) {
-  uint16_t arming = PX4IO_ARMING_IO_ARM_OK | PX4IO_ARMING_FMU_ARMED;
-  bool ok = px4io_write_registers(PX4IO_PAGE_SETUP, PX4IO_P_SETUP_ARMING, 1, &arming);
+  bool ok = px4io_update_arming_bits(PX4IO_ARMING_IO_ARM_OK | PX4IO_ARMING_FMU_ARMED, 0);
   if (ok) {
+    chSysLock();
     is_armed = true;
-    chMtxLock(&io_mutex);
     io_status.armed = true;
-    chMtxUnlock(&io_mutex);
+    chSysUnlock();
   }
   return ok;
 }
 
 bool px4io_disarm(void) {
-  uint16_t arming = 0;
-  bool ok = px4io_write_registers(PX4IO_PAGE_SETUP, PX4IO_P_SETUP_ARMING, 1, &arming);
+  bool ok = px4io_update_arming_bits(0, PX4IO_ARMING_IO_ARM_OK | PX4IO_ARMING_FMU_ARMED);
   if (ok) {
+    chSysLock();
     is_armed = false;
-    chMtxLock(&io_mutex);
     io_status.armed = false;
-    chMtxUnlock(&io_mutex);
+    chSysUnlock();
     px4io_disarm_all();
   }
   return ok;
 }
 
 bool px4io_is_armed(void) {
-  return is_armed;
+  chSysLock();
+  bool armed = is_armed;
+  chSysUnlock();
+  return armed;
 }
 
 /*
@@ -304,6 +325,14 @@ uint16_t px4io_get_channel(uint8_t channel) {
 }
 
 /*
+ * Helper: Validate whether a PX4IO RAW_RC_DATA protocol byte is a known ID
+ */
+static bool px4io_is_known_rc_proto(uint8_t proto) {
+  return (proto == 1U || proto == 2U || proto == 3U ||
+          proto == 4U || proto == 5U || proto == 33U);
+}
+
+/*
  * Synchronous update routine (called internally by thread, or manually if thread disabled)
  */
 bool px4io_update(void) {
@@ -311,16 +340,16 @@ bool px4io_update(void) {
     return false;
   }
 
-  /* Read PAGE_STATUS (11 registers: offset 0..10) */
-  uint16_t status_regs[12];
-  if (px4io_read_registers(PX4IO_PAGE_STATUS, 0, 11, status_regs)) {
-    chMtxLock(&io_mutex);
+  /* Read PAGE_STATUS (9 defined registers: offset 0..8) */
+  uint16_t status_regs[9];
+  if (px4io_read_registers(PX4IO_PAGE_STATUS, 0, 9, status_regs)) {
+    chSysLock();
     io_status.vservo_mv  = status_regs[PX4IO_P_STATUS_VSERVO];
     io_status.vrssi      = status_regs[PX4IO_P_STATUS_VRSSI];
-    io_status.num_errors = ((uint32_t)status_regs[8] << 16) | status_regs[7];
-    io_status.total_pkts = ((uint32_t)status_regs[10] << 16) | status_regs[9];
+    io_status.num_errors = status_regs[PX4IO_P_STATUS_PRXERR];
+    io_status.total_pkts = io_sample_count;
     io_status.safety_off = ((status_regs[PX4IO_P_STATUS_FLAGS] & PX4IO_P_STATUS_FLAGS_SAFETY_OFF) != 0);
-    chMtxUnlock(&io_mutex);
+    chSysUnlock();
   }
 
   /* Read PAGE_RAW_RCIN (RC Receiver values, 22 registers) */
@@ -328,21 +357,30 @@ bool px4io_update(void) {
   if (px4io_read_registers(PX4IO_PAGE_RAW_RCIN, 0, 22, rc_regs)) {
     uint16_t count = rc_regs[PX4IO_P_RAW_RC_COUNT];
     uint16_t flags = rc_regs[PX4IO_P_RAW_RC_FLAGS];
+    uint8_t clamped_count = (count <= PX4IO_MAX_RC_CHANNELS) ? (uint8_t)count : PX4IO_MAX_RC_CHANNELS;
+    uint8_t raw_proto = (uint8_t)(rc_regs[PX4IO_P_RAW_RC_DATA] & 0xFF);
 
-    chMtxLock(&io_mutex);
-    io_status.rc_count            = (count <= PX4IO_MAX_RC_CHANNELS) ? (uint8_t)count : PX4IO_MAX_RC_CHANNELS;
+    chSysLock();
+    io_status.rc_count            = clamped_count;
     io_status.rc_frame_drop       = ((flags & PX4IO_P_RAW_RC_FLAGS_FRAME_DROP) != 0);
     io_status.rc_failsafe         = ((flags & PX4IO_P_RAW_RC_FLAGS_FAILSAFE) != 0);
     io_status.rc_ok               = ((flags & PX4IO_P_RAW_RC_FLAGS_RC_OK) != 0);
     io_status.rc_rssi             = rc_regs[PX4IO_P_RAW_RC_NRSSI];
-    io_status.rc_protocol         = (uint8_t)(rc_regs[PX4IO_P_RAW_RC_DATA] & 0xFF);
+    if (px4io_is_known_rc_proto(raw_proto) || io_status.rc_protocol == 0U) {
+      io_status.rc_protocol       = raw_proto;
+    }
     io_status.rc_frame_count      = rc_regs[PX4IO_P_RAW_FRAME_COUNT];
     io_status.rc_lost_frame_count = rc_regs[PX4IO_P_RAW_LOST_FRAME_COUNT];
 
-    if (io_status.rc_ok && io_status.rc_count > 0) {
-      memcpy(io_status.rc_pwm, &rc_regs[PX4IO_P_RAW_RC_BASE], io_status.rc_count * sizeof(uint16_t));
+    if (io_status.rc_ok && clamped_count > 0) {
+      for (uint8_t i = 0; i < clamped_count; i++) {
+        uint16_t pwm = rc_regs[PX4IO_P_RAW_RC_BASE + i];
+        if (pwm >= 750U && pwm <= 2250U) {
+          io_status.rc_pwm[i] = pwm;
+        }
+      }
     }
-    chMtxUnlock(&io_mutex);
+    chSysUnlock();
   }
 
   return true;
@@ -355,33 +393,40 @@ static THD_FUNCTION(PX4IOThread, arg) {
   (void)arg;
   chRegSetThreadName("px4io_50hz");
 
-  systime_t next_time = chVTGetSystemTime();
+  systime_t prev_time = chVTGetSystemTime();
   uint8_t status_divider = 0;
   uint8_t reconnect_divider = 0;
   uint8_t consecutive_fails = 0;
-  systime_t last_rate_time = chVTGetSystemTime();
+  uint8_t rc_fail_count = 0;
+  uint8_t rc_ok_loss_count = 0;
+  systime_t last_rate_time = prev_time;
   uint32_t last_sample_count = 0;
 
   while (!chThdShouldTerminateX()) {
-    next_time = chTimeAddX(next_time, TIME_MS2I(20)); /* Strict 50 Hz (20ms interval) */
+    systime_t next_time = chTimeAddX(prev_time, TIME_MS2I(20)); /* Strict 50 Hz (20ms interval) */
 
-    if (!io_status.online) {
+    bool online;
+    chSysLock();
+    online = io_status.online;
+    chSysUnlock();
+
+    if (!online) {
       /* Reconnect attempt every 1.0s (50 cycles) */
       if (++reconnect_divider >= 50) {
         reconnect_divider = 0;
         uint16_t cfg_regs[4];
         if (px4io_read_registers(PX4IO_PAGE_CONFIG, 0, 4, cfg_regs)) {
-          chMtxLock(&io_mutex);
+          chSysLock();
           io_status.online = true;
           io_status.protocol_version = cfg_regs[0];
           io_status.protocol_version2 = cfg_regs[1];
-          chMtxUnlock(&io_mutex);
+          chSysUnlock();
           consecutive_fails = 0;
 
-          /* Re-apply arming state if was previously armed */
-          if (is_armed) {
-            uint16_t arming = PX4IO_ARMING_IO_ARM_OK | PX4IO_ARMING_FMU_ARMED;
-            px4io_write_registers(PX4IO_PAGE_SETUP, PX4IO_P_SETUP_ARMING, 1, &arming);
+          /* Re-apply failsafe PWM and arming state on reconnect */
+          px4io_configure_failsafe();
+          if (px4io_is_armed()) {
+            px4io_arm();
           }
         }
       }
@@ -402,23 +447,56 @@ static THD_FUNCTION(PX4IOThread, arg) {
       uint16_t rc_regs[22];
       bool ok_rc = px4io_read_registers(PX4IO_PAGE_RAW_RCIN, 0, 22, rc_regs);
       if (ok_rc) {
+        rc_fail_count = 0;
         uint16_t count = rc_regs[PX4IO_P_RAW_RC_COUNT];
         uint16_t flags = rc_regs[PX4IO_P_RAW_RC_FLAGS];
+        uint8_t clamped_count = (count <= PX4IO_MAX_RC_CHANNELS) ? (uint8_t)count : PX4IO_MAX_RC_CHANNELS;
+        bool raw_rc_ok = ((flags & PX4IO_P_RAW_RC_FLAGS_RC_OK) != 0);
+        bool raw_failsafe = ((flags & PX4IO_P_RAW_RC_FLAGS_FAILSAFE) != 0);
+        uint8_t raw_proto = (uint8_t)(rc_regs[PX4IO_P_RAW_RC_DATA] & 0xFF);
 
-        chMtxLock(&io_mutex);
-        io_status.rc_count            = (count <= PX4IO_MAX_RC_CHANNELS) ? (uint8_t)count : PX4IO_MAX_RC_CHANNELS;
+        chSysLock();
         io_status.rc_frame_drop       = ((flags & PX4IO_P_RAW_RC_FLAGS_FRAME_DROP) != 0);
-        io_status.rc_failsafe         = ((flags & PX4IO_P_RAW_RC_FLAGS_FAILSAFE) != 0);
-        io_status.rc_ok               = ((flags & PX4IO_P_RAW_RC_FLAGS_RC_OK) != 0);
+        io_status.rc_failsafe         = raw_failsafe;
         io_status.rc_rssi             = rc_regs[PX4IO_P_RAW_RC_NRSSI];
-        io_status.rc_protocol         = (uint8_t)(rc_regs[PX4IO_P_RAW_RC_DATA] & 0xFF);
         io_status.rc_frame_count      = rc_regs[PX4IO_P_RAW_FRAME_COUNT];
         io_status.rc_lost_frame_count = rc_regs[PX4IO_P_RAW_LOST_FRAME_COUNT];
 
-        if (io_status.rc_ok && io_status.rc_count > 0) {
-          memcpy(io_status.rc_pwm, &rc_regs[PX4IO_P_RAW_RC_BASE], io_status.rc_count * sizeof(uint16_t));
+        if (raw_rc_ok && clamped_count >= 4U) {
+          rc_ok_loss_count = 0;
+          io_status.rc_ok = true;
+          io_status.rc_count = clamped_count;
+          if (px4io_is_known_rc_proto(raw_proto) || io_status.rc_protocol == 0U) {
+            io_status.rc_protocol = raw_proto;
+          }
+          if (!raw_failsafe) {
+            for (uint8_t i = 0; i < clamped_count; i++) {
+              uint16_t pwm = rc_regs[PX4IO_P_RAW_RC_BASE + i];
+              if (pwm >= 750U && pwm <= 2250U) {
+                io_status.rc_pwm[i] = pwm;
+              }
+            }
+          }
+        } else if (raw_failsafe || ++rc_ok_loss_count >= 10U) {
+          /* Report FAILSAFE immediately; debounce brief <200ms single-frame RC_OK dips */
+          if (rc_ok_loss_count >= 10U) {
+            rc_ok_loss_count = 10U;
+          }
+          io_status.rc_ok = false;
+          io_status.rc_count = clamped_count;
+          if (!raw_failsafe) {
+            io_status.rc_protocol = 0U;
+          }
         }
-        chMtxUnlock(&io_mutex);
+        chSysUnlock();
+      } else if (++rc_fail_count >= 25) {
+        /* 500 ms without a valid PAGE_RAW_RCIN reply: invalidate stale RC cache */
+        rc_fail_count = 25;
+        rc_ok_loss_count = 10U;
+        chSysLock();
+        io_status.rc_ok = false;
+        io_status.rc_protocol = 0U;
+        chSysUnlock();
       }
 
       /*
@@ -427,16 +505,16 @@ static THD_FUNCTION(PX4IOThread, arg) {
       bool ok_stat = true;
       if (++status_divider >= 5) {
         status_divider = 0;
-        uint16_t status_regs[12];
-        ok_stat = px4io_read_registers(PX4IO_PAGE_STATUS, 0, 11, status_regs);
+        uint16_t status_regs[9];
+        ok_stat = px4io_read_registers(PX4IO_PAGE_STATUS, 0, 9, status_regs);
         if (ok_stat) {
-          chMtxLock(&io_mutex);
+          chSysLock();
           io_status.vservo_mv  = status_regs[PX4IO_P_STATUS_VSERVO];
           io_status.vrssi      = status_regs[PX4IO_P_STATUS_VRSSI];
-          io_status.num_errors = ((uint32_t)status_regs[8] << 16) | status_regs[7];
-          io_status.total_pkts = ((uint32_t)status_regs[10] << 16) | status_regs[9];
+          io_status.num_errors = status_regs[PX4IO_P_STATUS_PRXERR];
+          io_status.total_pkts = io_sample_count;
           io_status.safety_off = ((status_regs[PX4IO_P_STATUS_FLAGS] & PX4IO_P_STATUS_FLAGS_SAFETY_OFF) != 0);
-          chMtxUnlock(&io_mutex);
+          chSysUnlock();
         }
       }
 
@@ -445,16 +523,21 @@ static THD_FUNCTION(PX4IOThread, arg) {
         io_sample_count++;
       } else {
         if (++consecutive_fails >= 10) { /* 200 ms of communication loss */
-          chMtxLock(&io_mutex);
+          consecutive_fails = 10;
+          rc_fail_count = 0;
+          rc_ok_loss_count = 0;
+          chSysLock();
           io_status.online = false;
-          chMtxUnlock(&io_mutex);
+          io_status.rc_ok = false;
+          io_status.rc_protocol = 0U;
+          chSysUnlock();
         }
       }
 
       /* Update current commanded PWM in status */
-      chMtxLock(&io_mutex);
+      chSysLock();
       memcpy(io_status.main_pwm, tx_pwm, sizeof(tx_pwm));
-      chMtxUnlock(&io_mutex);
+      chSysUnlock();
     }
 
     /* Calculate rate in Hz once per second */
@@ -463,14 +546,21 @@ static THD_FUNCTION(PX4IOThread, arg) {
       io_rate_hz = io_sample_count - last_sample_count;
       last_sample_count = io_sample_count;
 
-      chMtxLock(&io_mutex);
+      chSysLock();
       io_status.rate_hz = io_rate_hz;
-      chMtxUnlock(&io_mutex);
+      chSysUnlock();
 
       last_rate_time = now;
     }
 
-    chThdSleepUntil(next_time);
+    if (chTimeIsInRangeX(chVTGetSystemTime(), prev_time, next_time)) {
+      chThdSleepUntilWindowed(prev_time, next_time);
+      prev_time = next_time;
+    } else {
+      /* Deadline missed (e.g. UART timeout): yield briefly and resync without 32-bit timer wrap */
+      chThdSleepMilliseconds(1);
+      prev_time = chVTGetSystemTime();
+    }
   }
 }
 
@@ -508,7 +598,8 @@ bool px4io_init(void) {
   driver_initialized = true;
 
   if (io_status.online) {
-    /* Initial update of status and safety switch */
+    /* Configure hardware failsafe PWM (900 us) on MAIN 1-8 and read initial status */
+    px4io_configure_failsafe();
     px4io_update();
     return true;
   }
@@ -536,23 +627,24 @@ uint32_t px4io_get_rate_hz(void) {
 
 void px4io_get_status(px4io_status_t *out_status) {
   if (out_status != NULL) {
-    chMtxLock(&io_mutex);
+    chSysLock();
     memcpy(out_status, &io_status, sizeof(px4io_status_t));
-    chMtxUnlock(&io_mutex);
+    chSysUnlock();
   }
 }
 
 bool px4io_get_rc(uint16_t *rc_out, uint8_t *num_channels) {
+  chSysLock();
   if (!io_status.online || !io_status.rc_ok) {
+    chSysUnlock();
     return false;
   }
-  chMtxLock(&io_mutex);
   if (num_channels != NULL) {
     *num_channels = io_status.rc_count;
   }
   if (rc_out != NULL && io_status.rc_count > 0) {
     memcpy(rc_out, io_status.rc_pwm, io_status.rc_count * sizeof(uint16_t));
   }
-  chMtxUnlock(&io_mutex);
+  chSysUnlock();
   return true;
 }

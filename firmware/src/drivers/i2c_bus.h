@@ -41,6 +41,11 @@ void i2c1_bus_clear(void);
 void i2c2_bus_clear(void);
 
 /**
+ * @brief Recover a locked I2C bus (stop driver, pulse SCL 9x, restart driver).
+ */
+void i2c_bus_recover(I2CDriver *i2cp);
+
+/**
  * @brief Probe a specific 7-bit I2C address on an I2C driver.
  * @param i2cp Pointer to I2CD1 or I2CD2
  * @param addr 7-bit slave address (0x03..0x77)

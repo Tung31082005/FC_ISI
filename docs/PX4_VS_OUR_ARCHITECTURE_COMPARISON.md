@@ -100,8 +100,8 @@ Một trong những phát hiện vật lý quan trọng nhất trên phần cứ
 
 | Cơ chế an toàn | PX4 Autopilot (`commander` & `failure_detector`) | Hệ Thống Flight-Controller (`safety.c`) |
 |---|---|---|
-| **Chốt chặn Pre-Arm** | Kiểm tra toàn bộ cảm biến, dung lượng pin, hiệu chuẩn la bàn, vị trí GPS 3D lock, công tắc an toàn. | **5 chốt chặn Pre-Arm cứng:** PX4IO Safety Switch, IMU DRDY health, RC Link timeout 500ms, Throttle < 5%, Pin > 3.5V/cell. |
-| **Mất sóng tay điều khiển RC** | Chuyển chế độ Return-to-Home (RTH), Land hoặc Disarm tùy cấu hình. | Chuyển ngay trạng thái **Failsafe Safe-Descent**, còi Buzzer hú báo động, RGB LED nháy đỏ. |
+| **Chốt chặn Pre-Arm** | Kiểm tra toàn bộ cảm biến, dung lượng pin, hiệu chuẩn la bàn, vị trí GPS 3D lock, công tắc an toàn. | **5 chốt chặn Pre-Arm cứng:** PX4IO Safety Switch (hoặc `CBRK_IO_SAFETY=22027`), IMU DRDY health, RC Link timeout 500ms, Throttle $\le 10\%$, Pin $\ge 3.5\text{V/cell}$. |
+| **Mất sóng tay điều khiển RC** | Chuyển chế độ Return-to-Home (RTH), Land hoặc Disarm tùy cấu hình. | Chuyển ngay trạng thái **Failsafe + Disarm khẩn cấp** (`px4io_disarm()`, cắt PWM về `900us`), còi Buzzer hú báo động, RGB LED nháy đỏ. |
 | **Ngắt động cơ góc lật (Flip Terminate)** | Bật trong chế độ ổn định (Stabilize), có tham số thời gian debounce riêng cho roll và pitch. Tắt trong chế độ Acro. | **Debounce 500ms cho góc nghiêng $> 60^\circ$** trong chế độ Angle (kèm kiểm tra chéo vận tốc quay $|\omega| < 300^\circ/\text{s}$ và cờ bão hòa Clipping). Tắt hoàn toàn trong chế độ Acro. |
 | **Mất tín hiệu định vị GPS** | Tự động hạ cấp sang chế độ Altitude Hold hoặc Stabilized nếu còn sóng RC; tự hạ cánh nếu mất RC. | **Chuyển ngay sang Alt-Hold hoặc Descend**, tuyệt đối không tự kích hoạt RTH khi mất GPS. |
 | **Bảo vệ số học (Numerical Recovery)** | Re-initialize EKF states, reset covariance về giá trị mặc định. | Khôi phục trạng thái Quaternion hợp lệ gần nhất (`last_valid_q`), reset bias con quay về 0, kích hoạt cờ cảnh báo. |

@@ -7,6 +7,9 @@
 #include "board.h"
 #include "hrt.h"
 #include "estimation/altitude/altitude_kf.h"
+#include "filters/filter_median.h"
+#include "filters/filter_pt1.h"
+#include "safety/safety.h"
 #include <string.h>
 #include <math.h>
 
@@ -527,13 +530,26 @@ static THD_FUNCTION(AltitudeThread, arg) {
             sample.timestamp_us = hrt_micros();
             sample.sample_count = baro_sample_counter + 1;
 
+            /* 5-sample median spike rejection + 3 Hz PT1 low-pass filter (smooths MS5607 noise) */
+            static filter_median5_t baro_median;
+            static filter_pt1_t baro_pt1;
+            static bool baro_filt_init = false;
+            if (!baro_filt_init) {
+              filter_median5_init(&baro_median);
+              filter_pt1_init(&baro_pt1, 3.0f, 50.0f);
+              filter_pt1_reset(&baro_pt1, sample.altitude_m);
+              baro_filt_init = true;
+            }
+            float alt_median = filter_median5_apply(&baro_median, sample.altitude_m);
+            float alt_filt   = filter_pt1_apply(&baro_pt1, alt_median);
+            sample.altitude_m = alt_filt;
+
             /* Atomic snapshot copy (< 100ns) */
             chSysLock();
             latest_baro_data = sample;
             baro_sample_counter++;
             chSysUnlock();
 
-            /* Immediately feed fresh Barometer measurement directly to Altitude Estimator */
             static uint32_t last_baro_time_us = 0;
             uint32_t now_us = sample.timestamp_us;
             float dt_baro = 0.02f;
@@ -545,7 +561,10 @@ static THD_FUNCTION(AltitudeThread, arg) {
             }
             last_baro_time_us = now_us;
 
-            altitude_kf_update_baro(sample.altitude_m, dt_baro, false);
+            if (!safety_is_armed()) {
+              altitude_kf_track_ground(alt_filt, dt_baro);
+            }
+            altitude_kf_update_baro(alt_filt, dt_baro, false);
           }
         }
         state = BARO_STATE_CONVERT_D1;

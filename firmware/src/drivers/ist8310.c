@@ -4,6 +4,7 @@
  */
 
 #include "ist8310.h"
+#include "i2c_bus.h"
 #include <math.h>
 #include <string.h>
 
@@ -58,6 +59,9 @@ static msg_t ist8310_read_reg(uint8_t reg, uint8_t *val) {
     if (status == MSG_OK) {
       break;
     }
+    if (status == MSG_TIMEOUT) {
+      i2c_bus_recover(&I2CD2);
+    }
     chThdSleepMilliseconds(1);
   }
 
@@ -85,6 +89,9 @@ static msg_t ist8310_write_reg(uint8_t reg, uint8_t val) {
     if (status == MSG_OK) {
       break;
     }
+    if (status == MSG_TIMEOUT) {
+      i2c_bus_recover(&I2CD2);
+    }
     chThdSleepMilliseconds(1);
   }
 
@@ -110,6 +117,9 @@ static msg_t ist8310_read_burst(uint8_t reg, uint8_t *rx_buf, size_t len) {
 
     if (status == MSG_OK) {
       break;
+    }
+    if (status == MSG_TIMEOUT) {
+      i2c_bus_recover(&I2CD2);
     }
     chThdSleepMilliseconds(1);
   }
@@ -239,15 +249,14 @@ msg_t ist8310_read(ist8310_data_t *data) {
   int16_t raw_z = (int16_t)(((uint16_t)raw_bytes[5] << 8) | raw_bytes[4]);
 
   /*
-   * Board mounting alignment: ROTATION_YAW_180
-   * On Pixhawk 2.4.8, the onboard IST8310 chip is physically soldered rotated 180 degrees
-   * around the Z axis relative to the flight controller body arrow
-   * (Standard ArduPilot board definition: "COMPASS IST8310 I2C:0:0x0E false ROTATION_YAW_180").
-   * In addition, IST8310 Z axis is positive upwards, which is flipped for NED body frame.
+   * Board mounting alignment for onboard IST8310 on Pixhawk 2.4.8:
+   * Raw IST8310 sensor axes are left-handed relative to Body FRD:
+   *   - Raw X points Backward -> negate raw_x (+X Forward)
+   *   - Raw Y already points Right (+Y Right)
+   *   - Raw Z already points Down (+Z Down)
+   * Empirically verified on COM38 across Pitch (-36.3 deg) and Roll (+39.0 deg).
    */
   raw_x = -raw_x;
-  raw_y = -raw_y;
-  raw_z = -raw_z;
 
   /*
    * Allow 2ms for internal state machine recovery after burst read,

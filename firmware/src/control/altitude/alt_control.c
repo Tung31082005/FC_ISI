@@ -61,10 +61,20 @@ float altitude_control_update(altitude_controller_t *ctrl,
                               float dt) {
   if (ctrl == NULL) return 0.0f;
 
+  if (!isfinite(stick_throttle) || !isfinite(current_height_m) ||
+      !isfinite(current_climb_rate_ms) || !isfinite(tilt_cos)) {
+    ctrl->integrator = 0.0f;
+    ctrl->prev_vel_error = 0.0f;
+    ctrl->d_lpf = 0.0f;
+    ctrl->last_thrust_eff = 0.0f;
+    ctrl->last_vz_sp = 0.0f;
+    return 0.0f;
+  }
+
   ctrl->in_air = in_air;
 
   /* Guard against non-positive dt */
-  if (dt <= 1e-5f) {
+  if (!isfinite(dt) || dt <= 1e-5f) {
     dt = 0.02f;
   }
 
@@ -183,6 +193,14 @@ float altitude_control_update(altitude_controller_t *ctrl,
   }
 
   float thrust_eff = thrust_raw / tilt_cos_clamped;
+
+  if (!isfinite(thrust_eff) || !isfinite(ctrl->integrator) || !isfinite(ctrl->d_lpf)) {
+    ctrl->integrator = 0.0f;
+    ctrl->prev_vel_error = 0.0f;
+    ctrl->d_lpf = 0.0f;
+    ctrl->last_thrust_eff = 0.0f;
+    return 0.0f;
+  }
 
   if (thrust_eff < 0.0f) {
     thrust_eff = 0.0f;

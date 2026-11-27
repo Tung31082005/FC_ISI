@@ -28,6 +28,11 @@ static hmc5883l_data_t  cached_data;
  * Hard-Iron Bias Offset vector in Gauss [X0, Y0, Z0]
  */
 static float mag_offset[3] = {0.0f, 0.0f, 0.0f};
+static uint8_t mag_rotation = 1U; /* Default: ROTATION_ROLL_180 */
+
+void hmc5883l_set_rotation(uint8_t rot) {
+  mag_rotation = (rot <= 5U) ? rot : 1U;
+}
 
 void hmc5883l_set_offsets(float x_off, float y_off, float z_off) {
   mag_offset[0] = x_off;
@@ -51,7 +56,9 @@ const hmc5883l_diag_t *hmc5883l_get_diag(void) {
 
 void hmc5883l_get_data(hmc5883l_data_t *data) {
   if (data != NULL) {
+    chSysLock();
     *data = cached_data;
+    chSysUnlock();
   }
 }
 
@@ -74,6 +81,9 @@ static msg_t hmc_write_reg(uint8_t reg, uint8_t val) {
 
     if (status == MSG_OK) {
       break;
+    }
+    if (status == MSG_TIMEOUT) {
+      i2c_bus_recover(&I2CD1);
     }
     chThdSleepMilliseconds(1);
   }
@@ -100,6 +110,9 @@ static msg_t hmc_read_reg(uint8_t reg, uint8_t *val) {
     if (status == MSG_OK) {
       break;
     }
+    if (status == MSG_TIMEOUT) {
+      i2c_bus_recover(&I2CD1);
+    }
     chThdSleepMilliseconds(1);
   }
 
@@ -122,6 +135,10 @@ msg_t hmc5883l_init(void) {
   hmc_diag.id_a = id_a;
   hmc_diag.id_b = id_b;
   hmc_diag.id_c = id_c;
+
+  if (id_a != 0x48U || id_b != 0x34U || id_c != 0x33U) {
+    return MSG_RESET;
+  }
 
   /*
    * 2. Configure Configuration Register A (0x00):
@@ -185,11 +202,20 @@ msg_t hmc5883l_read(hmc5883l_data_t *data) {
     if (status == MSG_OK) {
       break;
     }
+    if (status == MSG_TIMEOUT) {
+      i2c_bus_recover(&I2CD1);
+    }
     chThdSleepMilliseconds(1);
   }
 
   if (status != MSG_OK) {
     hmc_diag.read_err_count++;
+    chSysLock();
+    cached_data.healthy = false;
+    chSysUnlock();
+    if (data != NULL) {
+      data->healthy = false;
+    }
     return status;
   }
 
@@ -205,20 +231,49 @@ msg_t hmc5883l_read(hmc5883l_data_t *data) {
 
   /* Reject ADC overflow (-4096 = 0xF000) */
   if (x_raw == -4096 || y_raw == -4096 || z_raw == -4096) {
+    chSysLock();
+    cached_data.healthy = false;
+    chSysUnlock();
+    if (data != NULL) {
+      data->healthy = false;
+    }
     return MSG_RESET;
   }
 
-  /*
-   * Standard External GPS Compass Rotation: ROTATION_ROLL_180
-   * On typical GPS masts, the magnetometer chip is mounted on the underside of the PCB:
-   *   X_body =  X_sensor
-   *   Y_body = -Y_sensor
-   *   Z_body = -Z_sensor
-   */
-  float x_gauss =  ((float)x_raw * HMC5883L_SENSITIVITY_GAUSS) - mag_offset[0];
-  float y_gauss = -(((float)y_raw * HMC5883L_SENSITIVITY_GAUSS) - mag_offset[1]);
-  float z_gauss = -(((float)z_raw * HMC5883L_SENSITIVITY_GAUSS) - mag_offset[2]);
+  float xs = (float)x_raw * HMC5883L_SENSITIVITY_GAUSS;
+  float ys = (float)y_raw * HMC5883L_SENSITIVITY_GAUSS;
+  float zs = (float)z_raw * HMC5883L_SENSITIVITY_GAUSS;
+  float xb, yb, zb;
 
+  /* Apply configured external compass board rotation (PARAM_CAL_MAG_ROT) */
+  switch (mag_rotation) {
+    case 0U: /* ROTATION_NONE */
+      xb = xs;  yb = ys;  zb = zs;  break;
+    case 2U: /* ROTATION_ROLL_180_YAW_90 */
+      xb = ys;  yb = xs;  zb = -zs; break;
+    case 3U: /* ROTATION_YAW_90 */
+      xb = -ys; yb = xs;  zb = zs;  break;
+    case 4U: /* ROTATION_YAW_180 */
+      xb = -xs; yb = -ys; zb = zs;  break;
+    case 5U: /* ROTATION_YAW_270 */
+      xb = ys;  yb = -xs; zb = zs;  break;
+    case 1U: /* ROTATION_ROLL_180 (Default GPS Mast) */
+    default:
+      xb = xs;  yb = -ys; zb = -zs; break;
+  }
+
+  float x_gauss = xb - mag_offset[0];
+  float y_gauss = yb - mag_offset[1];
+  float z_gauss = zb - mag_offset[2];
+
+  /* Calculate 2D horizontal magnetic azimuth heading */
+  float heading_rad = atan2f(-y_gauss, x_gauss);
+  float heading_deg = heading_rad * (180.0f / (float)M_PI);
+  if (heading_deg < 0.0f) {
+    heading_deg += 360.0f;
+  }
+
+  chSysLock();
   cached_data.mag_gauss[0] = x_gauss;
   cached_data.mag_gauss[1] = y_gauss;
   cached_data.mag_gauss[2] = z_gauss;
@@ -227,12 +282,6 @@ msg_t hmc5883l_read(hmc5883l_data_t *data) {
   cached_data.mag_uT[1] = y_gauss * HMC5883L_GAUSS_TO_UT;
   cached_data.mag_uT[2] = z_gauss * HMC5883L_GAUSS_TO_UT;
 
-  /* Calculate 2D horizontal magnetic azimuth heading */
-  float heading_rad = atan2f(-y_gauss, x_gauss);
-  float heading_deg = heading_rad * (180.0f / (float)M_PI);
-  if (heading_deg < 0.0f) {
-    heading_deg += 360.0f;
-  }
   cached_data.heading_deg = heading_deg;
 
   hmc_sample_count++;
@@ -242,6 +291,7 @@ msg_t hmc5883l_read(hmc5883l_data_t *data) {
   if (data != NULL) {
     *data = cached_data;
   }
+  chSysUnlock();
 
   return MSG_OK;
 }

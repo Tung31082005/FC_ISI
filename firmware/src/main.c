@@ -150,7 +150,12 @@ int main(void) {
   msg_t mpu_status = mpu6000_init();
   if (mpu_status == MSG_OK) {
     rgbled_set_status(RGBLED_STATUS_CALIBRATING); /* Fast Yellow Blinking during calibration */
-    mpu6000_calibrate_gyro(500);                  /* Sample 500 points (~1.0s) */
+    for (int attempt = 0; attempt < 2; attempt++) {
+      if (mpu6000_calibrate_gyro(500) == MSG_OK) {
+        break;
+      }
+      chThdSleepMilliseconds(200);
+    }
     mpu6000_start_thread();                       /* Start dedicated 1000 Hz thread! */
     rgbled_set_status(RGBLED_STATUS_DISARMED);    /* Transition to smooth Breathing Cyan */
   } else {
@@ -215,6 +220,33 @@ int main(void) {
   bool param_status = false;
   if (fram_status) {
     param_status = param_mgr_init();
+  }
+  if (param_status) {
+    const float acc_bias[3] = {
+      param_get(PARAM_CAL_ACC0_XOFF),
+      param_get(PARAM_CAL_ACC0_YOFF),
+      param_get(PARAM_CAL_ACC0_ZOFF)
+    };
+    const float acc_scale[3] = {
+      param_get(PARAM_CAL_ACC0_XSCALE),
+      param_get(PARAM_CAL_ACC0_YSCALE),
+      param_get(PARAM_CAL_ACC0_ZSCALE)
+    };
+    mpu6000_set_accel_calib(acc_bias, acc_scale);
+    if (!mpu6000_is_gyro_calibrated()) {
+      const float gyro_bias_fram[3] = {
+        param_get(PARAM_CAL_GYRO0_XOFF),
+        param_get(PARAM_CAL_GYRO0_YOFF),
+        param_get(PARAM_CAL_GYRO0_ZOFF)
+      };
+      mpu6000_set_gyro_calib(gyro_bias_fram);
+    }
+    float mx_off = param_get(PARAM_CAL_MAG0_XOFF);
+    float my_off = param_get(PARAM_CAL_MAG0_YOFF);
+    float mz_off = param_get(PARAM_CAL_MAG0_ZOFF);
+    hmc5883l_set_offsets(mx_off, my_off, mz_off);
+    hmc5883l_set_rotation((uint8_t)param_get(PARAM_CAL_MAG_ROT));
+    ist8310_set_offsets(mx_off, my_off, mz_off);
   }
 
   /*
@@ -293,7 +325,19 @@ int main(void) {
   mpu6000_data_t imu;
   mpu6000_health_t health;
 
+#if HAL_USE_WDG == TRUE
+  /* Independent Hardware Watchdog (~1.0s timeout @ ~32kHz LSI / 64 = 500Hz) */
+  static const WDGConfig iwdg_cfg = {
+    .pr  = STM32_IWDG_PR_64,
+    .rlr = 499U
+  };
+  wdgStart(&WDGD1, &iwdg_cfg);
+#endif
+
   while (true) {
+#if HAL_USE_WDG == TRUE
+    wdgReset(&WDGD1);
+#endif
     /* Poll USB CDC for Mini-CLI commands */
     cli_poll();
 
@@ -337,7 +381,15 @@ int main(void) {
 
     /* Read External HMC5883L Magnetometer on I2C1 */
     if (hmc_status == MSG_OK) {
-      hmc5883l_read(&hmc_data);
+      static uint8_t hmc_fail_streak = 0;
+      if (hmc5883l_read(&hmc_data) != MSG_OK) {
+        if (++hmc_fail_streak >= 5U) {
+          hmc_fail_streak = 0;
+          hmc_status = MSG_RESET;
+        }
+      } else {
+        hmc_fail_streak = 0;
+      }
     } else {
       static uint8_t hmc_retry = 0;
       if (++hmc_retry >= 50) {
@@ -348,7 +400,15 @@ int main(void) {
 
     /* Read IST8310 3-Axis Magnetometer on I2C2 */
     if (ist_status == MSG_OK) {
-      ist8310_read(&mag_data);
+      static uint8_t ist_fail_streak = 0;
+      if (ist8310_read(&mag_data) != MSG_OK) {
+        if (++ist_fail_streak >= 5U) {
+          ist_fail_streak = 0;
+          ist_status = MSG_RESET;
+        }
+      } else {
+        ist_fail_streak = 0;
+      }
     } else {
       /* Retry initialization every 1.0s (50 cycles @ 50Hz) if failed */
       static uint8_t ist_retry = 0;
@@ -521,6 +581,8 @@ int main(void) {
                      (unsigned int)rc.raw_pwm[6], (unsigned int)rc.raw_pwm[7]);
         } else if (rc.status == RC_STATUS_FAILSAFE) {
           chsnprintf(rc_str, sizeof(rc_str), "RC:[FAILSAFE]");
+        } else if (rc.status == RC_STATUS_TIMEOUT) {
+          chsnprintf(rc_str, sizeof(rc_str), "RC:[TIMEOUT]");
         } else {
           chsnprintf(rc_str, sizeof(rc_str), "RC:[NO_SIGNAL]");
         }
@@ -636,12 +698,19 @@ int main(void) {
         float active_yaw_deg = 0.0f;
         char mag_field_str[72];
 
+        static bool ahrs_mag_aligned = false;
+
         if (use_ext_mag) {
           active_mag_g[0] = hmc_data.mag_gauss[0];
           active_mag_g[1] = hmc_data.mag_gauss[1];
           active_mag_g[2] = hmc_data.mag_gauss[2];
           active_yaw_deg  = hmc_data.heading_deg;
 
+          if (!ahrs_mag_aligned && ahrs_valid) {
+            mahony_ahrs_init_from_accel_mag(imu.accel_m_s2[1], -imu.accel_m_s2[0], imu.accel_m_s2[2],
+                                            active_mag_g[0], active_mag_g[1], active_mag_g[2]);
+            ahrs_mag_aligned = true;
+          }
           /* Feed Active 3D Magnetometer Vector into AHRS (Layer 3 Heading-Only Fusion) */
           mahony_ahrs_update_mag(active_mag_g[0], active_mag_g[1], active_mag_g[2]);
 
@@ -657,6 +726,11 @@ int main(void) {
           active_yaw_deg = heading_rad * (180.0f / 3.1415926535f);
           if (active_yaw_deg < 0.0f) active_yaw_deg += 360.0f;
 
+          if (!ahrs_mag_aligned && ahrs_valid) {
+            mahony_ahrs_init_from_accel_mag(imu.accel_m_s2[1], -imu.accel_m_s2[0], imu.accel_m_s2[2],
+                                            active_mag_g[0], active_mag_g[1], active_mag_g[2]);
+            ahrs_mag_aligned = true;
+          }
           /* Feed Active 3D Magnetometer Vector into AHRS (Layer 3 Heading-Only Fusion) */
           mahony_ahrs_update_mag(active_mag_g[0], active_mag_g[1], active_mag_g[2]);
 

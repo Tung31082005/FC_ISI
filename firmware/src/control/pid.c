@@ -60,7 +60,14 @@ void pid_reset(pid_controller_t *pid) {
 }
 
 float pid_update(pid_controller_t *pid, float setpoint, float measurement, float dt) {
-  if (pid == NULL || dt <= 1e-6f) {
+  if (pid == NULL || !isfinite(dt) || dt <= 1e-6f) {
+    return 0.0f;
+  }
+  if (!isfinite(setpoint) || !isfinite(measurement)) {
+    pid->integrator = 0.0f;
+    pid->last_d = 0.0f;
+    pid->initialized = false;
+    pid->saturated = false;
     return 0.0f;
   }
 
@@ -115,6 +122,13 @@ float pid_update(pid_controller_t *pid, float setpoint, float measurement, float
 
   /* 5. Total Output & Saturation Limiting */
   float output = p_term + pid->integrator + d_term + ff_term;
+  if (!isfinite(output) || !isfinite(pid->integrator) || !isfinite(pid->last_d)) {
+    pid->integrator = 0.0f;
+    pid->last_d = 0.0f;
+    pid->initialized = false;
+    pid->saturated = false;
+    return 0.0f;
+  }
   if (output >= pid->out_max) {
     output = pid->out_max;
     pid->saturated = true;

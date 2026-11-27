@@ -7,6 +7,7 @@
  */
 
 #include "mahony_ahrs.h"
+#include "ch.h"
 #include "hrt.h"
 #include <string.h>
 #include <math.h>
@@ -27,15 +28,24 @@ static float          g_mag_ey = 0.0f;
 static float          g_mag_ez = 0.0f;
 static float          g_mag_w  = 0.0f;
 static bool           g_mag_anomaly = false;
+static uint32_t       g_mag_last_us = 0;
+
+static inline void ahrs_dmb(void) {
+#if defined(__arm__) || defined(__thumb__)
+  __asm volatile ("dmb" ::: "memory");
+#else
+  __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
+}
 
 /* Lock-Free Seqlock Helpers */
 static inline void seqlock_write_begin(void) {
   g_seqlock++;
-  __asm volatile ("dmb" ::: "memory");
+  ahrs_dmb();
 }
 
 static inline void seqlock_write_end(void) {
-  __asm volatile ("dmb" ::: "memory");
+  ahrs_dmb();
   g_seqlock++;
 }
 
@@ -49,7 +59,7 @@ void mahony_ahrs_init(const ahrs_config_t *config) {
     g_config.bias_max_rads         = 0.035f;   /* Clamp to ~2.0 deg/s */
     g_config.rate_gate_limit_rads  = 0.175f;   /* 10 deg/s threshold (PX4 match) */
     g_config.accel_gate_norm       = 0.12f;    /* 12% gravity window */
-    g_config.kp_mag                = 0.20f;    /* Proportional feedback gain for mag */
+    g_config.kp_mag                = 0.35f;    /* Proportional feedback gain for mag */
     g_config.ki_mag                = 0.01f;    /* Integral bias learning gain for mag */
     g_config.mag_nominal_gauss     = 0.44f;    /* Nominal Earth magnetic field in Gauss */
     g_config.mag_gate_norm         = 0.60f;    /* 60% magnetic field window (indoor/bench friendly) */
@@ -176,10 +186,18 @@ bool mahony_ahrs_init_from_accel_mag(float ax, float ay, float az,
     {-w1[0], -w1[1], -w1[2]}
   };
 
+  chSysLock();
   seqlock_write_begin();
   quat_from_dcm(&g_q, R);
   quat_normalize(&g_q);
   g_last_valid_q = g_q;
+
+  g_gyro_bias[2] = 0.0f;
+  g_mag_ex = 0.0f;
+  g_mag_ey = 0.0f;
+  g_mag_ez = 0.0f;
+  g_mag_w  = 0.0f;
+  g_mag_anomaly = false;
 
   g_ahrs_state.q = g_q;
   quat_to_euler(&g_q, &g_ahrs_state.euler.roll, &g_ahrs_state.euler.pitch, &g_ahrs_state.euler.yaw);
@@ -188,6 +206,7 @@ bool mahony_ahrs_init_from_accel_mag(float ax, float ay, float az,
   g_ahrs_state.yaw_deg   = g_ahrs_state.euler.yaw * RAD_TO_DEG_F;
   g_ahrs_state.converged = true;
   seqlock_write_end();
+  chSysUnlock();
 
   return true;
 }
@@ -215,6 +234,21 @@ void mahony_ahrs_update_imu(float gx, float gy, float gz,
   float vx = 2.0f * (q0 * q2 - q1 * q3);
   float vy = -2.0f * (q0 * q1 + q2 * q3);
   float vz = 2.0f * (q1 * q1 + q2 * q2) - 1.0f;
+
+  /* Snapshot ZOH magnetometer error under lock & decay on 2.0s staleness */
+  uint32_t now_us = hrt_micros();
+  chSysLock();
+  if (g_mag_w > 0.0f && (now_us - g_mag_last_us) > 2000000U) {
+    g_mag_w  = 0.0f;
+    g_mag_ex = 0.0f;
+    g_mag_ey = 0.0f;
+    g_mag_ez = 0.0f;
+  }
+  float mag_w  = g_mag_w;
+  float mag_ex = g_mag_ex;
+  float mag_ey = g_mag_ey;
+  float mag_ez = g_mag_ez;
+  chSysUnlock();
 
   /* 2. Process Accelerometer Correction & Compute Soft Gate Weights */
   float ex = 0.0f, ey = 0.0f;
@@ -259,9 +293,9 @@ void mahony_ahrs_update_imu(float gx, float gy, float gz,
       g_gyro_bias[1] -= g_config.ki * ey * dt;
     }
 
-    /* Z-gyro bias learned strictly from Mag Heading Error when available (PX4 Conformance) */
-    if (g_mag_w > 0.2f && omega_sq < bias_rate_limit_sq) {
-      g_gyro_bias[2] -= g_config.ki_mag * g_mag_ez * dt;
+    /* Z-gyro bias learned strictly from Mag Heading Error when converged (PX4 AttitudeEstimatorQ style) */
+    if (mag_w > 0.2f && fabsf(mag_ez) < 0.35f && omega_sq < bias_rate_limit_sq) {
+      g_gyro_bias[2] -= g_config.ki_mag * mag_ez * dt;
     }
 
     /* Clamp bias magnitude */
@@ -275,9 +309,9 @@ void mahony_ahrs_update_imu(float gx, float gy, float gz,
   }
 
   /* 3. Correct Angular Velocity with Feedback and Bias */
-  float wx_corr = gx - g_gyro_bias[0] + (w_a * g_config.kp * ex) + (g_mag_w * g_config.kp_mag * g_mag_ex);
-  float wy_corr = gy - g_gyro_bias[1] + (w_a * g_config.kp * ey) + (g_mag_w * g_config.kp_mag * g_mag_ey);
-  float wz_corr = gz - g_gyro_bias[2] + (g_mag_w * g_config.kp_mag * g_mag_ez);
+  float wx_corr = gx - g_gyro_bias[0] + (w_a * g_config.kp * ex) + (mag_w * g_config.kp_mag * mag_ex);
+  float wy_corr = gy - g_gyro_bias[1] + (w_a * g_config.kp * ey) + (mag_w * g_config.kp_mag * mag_ey);
+  float wz_corr = gz - g_gyro_bias[2] + (mag_w * g_config.kp_mag * mag_ez);
 
   /* 4. Quaternion 1st-Order Kinematic Integration: q_dot = 0.5 * q (x) omega */
   float half_dt = 0.5f * dt;
@@ -295,11 +329,15 @@ void mahony_ahrs_update_imu(float gx, float gy, float gz,
   /* 5. Fast Normalization & Numerical Recovery Guard */
   if (quat_is_valid(&q_new)) {
     quat_normalize(&q_new);
+    chSysLock();
     g_q = q_new;
+    chSysUnlock();
     g_last_valid_q = q_new;
   } else {
     /* Recover from numerical singularity */
+    chSysLock();
     g_q = g_last_valid_q;
+    chSysUnlock();
     anomaly = true;
   }
 
@@ -312,9 +350,9 @@ void mahony_ahrs_update_imu(float gx, float gy, float gz,
   g_ahrs_state.pitch_deg = g_ahrs_state.euler.pitch * RAD_TO_DEG_F;
   g_ahrs_state.yaw_deg   = g_ahrs_state.euler.yaw * RAD_TO_DEG_F;
 
-  g_ahrs_state.rates_body[0] = gx - g_gyro_bias[0];
-  g_ahrs_state.rates_body[1] = gy - g_gyro_bias[1];
-  g_ahrs_state.rates_body[2] = gz - g_gyro_bias[2];
+  g_ahrs_state.rates_body[0] = isfinite(gx) ? (gx - g_gyro_bias[0]) : 0.0f;
+  g_ahrs_state.rates_body[1] = isfinite(gy) ? (gy - g_gyro_bias[1]) : 0.0f;
+  g_ahrs_state.rates_body[2] = isfinite(gz) ? (gz - g_gyro_bias[2]) : 0.0f;
 
   g_ahrs_state.rates_deg[0] = g_ahrs_state.rates_body[0] * RAD_TO_DEG_F;
   g_ahrs_state.rates_deg[1] = g_ahrs_state.rates_body[1] * RAD_TO_DEG_F;
@@ -334,97 +372,76 @@ void mahony_ahrs_update_imu(float gx, float gy, float gz,
 }
 
 bool mahony_ahrs_update_mag(float mx, float my, float mz) {
-  if (!g_initialized) {
+  if (!g_initialized || !isfinite(mx) || !isfinite(my) || !isfinite(mz)) {
     return false;
   }
 
   float m_sq = mx * mx + my * my + mz * mz;
   if (m_sq < 1e-4f) {
+    chSysLock();
     g_mag_w = 0.0f;
     g_mag_ex = 0.0f;
     g_mag_ey = 0.0f;
     g_mag_ez = 0.0f;
     g_mag_anomaly = false;
+    chSysUnlock();
     return false;
   }
 
-  float m_mag = sqrtf(m_sq);
-  float inv_m = 1.0f / m_mag;
-  float mx_n = mx * inv_m;
-  float my_n = my * inv_m;
-  float mz_n = mz * inv_m;
+  /* PX4 AttitudeEstimatorQ Method:
+   * 1. Rotate body mag vector to Earth NED using current quaternion (tilt-compensated). */
+  chSysLock();
+  quaternion_t q_snap = g_q;
+  chSysUnlock();
 
-  /* 1. Mag Anomaly Rejection:
-   * Gate field deviation from calibrated Earth magnetic field */
-  float b_ref = (g_config.mag_nominal_gauss > 0.01f) ? g_config.mag_nominal_gauss : 0.44f;
-  float delta_m = fabsf(m_mag - b_ref) / b_ref;
-  if (delta_m > g_config.mag_gate_norm) {
+  float R[3][3];
+  quat_to_dcm(&q_snap, R);
+
+  float hx = R[0][0] * mx + R[0][1] * my + R[0][2] * mz;
+  float hy = R[1][0] * mx + R[1][1] * my + R[1][2] * mz;
+
+  /* Reject degenerate vertical-only field */
+  if ((hx * hx + hy * hy) < 1e-4f) {
+    chSysLock();
     g_mag_anomaly = true;
     g_mag_w = 0.0f;
     g_mag_ex = 0.0f;
     g_mag_ey = 0.0f;
     g_mag_ez = 0.0f;
+    chSysUnlock();
     return false;
   }
 
-  /* Soft quadratic bell weight for magnetic confidence */
-  float mag_norm_ratio = delta_m / g_config.mag_gate_norm;
-  float w_mag_soft = 1.0f - (mag_norm_ratio * mag_norm_ratio);
-  g_mag_w = constrain_float(w_mag_soft, 0.0f, 1.0f);
+  /* 2. Direct horizontal heading error in Earth frame: mag_err = wrap_pi(atan2f(hy, hx) - decl)
+   * Immune to field norm differences (e.g. uncalibrated indoor bench) and 180 deg gimbal flip. */
+  float mag_err = wrap_pi(atan2f(hy, hx));
+
+  /* 3. Rotate Earth Z correction [0, 0, -mag_err] back to Body frame: R^T * [0, 0, -mag_err].
+   * Isolates Roll/Pitch completely from magnetic disturbances. */
+  uint32_t now_us = hrt_micros();
+  chSysLock();
+  g_mag_w = 1.0f;
   g_mag_anomaly = false;
-
-  /* 2. Rotate normalized body mag vector to Earth NED frame: h = R * m_n */
-  float R[3][3];
-  quat_to_dcm(&g_q, R);
-
-  float hx = R[0][0] * mx_n + R[0][1] * my_n + R[0][2] * mz_n;
-  float hy = R[1][0] * mx_n + R[1][1] * my_n + R[1][2] * mz_n;
-  float hz = R[2][0] * mx_n + R[2][1] * my_n + R[2][2] * mz_n;
-
-  /* 3. Reference magnetic vector in Earth NED: b = [sqrt(hx^2 + hy^2), 0, hz]
-   * Enforces magnetic dip angle projection, discarding horizontal magnetic declination error */
-  float bx_mag = sqrtf(hx * hx + hy * hy);
-  float bz_mag = hz;
-
-  /* 4. Transform reference vector back to Body frame: w = R^T * b */
-  float wx = R[0][0] * bx_mag + R[2][0] * bz_mag;
-  float wy = R[0][1] * bx_mag + R[2][1] * bz_mag;
-  float wz = R[0][2] * bx_mag + R[2][2] * bz_mag;
-
-  /* 5. 3D Cross Product Error in Body frame: e_raw = m_n x w */
-  float raw_ex = my_n * wz - mz_n * wy;
-  float raw_ey = mz_n * wx - mx_n * wz;
-  float raw_ez = mx_n * wy - my_n * wx;
-
-  /* 6. HEADING-ONLY PROJECTION:
-   * Predict body vertical axis (gravity reaction): v_up = [-R[2][0], -R[2][1], -R[2][2]]
-   * Direct projection onto v_up: e_yaw = e_raw . v_up
-   * e_mag = e_yaw * v_up
-   * This mathematically isolates Roll & Pitch from any magnetic distortion! */
-  float q0 = g_q.q0;
-  float q1 = g_q.q1;
-  float q2 = g_q.q2;
-  float q3 = g_q.q3;
-  float vx = 2.0f * (q0 * q2 - q1 * q3);
-  float vy = -2.0f * (q0 * q1 + q2 * q3);
-  float vz = 2.0f * (q1 * q1 + q2 * q2) - 1.0f;
-
-  float e_yaw = raw_ex * vx + raw_ey * vy + raw_ez * vz;
-  g_mag_ex = e_yaw * vx;
-  g_mag_ey = e_yaw * vy;
-  g_mag_ez = e_yaw * vz;
+  g_mag_ex = -mag_err * R[2][0];
+  g_mag_ey = -mag_err * R[2][1];
+  g_mag_ez = -mag_err * R[2][2];
+  g_mag_last_us = now_us;
+  chSysUnlock();
 
   return true;
 }
 
 void mahony_ahrs_update_yaw(float mag_heading_rad, float mag_weight, float dt) {
   (void)dt;
-  if (!g_initialized || mag_weight <= 0.0f) {
+  if (!g_initialized || mag_weight <= 0.0f || !isfinite(mag_heading_rad)) {
     return;
   }
 
   /* Compute current estimated heading */
+  chSysLock();
   float current_yaw = g_ahrs_state.euler.yaw;
+  chSysUnlock();
+
   float yaw_err = wrap_pi(mag_heading_rad - current_yaw);
 
   /* Project yaw error onto Earth Z-axis (NED Down) to only correct Heading */
@@ -436,11 +453,13 @@ void mahony_ahrs_update_yaw(float mag_heading_rad, float mag_weight, float dt) {
   dq.q2 = 0.0f;
   dq.q3 = sinf(half_dyaw);
 
+  chSysLock();
   seqlock_write_begin();
   quat_multiply(&g_q, &dq, &g_q);
   quat_normalize(&g_q);
   g_last_valid_q = g_q;
   seqlock_write_end();
+  chSysUnlock();
 }
 
 bool mahony_ahrs_get_state(ahrs_state_t *out) {
@@ -454,9 +473,9 @@ bool mahony_ahrs_get_state(ahrs_state_t *out) {
     if (s1 & 1) {
       continue; /* Writer is currently active */
     }
-    __asm volatile ("dmb" ::: "memory");
+    ahrs_dmb();
     *out = g_ahrs_state;
-    __asm volatile ("dmb" ::: "memory");
+    ahrs_dmb();
     uint32_t s2 = g_seqlock;
     if (s1 == s2) {
       return true; /* Consistent atomic snapshot */

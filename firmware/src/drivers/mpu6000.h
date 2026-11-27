@@ -144,9 +144,23 @@ msg_t mpu6000_read(mpu6000_data_t *data);
 /**
  * @brief  Calibrates gyroscope zero-rate offset while the board is held stationary.
  * @param  num_samples Number of samples to average (typically 500).
- * @return MSG_OK on success.
+ * @return MSG_OK on success, MSG_TIMEOUT if movement detected, MSG_RESET on SPI fault.
  */
 msg_t mpu6000_calibrate_gyro(uint16_t num_samples);
+
+/**
+ * @brief  Sets/gets gyroscope zero-rate bias offsets (deg/s) and checks calibration state.
+ */
+void mpu6000_set_gyro_calib(const float bias_dps[3]);
+void mpu6000_get_gyro_calib(float bias_dps[3]);
+bool mpu6000_is_gyro_calibrated(void);
+
+/**
+ * @brief  Updates accelerometer bias (m/s^2) and scale factors dynamically.
+ * @param  bias  Array of 3 zero-g offsets [X, Y, Z] in m/s^2.
+ * @param  scale Array of 3 scale multipliers [X, Y, Z] (default 1.0f).
+ */
+void mpu6000_set_accel_calib(const float bias[3], const float scale[3]);
 
 /**
  * @brief  Spawns the dedicated high-priority IMU sampling thread running at 1000 Hz.

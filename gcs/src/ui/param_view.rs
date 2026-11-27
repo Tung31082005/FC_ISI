@@ -7,15 +7,17 @@ pub fn render_param_view(
     param_mgr: &mut ParamManager,
     tx_cmd: &Sender<String>,
 ) {
-    ui.horizontal(|ui| {
+    ui.horizontal_top(|ui| {
         // --- 1. LEFT CATEGORY SIDEBAR (Width: 210px) ---
-        Frame::default()
-            .fill(Color32::from_rgb(0x0C, 0x12, 0x1E))
-            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x1E, 0x29, 0x3B)))
-            .inner_margin(8.0_f32)
-            .show(ui, |ui| {
-                ui.set_width(200.0_f32);
-                ui.set_min_height(ui.available_height());
+        ui.vertical(|ui| {
+            ui.set_width(216.0_f32);
+            Frame::default()
+                .fill(Color32::from_rgb(0x0C, 0x12, 0x1E))
+                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x1E, 0x29, 0x3B)))
+                .inner_margin(8.0_f32)
+                .show(ui, |ui| {
+                    ui.set_width(200.0_f32);
+                    ui.set_min_height(ui.available_height());
 
                 ui.add_space(4.0_f32);
                 ui.label(
@@ -97,6 +99,7 @@ pub fn render_param_view(
                         );
                     });
             });
+        });
 
         ui.add_space(6.0_f32);
 

@@ -269,9 +269,35 @@ impl ParamManager {
             "External magnetometer Hard-Iron bias offset on Z axis.", "Gauss", vec![]
         ));
 
-        // 26: Circuit Breaker (PX4 Standard)
+        // 26..31: Accelerometer Calibration
         p.push(ParamItem::new(
-            26, "CBRK_IO_SAFETY", 22027.0, 0.0, 22027.0, ParamCategory::Safety,
+            26, "CAL_ACC0_XOFF", 0.000, -5.00, 5.00, ParamCategory::Sensors,
+            "Accelerometer X-axis zero-g offset bias.", "m/s^2", vec![]
+        ));
+        p.push(ParamItem::new(
+            27, "CAL_ACC0_YOFF", 0.000, -5.00, 5.00, ParamCategory::Sensors,
+            "Accelerometer Y-axis zero-g offset bias.", "m/s^2", vec![]
+        ));
+        p.push(ParamItem::new(
+            28, "CAL_ACC0_ZOFF", 0.000, -5.00, 5.00, ParamCategory::Sensors,
+            "Accelerometer Z-axis zero-g offset bias.", "m/s^2", vec![]
+        ));
+        p.push(ParamItem::new(
+            29, "CAL_ACC0_XSCALE", 1.000, 0.80, 1.20, ParamCategory::Sensors,
+            "Accelerometer X-axis scale factor multiplier.", "scale", vec![]
+        ));
+        p.push(ParamItem::new(
+            30, "CAL_ACC0_YSCALE", 1.000, 0.80, 1.20, ParamCategory::Sensors,
+            "Accelerometer Y-axis scale factor multiplier.", "scale", vec![]
+        ));
+        p.push(ParamItem::new(
+            31, "CAL_ACC0_ZSCALE", 1.000, 0.80, 1.20, ParamCategory::Sensors,
+            "Accelerometer Z-axis scale factor multiplier.", "scale", vec![]
+        ));
+
+        // 32: Circuit Breaker (PX4 Standard)
+        p.push(ParamItem::new(
+            32, "CBRK_IO_SAFETY", 22027.0, 0.0, 22027.0, ParamCategory::Safety,
             "PX4 Circuit breaker: 22027 disables physical IO safety button requirement for bench testing.", "enum",
             vec![
                 (22027.0, "22027: Bypassed / Disabled Button Requirement"),
@@ -279,9 +305,9 @@ impl ParamManager {
             ]
         ));
 
-        // 27..31: RC Channel Mapping (PX4 Standard 1..16, 0=Disabled)
+        // 33..37: RC Channel Mapping (PX4 Standard 1..16, 0=Disabled)
         p.push(ParamItem::new(
-            27, "RC_MAP_ARM_SW", 5.0, 0.0, 16.0, ParamCategory::Radio,
+            33, "RC_MAP_ARM_SW", 5.0, 0.0, 16.0, ParamCategory::Radio,
             "RC channel mapped to ARM / DISARM toggle switch (1-based, 0=Disabled).", "chan",
             vec![
                 (0.0, "0: Disabled"),
@@ -294,7 +320,7 @@ impl ParamManager {
             ]
         ));
         p.push(ParamItem::new(
-            28, "RC_MAP_MODE_SW", 6.0, 0.0, 16.0, ParamCategory::Radio,
+            34, "RC_MAP_MODE_SW", 6.0, 0.0, 16.0, ParamCategory::Radio,
             "RC channel mapped to FLIGHT MODE 3-position switch.", "chan",
             vec![
                 (0.0, "0: Disabled"),
@@ -307,7 +333,7 @@ impl ParamManager {
             ]
         ));
         p.push(ParamItem::new(
-            29, "RC_MAP_RTL_SW", 7.0, 0.0, 16.0, ParamCategory::Radio,
+            35, "RC_MAP_RTL_SW", 7.0, 0.0, 16.0, ParamCategory::Radio,
             "RC channel mapped to RETURN TO HOME (RTL) switch.", "chan",
             vec![
                 (0.0, "0: Disabled"),
@@ -320,7 +346,7 @@ impl ParamManager {
             ]
         ));
         p.push(ParamItem::new(
-            30, "RC_MAP_KILL_SW", 8.0, 0.0, 16.0, ParamCategory::Radio,
+            36, "RC_MAP_KILL_SW", 8.0, 0.0, 16.0, ParamCategory::Radio,
             "RC channel mapped to EMERGENCY STOP (KILL) switch.", "chan",
             vec![
                 (0.0, "0: Disabled"),
@@ -333,7 +359,7 @@ impl ParamManager {
             ]
         ));
         p.push(ParamItem::new(
-            31, "RC_MAP_BEEP_SW", 9.0, 0.0, 16.0, ParamCategory::Radio,
+            37, "RC_MAP_BEEP_SW", 9.0, 0.0, 16.0, ParamCategory::Radio,
             "RC channel mapped to BEEPER alarm button.", "chan",
             vec![
                 (0.0, "0: Disabled"),
@@ -344,6 +370,20 @@ impl ParamManager {
                 (9.0, "CH9 (Default Beeper)"),
                 (10.0, "CH10"),
             ]
+        ));
+
+        // 38..40: Gyroscope Calibration (deg/s)
+        p.push(ParamItem::new(
+            38, "CAL_GYRO0_XOFF", 0.000, -20.00, 20.00, ParamCategory::Sensors,
+            "Gyroscope X-axis zero-rate bias offset.", "deg/s", vec![]
+        ));
+        p.push(ParamItem::new(
+            39, "CAL_GYRO0_YOFF", 0.000, -20.00, 20.00, ParamCategory::Sensors,
+            "Gyroscope Y-axis zero-rate bias offset.", "deg/s", vec![]
+        ));
+        p.push(ParamItem::new(
+            40, "CAL_GYRO0_ZOFF", 0.000, -20.00, 20.00, ParamCategory::Sensors,
+            "Gyroscope Z-axis zero-rate bias offset.", "deg/s", vec![]
         ));
     }
 
@@ -448,8 +488,8 @@ mod tests {
     #[test]
     fn test_param_default_catalog_initialization() {
         let mgr = ParamManager::new();
-        assert_eq!(mgr.params.len(), 32);
-        assert_eq!(mgr.category_count(ParamCategory::Sensors), 7);
+        assert_eq!(mgr.params.len(), 41);
+        assert_eq!(mgr.category_count(ParamCategory::Sensors), 16);
         assert_eq!(mgr.category_count(ParamCategory::Attitude), 4);
         assert_eq!(mgr.category_count(ParamCategory::Rate), 12);
         assert_eq!(mgr.category_count(ParamCategory::Safety), 4);
@@ -481,7 +521,7 @@ mod tests {
         let mut mgr = ParamManager::new();
         mgr.selected_category = ParamCategory::Sensors;
         let sensor_indices = mgr.get_filtered_params();
-        assert_eq!(sensor_indices.len(), 7);
+        assert_eq!(sensor_indices.len(), 16);
 
         mgr.search_query = "ROT".to_string();
         let rot_indices = mgr.get_filtered_params();

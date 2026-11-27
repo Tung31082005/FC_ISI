@@ -97,6 +97,11 @@ void hmc5883l_set_offsets(float x_off, float y_off, float z_off);
  */
 void hmc5883l_get_offsets(float *x_off, float *y_off, float *z_off);
 
+/**
+ * @brief Set physical mounting rotation (0=NONE, 1=ROLL_180, 2=ROLL_180_YAW_90, 3=YAW_90, 4=YAW_180, 5=YAW_270).
+ */
+void hmc5883l_set_rotation(uint8_t rot);
+
 #ifdef __cplusplus
 }
 #endif

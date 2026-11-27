@@ -4,6 +4,7 @@
  */
 
 #include "cli.h"
+#include "mpu6000.h"
 #include "sdcard.h"
 #include "logger.h"
 #include "param_mgr.h"
@@ -73,7 +74,7 @@ static float parse_float(const char *s) {
   return val;
 }
 
-#define CLI_BUFFER_SIZE     64
+#define CLI_BUFFER_SIZE     128
 
 static char     cmd_buf[CLI_BUFFER_SIZE];
 static uint8_t  cmd_idx = 0;
@@ -137,6 +138,7 @@ static void print_help(BaseSequentialStream *chp) {
   chprintf(chp, "  alt                   : Display live altitude, climb rate & estimated bias\r\n");
   chprintf(chp, "  pos_test              : Benchmark 6-state Horizontal Position Filter & WGS84\r\n");
   chprintf(chp, "  safety_test           : Test dynamic crash debounce, acrobatic shield & clipping\r\n");
+  chprintf(chp, "  sys_diag / threads    : Dump all RTOS threads, CPU%%, stack free & subsystem health\r\n");
   chprintf(chp, "  pos                   : Display live local NED position & ground velocity\r\n");
   chprintf(chp, "  pid_test              : Benchmark Aviation PID controller FPU cycles & anti-windup\r\n");
   chprintf(chp, "  rate_test             : Benchmark 3-axis Rate Controller @ 1000Hz (Roll, Pitch, Yaw)\r\n");
@@ -187,6 +189,12 @@ static void cmd_log_list(BaseSequentialStream *chp) {
                (unsigned int)(cli_fno.fsize / 1024));
       count++;
       total_bytes += cli_fno.fsize;
+    }
+    if ((i % 50U) == 0U) {
+#if defined(HAL_USE_WDG) && (HAL_USE_WDG == TRUE)
+      wdgReset(&WDGD1);
+#endif
+      chThdSleepMilliseconds(1);
     }
   }
 
@@ -258,11 +266,16 @@ static void cmd_log_dump(BaseSequentialStream *chp, const char *arg) {
   /* Stream file blocks over USB CDC */
   UINT bytes_read = 0;
   while (true) {
+#if defined(HAL_USE_WDG) && (HAL_USE_WDG == TRUE)
+    wdgReset(&WDGD1);
+#endif
     fr = f_read(&f, dump_sector, sizeof(dump_sector), &bytes_read);
     if (fr != FR_OK || bytes_read == 0) {
       break;
     }
-    chnWriteTimeout(&SDU1, dump_sector, bytes_read, TIME_MS2I(200));
+    if (chnWriteTimeout(&SDU1, dump_sector, bytes_read, TIME_MS2I(200)) < bytes_read) {
+      break;
+    }
   }
 
   f_close(&f);
@@ -287,6 +300,29 @@ static void cmd_log_delete(BaseSequentialStream *chp, const char *arg) {
 
   char full_path[48];
   normalize_log_path(arg, full_path, sizeof(full_path));
+
+  logger_stats_t stats;
+  logger_get_stats(&stats);
+  if (stats.is_logging) {
+    /* Case-insensitive FAT path comparison against active log file */
+    const char *p1 = full_path;
+    const char *p2 = stats.file_path;
+    bool same = true;
+    while (*p1 != '\0' || *p2 != '\0') {
+      char c1 = (*p1 >= 'a' && *p1 <= 'z') ? (char)(*p1 - 32) : *p1;
+      char c2 = (*p2 >= 'a' && *p2 <= 'z') ? (char)(*p2 - 32) : *p2;
+      if (c1 != c2) {
+        same = false;
+        break;
+      }
+      p1++;
+      p2++;
+    }
+    if (same) {
+      chprintf(chp, "[ERROR] Cannot delete active log file: %s\r\n", stats.file_path);
+      return;
+    }
+  }
 
   FRESULT fr = f_unlink(full_path);
   if (fr == FR_OK) {
@@ -315,6 +351,10 @@ static void cmd_param_list(BaseSequentialStream *chp) {
       /* Machine-parseable line for Aero-Rust GCS */
       chprintf(chp, "[PARAM_VAL] %d %s %.4f %.4f %.4f %.4f\r\n",
                i, entry->name, entry->val, entry->default_val, entry->min_val, entry->max_val);
+    }
+    /* Yield 2ms every 6 parameters to give USB CDC buffer queue time to transmit */
+    if ((i % 6) == 5) {
+      chThdSleepMilliseconds(2);
     }
   }
   chprintf(chp, "=====================================================================\r\n\r\n");
@@ -380,6 +420,36 @@ static void cmd_param_set(BaseSequentialStream *chp, const char *arg) {
 
   if (id >= 0 && id < PARAM_COUNT) {
     if (param_set((param_id_t)id, val)) {
+      if (id >= PARAM_CAL_ACC0_XOFF && id <= PARAM_CAL_ACC0_ZSCALE) {
+        const float acc_bias[3] = {
+          param_get(PARAM_CAL_ACC0_XOFF),
+          param_get(PARAM_CAL_ACC0_YOFF),
+          param_get(PARAM_CAL_ACC0_ZOFF)
+        };
+        const float acc_scale[3] = {
+          param_get(PARAM_CAL_ACC0_XSCALE),
+          param_get(PARAM_CAL_ACC0_YSCALE),
+          param_get(PARAM_CAL_ACC0_ZSCALE)
+        };
+        mpu6000_set_accel_calib(acc_bias, acc_scale);
+      } else if (id == PARAM_CAL_MAG_ROT) {
+        hmc5883l_set_rotation((uint8_t)param_get(PARAM_CAL_MAG_ROT));
+      } else if (id >= PARAM_CAL_MAG0_XOFF && id <= PARAM_CAL_MAG0_ZOFF) {
+        float mx_off = param_get(PARAM_CAL_MAG0_XOFF);
+        float my_off = param_get(PARAM_CAL_MAG0_YOFF);
+        float mz_off = param_get(PARAM_CAL_MAG0_ZOFF);
+        hmc5883l_set_offsets(mx_off, my_off, mz_off);
+        ist8310_set_offsets(mx_off, my_off, mz_off);
+      } else if (id >= PARAM_MC_ROLLRATE_P && id <= PARAM_MC_MAX_ANGLE_DEG) {
+        flight_controller_sync_params();
+      } else if (id >= PARAM_CAL_GYRO0_XOFF && id <= PARAM_CAL_GYRO0_ZOFF) {
+        const float gb[3] = {
+          param_get(PARAM_CAL_GYRO0_XOFF),
+          param_get(PARAM_CAL_GYRO0_YOFF),
+          param_get(PARAM_CAL_GYRO0_ZOFF)
+        };
+        mpu6000_set_gyro_calib(gb);
+      }
       const param_entry_t *entry = param_get_entry((param_id_t)id);
       chprintf(chp, "[OK] Parameter [%02d] %s updated to %.4f (RAM). Run 'param_save' to write FRAM.\r\n",
                id, entry->name, entry->val);
@@ -406,6 +476,83 @@ static void cmd_param_reset(BaseSequentialStream *chp) {
     chprintf(chp, "[OK] All flight parameters reset to factory defaults and saved to FRAM!\r\n");
   } else {
     chprintf(chp, "[ERROR] Failed to reset flight parameters to defaults!\r\n");
+  }
+}
+
+static void cmd_act_list(BaseSequentialStream *chp) {
+  param_actuator_t *act = param_get_actuator();
+  chprintf(chp, "[ACT_FRAME] %u\r\n", (unsigned)act->airframe);
+  for (int i = 0; i < 8; i++) {
+    chprintf(chp, "[ACT_PIN] M %d %u %u %u %u %u\r\n", i,
+             (unsigned)act->main_pins[i].func,
+             (unsigned)act->main_pins[i].min_us,
+             (unsigned)act->main_pins[i].max_us,
+             (unsigned)act->main_pins[i].disarm_us,
+             (unsigned)act->main_pins[i].reversed);
+  }
+  for (int i = 0; i < 6; i++) {
+    chprintf(chp, "[ACT_PIN] A %d %u %u %u %u %u\r\n", i,
+             (unsigned)act->aux_pins[i].func,
+             (unsigned)act->aux_pins[i].min_us,
+             (unsigned)act->aux_pins[i].max_us,
+             (unsigned)act->aux_pins[i].disarm_us,
+             (unsigned)act->aux_pins[i].reversed);
+  }
+  chprintf(chp, "[ACT_SYNC_DONE]\r\n");
+}
+
+static void cmd_act_frame(BaseSequentialStream *chp, const char *arg) {
+  if (arg == NULL || *arg == '\0') {
+    return;
+  }
+  int frame = parse_int(arg);
+  if (frame >= 0 && frame <= 4) {
+    param_actuator_t *act = param_get_actuator();
+    act->airframe = (uint8_t)frame;
+    chprintf(chp, "[ACT_OK] Airframe=%d\r\n", frame);
+  }
+}
+
+static void cmd_act_pin(BaseSequentialStream *chp, const char *arg) {
+  if (arg == NULL || *arg == '\0') {
+    return;
+  }
+  while (*arg == ' ' || *arg == '\t') arg++;
+  char bank = *arg;
+  if (bank != 'M' && bank != 'm' && bank != 'A' && bank != 'a') {
+    return;
+  }
+  arg++;
+  int vals[6] = {0};
+  for (int k = 0; k < 6; k++) {
+    while (*arg == ' ' || *arg == '\t') arg++;
+    if (*arg == '\0') return;
+    vals[k] = parse_int(arg);
+    while (*arg != '\0' && *arg != ' ' && *arg != '\t') arg++;
+  }
+  int idx = vals[0];
+  param_actuator_t *act = param_get_actuator();
+  param_pin_cfg_t *pin = NULL;
+  if ((bank == 'M' || bank == 'm') && idx >= 0 && idx < 8) {
+    pin = &act->main_pins[idx];
+  } else if ((bank == 'A' || bank == 'a') && idx >= 0 && idx < 6) {
+    pin = &act->aux_pins[idx];
+  }
+  if (pin != NULL) {
+    pin->func      = (uint8_t)((vals[1] >= 0 && vals[1] <= 22) ? vals[1] : 0);
+    pin->min_us    = (uint16_t)((vals[2] >= 800 && vals[2] <= 2200) ? vals[2] : 1000);
+    pin->max_us    = (uint16_t)((vals[3] >= 800 && vals[3] <= 2200) ? vals[3] : 2000);
+    pin->disarm_us = (uint16_t)((vals[4] >= 800 && vals[4] <= 2200) ? vals[4] : 900);
+    pin->reversed  = (uint8_t)(vals[5] ? 1 : 0);
+    chprintf(chp, "[ACT_OK] %c%d func=%u\r\n", bank, idx, (unsigned)pin->func);
+  }
+}
+
+static void cmd_act_save(BaseSequentialStream *chp) {
+  if (param_save_actuator(param_get_actuator())) {
+    chprintf(chp, "[ACT_SAVED] Actuator configuration saved to FRAM Sector 1!\r\n");
+  } else {
+    chprintf(chp, "[ERROR] Failed to save actuator configuration to FRAM!\r\n");
   }
 }
 
@@ -507,9 +654,10 @@ static void cmd_aux_test(BaseSequentialStream *chp, const char *arg) {
   }
 
   /* Non-blocking pulse output: zero sleep in main loop! */
+  flight_controller_set_bench_override(pulse > 900);
   pwm_aux_set_pulse((uint8_t)ch, pulse);
   aux_test_timers[ch - 1].start_time = chVTGetSystemTime();
-  aux_test_timers[ch - 1].active = true;
+  aux_test_timers[ch - 1].active = (pulse > 900);
 
   chprintf(chp, "[AUX TEST] Setting AUX%d to %u us (%.1f%% throttle) for 3 seconds (non-blocking)...\r\n",
            ch, (unsigned int)pulse, throttle * 100.0f);
@@ -552,6 +700,7 @@ static void cmd_aux_set(BaseSequentialStream *chp, const char *arg) {
 
   /* Cancel any active test timer on this channel */
   aux_test_timers[ch - 1].active = false;
+  flight_controller_set_bench_override(pulse > 900);
   pwm_aux_set_pulse((uint8_t)ch, pulse);
   chprintf(chp, "[AUX SET] AUX%d set to %u us (%.1f%% throttle)\r\n",
            ch, (unsigned int)pulse, throttle * 100.0f);
@@ -690,7 +839,8 @@ static void cmd_esc_cal(BaseSequentialStream *chp, const char *arg) {
   }
 
   if (strcasecmp(arg, "max") == 0 || strcasecmp(arg, "high") == 0 || strcasecmp(arg, "start") == 0) {
-    /* 1. Force safety off and arm outputs */
+    /* 1. Enable bench override so 1000Hz fast loop does not overwrite AUX 1-4 to 900us */
+    flight_controller_set_bench_override(true);
     px4io_force_safety_off();
     px4io_arm();
 
@@ -727,11 +877,12 @@ static void cmd_esc_cal(BaseSequentialStream *chp, const char *arg) {
     chprintf(chp, "[ESC CAL] ESCs should emit confirmation beeps indicating endpoints calibrated.\r\n");
     chprintf(chp, "[ESC CAL] Run 'esc_cal stop' to lock outputs to 900 us.\r\n");
   } else if (strcasecmp(arg, "stop") == 0 || strcasecmp(arg, "disarm") == 0 || strcasecmp(arg, "cancel") == 0) {
-    /* Set all channels to 900 us and lock safety */
+    /* Set all channels to 900 us, clear bench override, and lock safety */
     for (uint8_t ch = 1; ch <= 8; ch++) {
       px4io_set_channel(ch, 900);
     }
     pwm_aux_disarm_all();
+    flight_controller_set_bench_override(false);
     px4io_force_safety_on();
 
     buzzer_play_tune(BUZZER_TUNE_DISARMED);
@@ -739,6 +890,7 @@ static void cmd_esc_cal(BaseSequentialStream *chp, const char *arg) {
     chprintf(chp, "[ESC CAL] Calibration complete / cancelled. Outputs clamped to 900 us, safety locked.\r\n");
   } else if (strcasecmp(arg, "auto") == 0) {
     /* Automated routine */
+    flight_controller_set_bench_override(true);
     px4io_force_safety_off();
     px4io_arm();
     for (uint8_t ch = 1; ch <= 8; ch++) px4io_set_channel(ch, 2000);
@@ -746,17 +898,28 @@ static void cmd_esc_cal(BaseSequentialStream *chp, const char *arg) {
     buzzer_play_tune(BUZZER_TUNE_STARTUP);
 
     chprintf(chp, "[ESC CAL] [AUTO] Phase 1: High endpoint 2000 us set. Connect battery within 8 seconds...\r\n");
-    chThdSleepMilliseconds(8000);
+    for (int i = 0; i < 80; i++) {
+#if HAL_USE_WDG == TRUE
+      wdgReset(&WDGD1);
+#endif
+      chThdSleepMilliseconds(100);
+    }
 
     chprintf(chp, "[ESC CAL] [AUTO] Phase 2: Setting low endpoint 1000 us...\r\n");
     for (uint8_t ch = 1; ch <= 8; ch++) px4io_set_channel(ch, 1000);
     for (uint8_t ch = 1; ch <= 6; ch++) pwm_aux_set_pulse(ch, 1000);
     buzzer_play_tune(BUZZER_TUNE_READY);
-    chThdSleepMilliseconds(3000);
+    for (int i = 0; i < 30; i++) {
+#if HAL_USE_WDG == TRUE
+      wdgReset(&WDGD1);
+#endif
+      chThdSleepMilliseconds(100);
+    }
 
     chprintf(chp, "[ESC CAL] [AUTO] Phase 3: Finishing calibration, disarming to 900 us...\r\n");
     for (uint8_t ch = 1; ch <= 8; ch++) px4io_set_channel(ch, 900);
     pwm_aux_disarm_all();
+    flight_controller_set_bench_override(false);
     px4io_force_safety_on();
     buzzer_play_tune(BUZZER_TUNE_DISARMED);
     chprintf(chp, "[ESC CAL] [AUTO] Finished! All ESCs successfully calibrated.\r\n");
@@ -819,6 +982,36 @@ static void cmd_telem_baud(BaseSequentialStream *chp, const char *arg) {
     chprintf(chp, "[TELEM%d] Baud rate updated to %d bps\r\n", port, baud);
   } else {
     chprintf(chp, "[ERROR] Failed to set baud rate for TELEM%d\r\n", port);
+  }
+}
+
+static void cmd_cal_gyro(BaseSequentialStream *chp) {
+  if (safety_is_armed()) {
+    chprintf(chp, "[CAL_GYRO] FAIL: Disarm aircraft before calibrating gyro.\r\n");
+    return;
+  }
+  chprintf(chp, "[CAL_GYRO] Sampling 750 points (~1.5s) — Hold aircraft completely still...\r\n");
+  msg_t st = mpu6000_calibrate_gyro(750);
+  if (st == MSG_OK) {
+    float gb[3] = {0.0f, 0.0f, 0.0f};
+    mpu6000_get_gyro_calib(gb);
+    param_set(PARAM_CAL_GYRO0_XOFF, gb[0]);
+    param_set(PARAM_CAL_GYRO0_YOFF, gb[1]);
+    param_set(PARAM_CAL_GYRO0_ZOFF, gb[2]);
+    param_save_all();
+    chprintf(chp, "[CAL_GYRO] OK bias=[%+.4f, %+.4f, %+.4f] dps (Saved to FRAM)\r\n",
+             gb[0], gb[1], gb[2]);
+    for (int id = PARAM_CAL_GYRO0_XOFF; id <= PARAM_CAL_GYRO0_ZOFF; id++) {
+      const param_entry_t *e = param_get_entry((param_id_t)id);
+      if (e != NULL) {
+        chprintf(chp, "[PARAM_VAL] %d %s %.4f %.4f %.4f %.4f\r\n",
+                 id, e->name, e->val, e->default_val, e->min_val, e->max_val);
+      }
+    }
+  } else if (st == MSG_TIMEOUT) {
+    chprintf(chp, "[CAL_GYRO] FAIL: Movement detected! Hold board completely still and retry.\r\n");
+  } else {
+    chprintf(chp, "[CAL_GYRO] FAIL: IMU SPI read error.\r\n");
   }
 }
 
@@ -1926,8 +2119,149 @@ static void cmd_safety_test(BaseSequentialStream *chp) {
   chprintf(chp, "======================================================================\r\n\r\n");
 }
 
+/*
+ * Non-blocking BaseSequentialStream implementation for CLI commands.
+ * Bound to 10ms-25ms timeouts to strictly guarantee the main flight loop never freezes
+ * even when USB host drops packets or Windows usbser.sys driver stalls.
+ */
+static size_t cli_stream_write(void *instance, const uint8_t *bp, size_t n) {
+  (void)instance;
+  if (SDU1.config == NULL || SDU1.config->usbp == NULL ||
+      SDU1.config->usbp->state != USB_ACTIVE) {
+    return 0;
+  }
+  return obqWriteTimeout(&SDU1.obqueue, bp, n, TIME_MS2I(25));
+}
+
+static size_t cli_stream_read(void *instance, uint8_t *bp, size_t n) {
+  (void)instance;
+  return chnReadTimeout(&SDU1, bp, n, TIME_IMMEDIATE);
+}
+
+static msg_t cli_stream_put(void *instance, uint8_t b) {
+  (void)instance;
+  if (SDU1.config == NULL || SDU1.config->usbp == NULL ||
+      SDU1.config->usbp->state != USB_ACTIVE) {
+    return MSG_RESET;
+  }
+  return obqPutTimeout(&SDU1.obqueue, b, TIME_MS2I(10));
+}
+
+static msg_t cli_stream_get(void *instance) {
+  (void)instance;
+  return chnGetTimeout(&SDU1, TIME_IMMEDIATE);
+}
+
+static const struct BaseSequentialStreamVMT cli_stream_vmt = {
+  0,
+  cli_stream_write,
+  cli_stream_read,
+  cli_stream_put,
+  cli_stream_get
+};
+
+static BaseSequentialStream cli_stream = {
+  &cli_stream_vmt
+};
+
+static void cmd_sys_diag(BaseSequentialStream *chp) {
+  uint64_t up_ms = hrt_micros64() / 1000ULL;
+  chprintf(chp, "\r\n================ Pixhawk System & RTOS Diagnostics ================\r\n");
+  chprintf(chp, "  Uptime        : %u.%03u s\r\n",
+           (unsigned int)(up_ms / 1000ULL), (unsigned int)(up_ms % 1000ULL));
+
+#if (defined(__arm__) || defined(__thumb__)) && (CH_CFG_USE_REGISTRY == TRUE)
+  static const char * const states[] = {CH_STATE_NAMES};
+  uint32_t total_ticks = 0;
+  thread_t *tp = chRegFirstThread();
+  while (tp != NULL) {
+#if CH_DBG_THREADS_PROFILING == TRUE
+    total_ticks += (uint32_t)tp->time;
+#endif
+    tp = chRegNextThread(tp);
+  }
+  if (total_ticks == 0U) total_ticks = 1U;
+
+  chprintf(chp, "  Core Free RAM : %u bytes\r\n", (unsigned int)chCoreGetStatusX());
+  chprintf(chp, "  %-16s %-4s %-10s %-10s %-10s %-6s\r\n",
+           "Thread", "Prio", "State", "StackFree", "Ticks", "CPU%%");
+  chprintf(chp, "  ----------------------------------------------------------------\r\n");
+
+  tp = chRegFirstThread();
+  while (tp != NULL) {
+    const char *tname = (tp->name != NULL) ? tp->name : "noname";
+    const char *st_name = (tp->state < (tstate_t)(sizeof(states) / sizeof(states[0])))
+                              ? states[tp->state] : "?";
+    uint32_t free_b = 0;
+#if (CH_DBG_ENABLE_STACK_CHECK == TRUE) && (CH_DBG_FILL_THREADS == TRUE)
+    if (tp->wabase != NULL) {
+      const uint8_t *p = (const uint8_t *)tp->wabase;
+      while (free_b < 8192U && p[free_b] == CH_DBG_STACK_FILL_VALUE) {
+        free_b++;
+      }
+    }
+#endif
+    uint32_t t_ticks = 0;
+#if CH_DBG_THREADS_PROFILING == TRUE
+    t_ticks = (uint32_t)tp->time;
+#endif
+    uint32_t cpu_x10 = (uint32_t)(((uint64_t)t_ticks * 1000ULL) / total_ticks);
+    chprintf(chp, "  %-16s %-4u %-10s %5u B    %-10u %2u.%1u%%\r\n",
+             tname,
+             (unsigned int)tp->hdr.pqueue.prio,
+             st_name,
+             (unsigned int)free_b,
+             (unsigned int)t_ticks,
+             (unsigned int)(cpu_x10 / 10U),
+             (unsigned int)(cpu_x10 % 10U));
+    tp = chRegNextThread(tp);
+  }
+#else
+  chprintf(chp, "  [Host-SIL] RTOS thread registry not active on PC simulation.\r\n");
+#endif
+
+  mpu6000_health_t mpu_h;
+  mpu6000_get_health(&mpu_h);
+  px4io_status_t io;
+  px4io_get_status(&io);
+  rc_input_data_t rc;
+  rc_input_get_data(&rc);
+  safety_status_t saf;
+  safety_get_status(&saf);
+  battery_data_t bat;
+  battery_get_data(&bat);
+  flight_controller_status_t fc;
+  flight_controller_get_status(&fc);
+
+  chprintf(chp, "  ----------------------------------------------------------------\r\n");
+  chprintf(chp, "  MPU6000  : %s | Samples=%u\r\n",
+           mpu_h.is_healthy ? "OK" : "FAULT", (unsigned int)mpu6000_get_sample_count());
+  chprintf(chp, "  PX4IO    : %s | %uHz | Errors=%u | Vservo=%u.%03uV | RC_OK=%s\r\n",
+           io.online ? "ONLINE" : "OFFLINE", (unsigned int)io.rate_hz,
+           (unsigned int)io.num_errors,
+           (unsigned int)(io.vservo_mv / 1000U), (unsigned int)(io.vservo_mv % 1000U),
+           io.rc_ok ? "YES" : "NO");
+  chprintf(chp, "  RC Input : %s | Proto=%s | Frames=%u/%u | Ch=%u\r\n",
+           rc_input_get_status_name(rc.status),
+           rc_input_get_protocol_name(rc.protocol),
+           (unsigned int)rc.frame_count, (unsigned int)rc.lost_frame_count,
+           (unsigned int)rc.channel_count);
+  chprintf(chp, "  Battery  : %.2fV (%.2fA, %uS, 5V_Rail=%.2fV)\r\n",
+           (double)bat.voltage_v, (double)bat.current_a,
+           (unsigned int)bat.cell_count, (double)bat.vdd_5v);
+  chprintf(chp, "  Safety   : %s | Armed=%s | PreArm=%s | CrashDeb=%ums\r\n",
+           safety_get_state_name(saf.state), saf.is_armed ? "YES" : "NO",
+           safety_get_prearm_error_name(saf.last_prearm_error),
+           (unsigned int)saf.crash_debounce_ms);
+  chprintf(chp, "  Control  : Mode=%u | InAir=%s | Thrust=%.2f | PWM=[%u,%u,%u,%u]\r\n",
+           (unsigned int)fc.mode, fc.in_air ? "YES" : "NO", (double)fc.target_thrust,
+           (unsigned int)fc.motor_pwm[0], (unsigned int)fc.motor_pwm[1],
+           (unsigned int)fc.motor_pwm[2], (unsigned int)fc.motor_pwm[3]);
+  chprintf(chp, "===================================================================\r\n\r\n");
+}
+
 static void execute_command(char *cmd) {
-  BaseSequentialStream *chp = (BaseSequentialStream *)&SDU1;
+  BaseSequentialStream *chp = &cli_stream;
 
   /* Trim leading spaces */
   while (*cmd == ' ' || *cmd == '\t') cmd++;
@@ -1966,6 +2300,14 @@ static void execute_command(char *cmd) {
     cmd_param_save(chp);
   } else if (strcasecmp(cmd, "param_reset") == 0) {
     cmd_param_reset(chp);
+  } else if (strcasecmp(cmd, "act_list") == 0) {
+    cmd_act_list(chp);
+  } else if (strcasecmp(cmd, "act_frame") == 0) {
+    cmd_act_frame(chp, arg);
+  } else if (strcasecmp(cmd, "act_pin") == 0) {
+    cmd_act_pin(chp, arg);
+  } else if (strcasecmp(cmd, "act_save") == 0) {
+    cmd_act_save(chp);
   } else if (strcasecmp(cmd, "io_info") == 0 || strcasecmp(cmd, "io") == 0) {
     cmd_io_info(chp);
   } else if (strcasecmp(cmd, "safety_on") == 0) {
@@ -1986,6 +2328,8 @@ static void execute_command(char *cmd) {
     cmd_i2c_scan(chp, arg);
   } else if (strcasecmp(cmd, "mag_info") == 0 || strcasecmp(cmd, "mag") == 0 || strcasecmp(cmd, "compass") == 0) {
     cmd_mag_info(chp);
+  } else if (strcasecmp(cmd, "cal_gyro") == 0) {
+    cmd_cal_gyro(chp);
   } else if (strcasecmp(cmd, "reboot") == 0) {
     cmd_reboot(chp);
   } else if (strcasecmp(cmd, "telem_info") == 0 || strcasecmp(cmd, "telem") == 0) {
@@ -2044,6 +2388,9 @@ static void execute_command(char *cmd) {
     cmd_flight_status(chp);
   } else if (strcasecmp(cmd, "flight_loop_test") == 0 || strcasecmp(cmd, "loop_test") == 0) {
     cmd_flight_loop_test(chp);
+  } else if (strcasecmp(cmd, "sys_diag") == 0 || strcasecmp(cmd, "threads") == 0 ||
+             strcasecmp(cmd, "top") == 0 || strcasecmp(cmd, "ps") == 0) {
+    cmd_sys_diag(chp);
   } else {
     chprintf(chp, "[CLI] Unknown command: '%s'. Type 'help' for command list.\r\n", cmd);
   }
@@ -2051,21 +2398,32 @@ static void execute_command(char *cmd) {
 
 void cli_poll(void) {
   /* Expire active motor bench test pulses after 3000ms (non-blocking) */
+  bool any_aux_active = false;
   for (uint8_t i = 0; i < 6; i++) {
-    if (aux_test_timers[i].active && chVTTimeElapsedSinceX(aux_test_timers[i].start_time) >= TIME_MS2I(3000)) {
-      aux_test_timers[i].active = false;
-      pwm_aux_set_pulse(i + 1, 900);
-      if (SDU1.config->usbp->state == USB_ACTIVE) {
-        chprintf((BaseSequentialStream *)&SDU1, "[AUX TEST] Finished! AUX%d disarmed to 900 us.\r\n", i + 1);
+    if (aux_test_timers[i].active) {
+      if (chVTTimeElapsedSinceX(aux_test_timers[i].start_time) >= TIME_MS2I(3000)) {
+        aux_test_timers[i].active = false;
+        pwm_aux_set_pulse(i + 1, 900);
+        if (SDU1.config->usbp->state == USB_ACTIVE) {
+          chprintf(&cli_stream, "[AUX TEST] Finished! AUX%d disarmed to 900 us.\r\n", i + 1);
+        }
+      } else {
+        any_aux_active = true;
       }
     }
   }
+  /* Release bench override once all timed AUX tests finish */
+  static bool prev_any_aux_active = false;
+  if (prev_any_aux_active && !any_aux_active) {
+    flight_controller_set_bench_override(false);
+  }
+  prev_any_aux_active = any_aux_active;
   for (uint8_t i = 0; i < 8; i++) {
     if (main_test_timers[i].active && chVTTimeElapsedSinceX(main_test_timers[i].start_time) >= TIME_MS2I(3000)) {
       main_test_timers[i].active = false;
       px4io_set_channel(i + 1, 900);
       if (SDU1.config->usbp->state == USB_ACTIVE) {
-        chprintf((BaseSequentialStream *)&SDU1, "[MAIN TEST] Finished! MAIN%d disarmed to 900 us.\r\n", i + 1);
+        chprintf(&cli_stream, "[MAIN TEST] Finished! MAIN%d disarmed to 900 us.\r\n", i + 1);
       }
     }
   }

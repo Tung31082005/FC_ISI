@@ -35,8 +35,8 @@ impl TelemetryParser {
             } else if p.starts_with("MS56") {
                 Self::parse_baro(p, state);
             } else if p.starts_with("IST8310:") || p.starts_with("MAG:") || p.starts_with("HMC") {
-                Self::parse_mag_yaw(p, state);
-            } else if p.starts_with("SAFE:") {
+                Self::parse_mag_yaw(p, state, !att_parsed);
+            } else if p.starts_with("SAFETY:[") || p.starts_with("SAFE:") {
                 Self::parse_safety(p, state);
             } else if p.starts_with("SD:") {
                 Self::parse_sd(p, state);
@@ -169,23 +169,42 @@ impl TelemetryParser {
         false
     }
 
-    fn parse_mag_yaw(part: &str, state: &mut FlightState) {
-        // e.g. "IST8310:[B:[+0.12,-0.25,-0.41]G, Yaw:242.4 deg W ]"
-        if let Some(yaw_idx) = part.find("Yaw:") {
-            let rest = &part[yaw_idx + 4..];
-            if let Some(deg_idx) = rest.find("deg") {
-                if let Ok(yaw) = rest[..deg_idx].trim().parse::<f32>() {
-                    state.yaw_deg = yaw;
+    fn parse_mag_yaw(part: &str, state: &mut FlightState, update_yaw: bool) {
+        // e.g. "IST8310:[B:[+0.12,-0.25,-0.41]G, Yaw:242.4 deg W ]" or "MAG:[INT:IST, B:[-0.31,-0.17,-0.39]G, Yaw:150.4 deg SE]"
+        if let Some(b_idx) = part.find("B:[") {
+            let rest = &part[b_idx + 3..];
+            if let Some(end_idx) = rest.find(']') {
+                let coords = &rest[..end_idx];
+                let values: Vec<&str> = coords.split(',').collect();
+                if values.len() == 3 {
+                    if let (Ok(x), Ok(y), Ok(z)) = (
+                        values[0].trim().parse::<f32>(),
+                        values[1].trim().parse::<f32>(),
+                        values[2].trim().parse::<f32>(),
+                    ) {
+                        state.mag_gauss = [x, y, z];
+                    }
                 }
-                let after_deg = rest[deg_idx + 3..].trim();
-                let card = after_deg.trim_end_matches(']').trim();
-                state.heading_cardinal = card.to_string();
+            }
+        }
+        if update_yaw {
+            if let Some(yaw_idx) = part.find("Yaw:") {
+                let rest = &part[yaw_idx + 4..];
+                if let Some(deg_idx) = rest.find("deg") {
+                    if let Ok(yaw) = rest[..deg_idx].trim().parse::<f32>() {
+                        state.yaw_deg = yaw;
+                    }
+                    let after_deg = rest[deg_idx + 3..].trim();
+                    let card = after_deg.trim_end_matches(']').trim();
+                    state.heading_cardinal = card.to_string();
+                }
             }
         }
     }
 
     fn parse_safety(part: &str, state: &mut FlightState) {
-        // e.g. "SAFE:[DISARMED, PREARM_OK]" or "SAFE:[ARMED]"
+        // e.g. "SAFETY:[ARMED,12s]", "SAFETY:[READY]", "SAFETY:[SAFE]", "SAFETY:[FAILSAFE]"
+        // or legacy "SAFE:[DISARMED, PREARM_OK]" / "SAFE:[ARMED]"
         state.safety_desc = part.to_string();
         state.is_armed = part.contains("ARMED") && !part.contains("DISARMED");
     }
@@ -261,12 +280,9 @@ impl TelemetryParser {
                     return;
                 }
 
-                if tokens[0] == "FAILSAFE" {
+                if tokens[0] == "FAILSAFE" || tokens[0] == "TIMEOUT" || tokens[0] == "NO_SIGNAL" {
                     state.rc_active = false;
-                    state.rc_protocol = "FAILSAFE".to_string();
-                } else if tokens[0] == "NO_SIGNAL" {
-                    state.rc_active = false;
-                    state.rc_protocol = "NO_SIGNAL".to_string();
+                    state.rc_protocol = tokens[0].to_string();
                 } else {
                     state.rc_active = true;
                     state.rc_protocol = tokens[0].to_string();
@@ -276,11 +292,13 @@ impl TelemetryParser {
                         }
                     }
 
-                    // Parse channel PWM values (starting at index 2)
+                    // Parse channel PWM values (starting at index 2), rejecting corrupt spikes
                     for (i, token) in tokens.iter().skip(2).enumerate() {
                         if i < 16 {
                             if let Ok(pwm) = token.parse::<u16>() {
-                                state.rc_channels[i] = pwm;
+                                if (750..=2250).contains(&pwm) {
+                                    state.rc_channels[i] = pwm;
+                                }
                             }
                         }
                     }
@@ -306,5 +324,80 @@ mod tests {
         assert_eq!(state.imu_rate_hz, 1000);
         assert_eq!(state.baro_rate_hz, 50);
         assert_eq!(state.mag_rate_hz, 10);
+        assert!((state.mag_gauss[0] - 0.12).abs() < 1e-4);
+        assert!((state.mag_gauss[1] - (-0.25)).abs() < 1e-4);
+        assert!((state.mag_gauss[2] - (-0.41)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn test_att_yaw_not_overwritten_by_mag_yaw() {
+        let mut state = FlightState::default();
+        let line = "[1000Hz-IMU|50Hz-Baro|50Hz-Mag] Acc:[+0.00, +0.00, -9.81] | ATT:[R: +5.0,P: -3.0,Y: 45.2] | MS5611:[P:1013.2hPa, Alt:+0.00m] | MAG:[EXT:HMC, B:[+0.30,-0.20,+0.15]G, Yaw: 68.9 deg NE]";
+        let ok = TelemetryParser::parse_line(line, &mut state);
+        assert!(ok);
+        assert!((state.yaw_deg - 45.2).abs() < 1e-4, "ATT fused yaw must not be overwritten by raw 2D mag yaw");
+    }
+
+    #[test]
+    fn test_parse_rc_states() {
+        let mut state = FlightState::default();
+        let ok_line = "[1000Hz-IMU|50Hz-Baro|50Hz-Mag] Acc:[+0.00,+0.00,-9.81] | RC:[SBUS,8CH,1480,1499,1000,1502,2000,1500,1500,1500]";
+        assert!(TelemetryParser::parse_line(ok_line, &mut state));
+        assert!(state.rc_active);
+        assert_eq!(state.rc_protocol, "SBUS");
+        assert_eq!(state.rc_channel_count, 8);
+        assert_eq!(state.rc_channels[4], 2000);
+
+        let timeout_line = "[1000Hz-IMU|50Hz-Baro|50Hz-Mag] Acc:[+0.00,+0.00,-9.81] | RC:[TIMEOUT]";
+        assert!(TelemetryParser::parse_line(timeout_line, &mut state));
+        assert!(!state.rc_active);
+        assert_eq!(state.rc_protocol, "TIMEOUT");
+
+        let fs_line = "[1000Hz-IMU|50Hz-Baro|50Hz-Mag] Acc:[+0.00,+0.00,-9.81] | RC:[FAILSAFE]";
+        assert!(TelemetryParser::parse_line(fs_line, &mut state));
+        assert!(!state.rc_active);
+        assert_eq!(state.rc_protocol, "FAILSAFE");
+
+        // Verify out-of-range PWM glitch spike (0 or 65535) is rejected without overwriting valid PWM
+        assert!(TelemetryParser::parse_line(ok_line, &mut state));
+        let spike_line = "[1000Hz-IMU|50Hz-Baro|50Hz-Mag] Acc:[+0.00,+0.00,-9.81] | RC:[SBUS,8CH,0,65535,1000,1502,2000,1500,1500,1500]";
+        assert!(TelemetryParser::parse_line(spike_line, &mut state));
+        assert_eq!(state.rc_channels[0], 1480);
+        assert_eq!(state.rc_channels[1], 1499);
+    }
+
+    #[test]
+    fn test_parse_safety_states() {
+        let mut state = FlightState::default();
+
+        let armed_line = "[1000Hz-IMU|50Hz-Baro|50Hz-Mag] Acc:[+0.00,+0.00,-9.81] | SAFETY:[ARMED,5s]";
+        assert!(TelemetryParser::parse_line(armed_line, &mut state));
+        assert!(state.is_armed);
+        assert_eq!(state.safety_desc, "SAFETY:[ARMED,5s]");
+
+        let ready_line = "[1000Hz-IMU|50Hz-Baro|50Hz-Mag] Acc:[+0.00,+0.00,-9.81] | SAFETY:[READY]";
+        assert!(TelemetryParser::parse_line(ready_line, &mut state));
+        assert!(!state.is_armed);
+        assert_eq!(state.safety_desc, "SAFETY:[READY]");
+
+        let safe_line = "[1000Hz-IMU|50Hz-Baro|50Hz-Mag] Acc:[+0.00,+0.00,-9.81] | SAFETY:[SAFE]";
+        assert!(TelemetryParser::parse_line(safe_line, &mut state));
+        assert!(!state.is_armed);
+        assert_eq!(state.safety_desc, "SAFETY:[SAFE]");
+
+        let failsafe_line = "[1000Hz-IMU|50Hz-Baro|50Hz-Mag] Acc:[+0.00,+0.00,-9.81] | SAFETY:[FAILSAFE]";
+        assert!(TelemetryParser::parse_line(failsafe_line, &mut state));
+        assert!(!state.is_armed);
+        assert_eq!(state.safety_desc, "SAFETY:[FAILSAFE]");
+
+        let legacy_armed = "[1000Hz-IMU|50Hz-Baro|50Hz-Mag] Acc:[+0.00,+0.00,-9.81] | SAFE:[ARMED]";
+        assert!(TelemetryParser::parse_line(legacy_armed, &mut state));
+        assert!(state.is_armed);
+        assert_eq!(state.safety_desc, "SAFE:[ARMED]");
+
+        let legacy_disarmed = "[1000Hz-IMU|50Hz-Baro|50Hz-Mag] Acc:[+0.00,+0.00,-9.81] | SAFE:[DISARMED, PREARM_OK]";
+        assert!(TelemetryParser::parse_line(legacy_disarmed, &mut state));
+        assert!(!state.is_armed);
+        assert_eq!(state.safety_desc, "SAFE:[DISARMED, PREARM_OK]");
     }
 }

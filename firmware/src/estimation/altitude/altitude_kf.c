@@ -268,3 +268,11 @@ bool altitude_kf_get_state(altitude_state_t *out) {
                   !isnan(out->vz) && !isinf(out->vz));
   return out->healthy;
 }
+
+void altitude_kf_track_ground(float baro_alt_m, float dt) {
+  if (!alt_est.home_set || dt <= 0.0f || dt > 0.5f) {
+    return;
+  }
+  float alpha = dt / (2.0f + dt);
+  alt_est.home_alt += alpha * (baro_alt_m - alt_est.home_alt);
+}

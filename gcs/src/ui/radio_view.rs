@@ -10,10 +10,16 @@ pub struct RadioViewState {
     pub channel_names: [&'static str; 16],
     pub chassis_texture: Option<egui::TextureHandle>,
     pub switch_assignments: [String; 6], // [SE, SB, SA, S1, SC, SD]
-    pub switch_channels: [usize; 6],     // 0..15 channel mapping for [SE, SB, SA, S1, SC, SD]
+    pub switch_channels: [usize; 6],     // PX4 1-based channel mapping (0=NONE/Unassigned, 1..=16=CH1..CH16)
     pub virtual_se_pressed: bool,
     pub virtual_s1_val: f32, // -1.0 .. 1.0 for simulated knob
     pub saved_to_fram_time: f64, // timestamp of last save to FRAM action
+    pub last_rc_active_time: Option<f64>,
+    pub last_rc_protocol: String,
+    pub last_rc_channel_count: u8,
+    pub last_rc_channels: [u16; 16],
+    pub display_channels: [u16; 16],
+    pub display_channels_init: bool,
 }
 
 impl std::fmt::Debug for RadioViewState {
@@ -67,12 +73,17 @@ impl Default for RadioViewState {
                 "E-STOP (KILL)".to_string(), // SD
             ],
             // Matched to RadioMaster Pocket EdgeTX USB Joystick mapping:
-            // SE -> CH5 (idx 4), SB -> CH6 (idx 5), SA -> CH9 (idx 8),
-            // S1 -> CH8 (idx 7), SC -> CH7 (idx 6), SD -> CH10 (idx 9)
-            switch_channels: [4, 5, 8, 7, 6, 9],
+            // Default PX4 1-based channels: SE=0 (Unassigned), SB=CH6, SA=CH5 (ARM), S1=0, SC=0, SD=0
+            switch_channels: [0, 6, 5, 0, 0, 0],
             virtual_se_pressed: false,
             virtual_s1_val: 0.0_f32,
             saved_to_fram_time: 0.0_f64,
+            last_rc_active_time: None,
+            last_rc_protocol: String::new(),
+            last_rc_channel_count: 0,
+            last_rc_channels: [1500; 16],
+            display_channels: [1500; 16],
+            display_channels_init: false,
         }
     }
 }
@@ -90,13 +101,10 @@ impl RadioViewState {
 
         for (param_name, func_name) in mappings {
             if let Some(p) = param_mgr.params.iter().find(|item| item.name.eq_ignore_ascii_case(param_name)) {
-                let ch_1based = p.val.round() as usize;
-                if ch_1based >= 1 && ch_1based <= 16 {
-                    let ch_idx = ch_1based - 1;
-                    // Find the switch card currently assigned to this function
-                    if let Some(sw_idx) = self.switch_assignments.iter().position(|f| f == func_name) {
-                        self.switch_channels[sw_idx] = ch_idx;
-                    }
+                let ch_1based = p.val.round().clamp(0.0, 16.0) as usize;
+                // Find the switch card currently assigned to this function (0 = Unassigned/NONE, 1..=16 = CH1..CH16)
+                if let Some(sw_idx) = self.switch_assignments.iter().position(|f| f == func_name) {
+                    self.switch_channels[sw_idx] = ch_1based;
                 }
             }
         }
@@ -243,14 +251,36 @@ pub fn render_radio_view(
         radio_state.chassis_texture = load_chassis_texture(ui.ctx());
     }
 
-    // Determine unified effective RC state: Serial Telemetry first, fallback to Direct USB Joystick
+    // Determine unified effective RC state: Serial Telemetry first, transient <350ms holdover, fallback to USB Joystick
     let usb_joy = UsbJoystickState::poll();
-    let eff_rc = if state.rc_active {
+    let now_time = ui.input(|i| i.time);
+    if !state.connected {
+        radio_state.last_rc_active_time = None;
+        radio_state.display_channels_init = false;
+    }
+    let mut eff_rc = if state.rc_active {
+        radio_state.last_rc_active_time = Some(now_time);
+        radio_state.last_rc_protocol = state.rc_protocol.clone();
+        radio_state.last_rc_channel_count = state.rc_channel_count;
+        radio_state.last_rc_channels = state.rc_channels;
         EffectiveRcState {
             active: true,
             protocol: state.rc_protocol.clone(),
             channel_count: state.rc_channel_count,
             channels: state.rc_channels,
+        }
+    } else if state.connected
+        && state.rc_protocol != "FAILSAFE"
+        && radio_state
+            .last_rc_active_time
+            .map(|t| (now_time - t) < 0.35_f64)
+            .unwrap_or(false)
+    {
+        EffectiveRcState {
+            active: true,
+            protocol: radio_state.last_rc_protocol.clone(),
+            channel_count: radio_state.last_rc_channel_count,
+            channels: radio_state.last_rc_channels,
         }
     } else if usb_joy.connected {
         EffectiveRcState {
@@ -260,13 +290,28 @@ pub fn render_radio_view(
             channels: usb_joy.channels,
         }
     } else {
+        radio_state.display_channels_init = false;
+        let proto = if state.rc_protocol == "FAILSAFE" || state.rc_protocol == "TIMEOUT" {
+            state.rc_protocol.clone()
+        } else {
+            "NO_SIGNAL".to_string()
+        };
         EffectiveRcState {
             active: false,
-            protocol: "NO RECEIVER".to_string(),
+            protocol: proto,
             channel_count: 0,
             channels: [1500; 16],
         }
     };
+
+    if eff_rc.active {
+        stabilize_display_channels(
+            &eff_rc.channels,
+            &mut radio_state.display_channels,
+            &mut radio_state.display_channels_init,
+        );
+        eff_rc.channels = radio_state.display_channels;
+    }
 
     ui.vertical(|ui| {
         // 1. TOP HEADER BAR: Connection, Protocol, Channel Count & Transmitter Mode
@@ -339,7 +384,8 @@ fn render_radiomaster_viewport(
         );
     }
 
-    // Layer 2 & 3: 3D Stick Gimbals & Integrated HUD Gauges
+    // Layer 2 & 3: 3D Stick Gimbals, Center OLED Status Screen & Integrated HUD Gauges
+    render_oled_status_screen(&painter, controller_rect, rc_eff, radio_state);
     render_gimbals_and_hud_gauges(&painter, controller_rect, rc_eff, radio_state);
 
     // Layer 4: Symmetrical 6-Card Function Panels & Orthogonal Leader-Lines (Interactive)
@@ -353,6 +399,92 @@ fn uv_to_screen(controller_rect: Rect, u: f32, v: f32) -> Pos2 {
         controller_rect.left() + u * controller_rect.width(),
         controller_rect.top() + v * controller_rect.height(),
     )
+}
+
+/// Renders live transmitter status inside the RadioMaster Pocket center OLED screen
+fn render_oled_status_screen(
+    painter: &egui::Painter,
+    controller_rect: Rect,
+    rc_eff: &EffectiveRcState,
+    radio_state: &RadioViewState,
+) {
+    let tl = uv_to_screen(controller_rect, 0.459_f32, 0.429_f32);
+    let br = uv_to_screen(controller_rect, 0.551_f32, 0.503_f32);
+    let oled_rect = Rect::from_min_max(tl, br);
+    let ctrl_w = controller_rect.width();
+    if oled_rect.width() < 30.0 || oled_rect.height() < 16.0 {
+        return;
+    }
+
+    painter.rect_filled(oled_rect, 3.0_f32, Color32::from_rgb(0x05, 0x0B, 0x14));
+    let border_col = if rc_eff.active {
+        Color32::from_rgb(0x10, 0xB9, 0x81)
+    } else if rc_eff.protocol == "FAILSAFE" {
+        Color32::from_rgb(0xEF, 0x44, 0x44)
+    } else {
+        Color32::from_rgb(0xF5, 0x9E, 0x0B)
+    };
+    painter.rect_stroke(oled_rect, 3.0_f32, Stroke::new(1.0_f32, border_col));
+
+    let title_sz = (ctrl_w * 0.0080_f32).clamp(7.0, 11.0);
+    let sub_sz = (ctrl_w * 0.0072_f32).clamp(6.5, 10.0);
+
+    let (link_txt, link_col) = if rc_eff.active {
+        (format!("RX OK: {}", rc_eff.protocol), Color32::from_rgb(0x34, 0xD3, 0x99))
+    } else if rc_eff.protocol == "FAILSAFE" {
+        ("FAILSAFE!".to_string(), Color32::from_rgb(0xF8, 0x71, 0x71))
+    } else if rc_eff.protocol == "TIMEOUT" {
+        ("RX TIMEOUT".to_string(), Color32::from_rgb(0xFB, 0xBF, 0x24))
+    } else {
+        ("NO SIGNAL".to_string(), Color32::from_rgb(0x94, 0xA3, 0xB8))
+    };
+
+    painter.text(
+        pos2(oled_rect.center().x, oled_rect.top() + oled_rect.height() * 0.24_f32),
+        egui::Align2::CENTER_CENTER,
+        link_txt,
+        egui::FontId::monospace(title_sz),
+        link_col,
+    );
+
+    let thr_pct = if rc_eff.active {
+        (((rc_eff.channels[2] as f32 - 1000.0) / 10.0).clamp(0.0, 100.0)).round() as u32
+    } else {
+        0
+    };
+    let arm_ch_1based = radio_state.switch_channels[2];
+    let is_arm_sw = mapped_channel_value(rc_eff, arm_ch_1based)
+        .map(is_two_pos_active)
+        .unwrap_or(false);
+    let info_txt = if rc_eff.active {
+        format!("{}CH T:{}% {}", rc_eff.channel_count, thr_pct, if is_arm_sw { "ARM" } else { "SAFE" })
+    } else {
+        format!("MODE:{} WAIT RX", radio_state.transmitter_mode)
+    };
+    painter.text(
+        pos2(oled_rect.center().x, oled_rect.top() + oled_rect.height() * 0.56_f32),
+        egui::Align2::CENTER_CENTER,
+        info_txt,
+        egui::FontId::monospace(sub_sz),
+        Color32::from_rgb(0xE2, 0xE8, 0xF0),
+    );
+
+    // Mini 4-channel bar strip inside OLED bottom
+    let pad_x = oled_rect.width() * 0.08_f32;
+    let bar_area_w = oled_rect.width() - pad_x * 2.0;
+    let mini_w = (bar_area_w - 6.0) / 4.0;
+    let bar_y = oled_rect.top() + oled_rect.height() * 0.78_f32;
+    let bar_h = (oled_rect.height() * 0.14_f32).max(3.0);
+    for i in 0..4 {
+        let bx = oled_rect.left() + pad_x + (i as f32) * (mini_w + 2.0);
+        let bg = Rect::from_min_size(pos2(bx, bar_y), vec2(mini_w, bar_h));
+        painter.rect_filled(bg, 1.0_f32, Color32::from_rgb(0x1E, 0x29, 0x3B));
+        if rc_eff.active {
+            let frac = ((rc_eff.channels[i] as f32 - 1000.0) / 1000.0).clamp(0.05, 1.0);
+            let fg = Rect::from_min_size(pos2(bx, bar_y), vec2(mini_w * frac, bar_h));
+            painter.rect_filled(fg, 1.0_f32, Color32::from_rgb(0x38, 0xBD, 0xF8));
+        }
+    }
 }
 
 /// Renders 3D tilting sticks inside hollow gimbals and surrounding HUD gauges
@@ -535,8 +667,6 @@ fn render_function_cards_and_leaderlines(
 ) {
     let ctrl_w = controller_rect.width();
     let ctrl_h = controller_rect.height();
-    let is_active = rc_eff.active;
-    let ch = rc_eff.channels;
 
     let card_w = ctrl_w * 0.170_f32;
     let card_h = 66.0_f32;
@@ -553,40 +683,19 @@ fn render_function_cards_and_leaderlines(
     let card2_y = inner_sw_y - card_h * 0.5_f32;
     let card3_y = card3_center_y - card_h * 0.5_f32;
 
-    // Helper to extract channel value by mapped index with safe fallback
-    let get_ch_val = |ch_idx: usize, default_val: u16| -> u16 {
-        if is_active && ch_idx < ch.len() {
-            ch[ch_idx]
-        } else {
-            default_val
-        }
-    };
+    let ch_se = radio_state.switch_channels[0];
+    let ch_sb = radio_state.switch_channels[1];
+    let ch_sa = radio_state.switch_channels[2];
+    let ch_s1 = radio_state.switch_channels[3];
+    let ch_sc = radio_state.switch_channels[4];
+    let ch_sd = radio_state.switch_channels[5];
 
-    let ch_se_idx = radio_state.switch_channels[0];
-    let ch_sb_idx = radio_state.switch_channels[1];
-    let ch_sa_idx = radio_state.switch_channels[2];
-    let ch_s1_idx = radio_state.switch_channels[3];
-    let ch_sc_idx = radio_state.switch_channels[4];
-    let ch_sd_idx = radio_state.switch_channels[5];
-
-    let val_se = if is_active && ch_se_idx < ch.len() {
-        ch[ch_se_idx]
-    } else if radio_state.virtual_se_pressed {
-        2000
-    } else {
-        1000
-    };
-
-    let val_s1 = if is_active && ch_s1_idx < ch.len() {
-        ch[ch_s1_idx]
-    } else {
-        (1500.0 + radio_state.virtual_s1_val * 500.0) as u16
-    };
-
-    let val_sb = get_ch_val(ch_sb_idx, 1500);
-    let val_sa = get_ch_val(ch_sa_idx, 1000);
-    let val_sc = get_ch_val(ch_sc_idx, 1500);
-    let val_sd = get_ch_val(ch_sd_idx, 1000);
+    let se_rx = mapped_channel_value(rc_eff, ch_se);
+    let s1_rx = mapped_channel_value(rc_eff, ch_s1);
+    let sb_rx = mapped_channel_value(rc_eff, ch_sb);
+    let sa_rx = mapped_channel_value(rc_eff, ch_sa);
+    let sc_rx = mapped_channel_value(rc_eff, ch_sc);
+    let sd_rx = mapped_channel_value(rc_eff, ch_sd);
 
     // --- LEFT COLUMN CARDS ---
     let left_rect1 = Rect::from_min_size(pos2(left_card_x, card1_y), vec2(card_w, card_h));
@@ -598,9 +707,10 @@ fn render_function_cards_and_leaderlines(
         "Momentary",
         &mut radio_state.switch_channels[0],
         &mut radio_state.switch_assignments[0],
-        val_se,
-        is_active,
+        se_rx.unwrap_or(if radio_state.virtual_se_pressed { 2000 } else { 1000 }),
+        se_rx.is_some(),
         false,
+        card_inactive_label(rc_eff, ch_se),
     );
 
     let left_rect2 = Rect::from_min_size(pos2(left_card_x, card2_y), vec2(card_w, card_h));
@@ -612,9 +722,10 @@ fn render_function_cards_and_leaderlines(
         "3-Pos Switch",
         &mut radio_state.switch_channels[1],
         &mut radio_state.switch_assignments[1],
-        val_sb,
-        is_active,
+        sb_rx.unwrap_or(1500),
+        sb_rx.is_some(),
         true,
+        card_inactive_label(rc_eff, ch_sb),
     );
 
     let left_rect3 = Rect::from_min_size(pos2(left_card_x, card3_y), vec2(card_w, card_h));
@@ -626,9 +737,10 @@ fn render_function_cards_and_leaderlines(
         "2-Pos Latch",
         &mut radio_state.switch_channels[2],
         &mut radio_state.switch_assignments[2],
-        val_sa,
-        is_active,
+        sa_rx.unwrap_or(1000),
+        sa_rx.is_some(),
         false,
+        card_inactive_label(rc_eff, ch_sa),
     );
 
     // --- RIGHT COLUMN CARDS ---
@@ -641,9 +753,10 @@ fn render_function_cards_and_leaderlines(
         "Rotary Knob",
         &mut radio_state.switch_channels[3],
         &mut radio_state.switch_assignments[3],
-        val_s1,
-        is_active,
+        s1_rx.unwrap_or((1500.0 + radio_state.virtual_s1_val * 500.0) as u16),
+        s1_rx.is_some(),
         false,
+        card_inactive_label(rc_eff, ch_s1),
     );
 
     let right_rect2 = Rect::from_min_size(pos2(right_card_x, card2_y), vec2(card_w, card_h));
@@ -655,9 +768,10 @@ fn render_function_cards_and_leaderlines(
         "3-Pos Switch",
         &mut radio_state.switch_channels[4],
         &mut radio_state.switch_assignments[4],
-        val_sc,
-        is_active,
+        sc_rx.unwrap_or(1500),
+        sc_rx.is_some(),
         true,
+        card_inactive_label(rc_eff, ch_sc),
     );
 
     let right_rect3 = Rect::from_min_size(pos2(right_card_x, card3_y), vec2(card_w, card_h));
@@ -669,9 +783,10 @@ fn render_function_cards_and_leaderlines(
         "2-Pos Latch",
         &mut radio_state.switch_channels[5],
         &mut radio_state.switch_assignments[5],
-        val_sd,
-        is_active,
+        sd_rx.unwrap_or(1000),
+        sd_rx.is_some(),
         false,
+        card_inactive_label(rc_eff, ch_sd),
     );
 
     // --- FLOATING VIRTUAL NODES (Row 1) ---
@@ -751,6 +866,7 @@ fn render_single_function_card(
     value: u16,
     is_active: bool,
     is_three_pos: bool,
+    inactive_label: &str,
 ) {
     // 1. Card Background & Border
     painter.rect_filled(rect, 5.0_f32, Color32::from_rgba_unmultiplied(15, 23, 42, 235));
@@ -779,22 +895,34 @@ fn render_single_function_card(
 
     ui.allocate_ui_at_rect(ch_combo_rect, |ui| {
         ui.style_mut().spacing.button_padding = vec2(3.0, 1.0);
-        let ch_label = format!("CH{}", *selected_ch + 1);
+        let ch_label = if *selected_ch == 0 {
+            "NONE".to_string()
+        } else {
+            format!("CH{}", *selected_ch)
+        };
+        let ch_color = if *selected_ch == 0 {
+            Color32::from_rgb(0x94, 0xA3, 0xB8)
+        } else {
+            Color32::from_rgb(0x38, 0xBD, 0xF8)
+        };
         egui::ComboBox::from_id_source(format!("rc_ch_combo_{}", switch_name))
             .selected_text(
                 egui::RichText::new(ch_label)
                     .size(9.0_f32)
                     .monospace()
                     .strong()
-                    .color(Color32::from_rgb(0x38, 0xBD, 0xF8)),
+                    .color(ch_color),
             )
             .width(ch_combo_w - 4.0_f32)
             .show_ui(ui, |ui| {
+                if ui.selectable_label(*selected_ch == 0, "NONE (0)").clicked() {
+                    *selected_ch = 0;
+                }
                 for ch_num in 1..=16 {
-                    let is_sel = *selected_ch == ch_num - 1;
+                    let is_sel = *selected_ch == ch_num;
                     let label = format!("CH{}", ch_num);
                     if ui.selectable_label(is_sel, label).clicked() {
-                        *selected_ch = ch_num - 1;
+                        *selected_ch = ch_num;
                     }
                 }
             });
@@ -849,8 +977,10 @@ fn render_single_function_card(
     );
 
     // 5. Logical State Pill on right of bottom row
-    let (state_text, state_color) = if !is_active {
-        ("IDLE", Color32::from_rgb(0x47, 0x55, 0x69))
+    let (state_text, state_color) = if *selected_ch == 0 {
+        ("UNASSIGNED", Color32::from_rgb(0x64, 0x74, 0x8B))
+    } else if !is_active {
+        (inactive_label, Color32::from_rgb(0x47, 0x55, 0x69))
     } else if is_three_pos {
         if value < 1300 {
             ("POS 1", Color32::from_rgb(0x94, 0xA3, 0xB8))
@@ -860,7 +990,7 @@ fn render_single_function_card(
             ("POS 2", Color32::from_rgb(0x38, 0xBD, 0xF8))
         }
     } else {
-        if value > 1500 {
+        if is_two_pos_active(value) {
             ("ACTIVE", Color32::from_rgb(0x10, 0xB9, 0x81))
         } else {
             ("OFF", Color32::from_rgb(0x64, 0x74, 0x8B))
@@ -885,22 +1015,12 @@ fn render_virtual_nodes_and_switches(
     node_se_pos: Pos2,
     node_s1_pos: Pos2,
 ) {
-    let is_active = rc_eff.active;
-    let ch_se_idx = radio_state.switch_channels[0];
-    let ch_s1_idx = radio_state.switch_channels[3];
+    let se_rx = mapped_channel_value(rc_eff, radio_state.switch_channels[0]);
+    let s1_rx = mapped_channel_value(rc_eff, radio_state.switch_channels[3]);
+    let is_active = se_rx.is_some();
 
-    let ch_se_val = if is_active && ch_se_idx < rc_eff.channels.len() {
-        rc_eff.channels[ch_se_idx]
-    } else if radio_state.virtual_se_pressed {
-        2000
-    } else {
-        1000
-    };
-    let ch_s1_val = if is_active && ch_s1_idx < rc_eff.channels.len() {
-        rc_eff.channels[ch_s1_idx]
-    } else {
-        (1500.0 + radio_state.virtual_s1_val * 500.0) as u16
-    };
+    let ch_se_val = se_rx.unwrap_or(if radio_state.virtual_se_pressed { 2000 } else { 1000 });
+    let ch_s1_val = s1_rx.unwrap_or((1500.0 + radio_state.virtual_s1_val * 500.0) as u16);
 
     // 1. Virtual Node SE (Momentary) - Interactive Button
     let se_pill = Rect::from_center_size(node_se_pos, vec2(120.0_f32, 24.0_f32));
@@ -976,7 +1096,7 @@ fn render_virtual_nodes_and_switches(
     painter.circle_stroke(dial_center, 7.0_f32, Stroke::new(1.0_f32, Color32::from_rgb(0x38, 0xBD, 0xF8)));
 
     // Rotary needle (maps 1000..2000 µs to -135 deg .. +135 deg)
-    let norm_s1 = if is_active {
+    let norm_s1 = if s1_rx.is_some() {
         ((ch_s1_val as f32 - 1500.0) / 500.0).clamp(-1.0, 1.0)
     } else {
         radio_state.virtual_s1_val
@@ -1269,30 +1389,47 @@ fn render_top_header(
 
                 ui.add_space(12.0_f32);
 
-                // Protocol badge
-                let (proto_bg, proto_text) = if rc_eff.active {
-                    (Color32::from_rgb(0x06, 0x4E, 0x3B), format!("PROTOCOL: {}", rc_eff.protocol))
+                // Protocol / Status badge
+                let (proto_bg, proto_border, proto_fg, proto_text) = if rc_eff.active {
+                    (
+                        Color32::from_rgb(0x06, 0x4E, 0x3B),
+                        Color32::from_rgb(0x10, 0xB9, 0x81),
+                        Color32::from_rgb(0x34, 0xD3, 0x99),
+                        format!("RC: {}", rc_eff.protocol),
+                    )
                 } else if rc_eff.protocol == "FAILSAFE" {
-                    (Color32::from_rgb(0x7F, 0x1D, 0x1D), "STATUS: FAILSAFE".to_string())
+                    (
+                        Color32::from_rgb(0x7F, 0x1D, 0x1D),
+                        Color32::from_rgb(0xEF, 0x44, 0x44),
+                        Color32::from_rgb(0xFC, 0xA5, 0xA5),
+                        "STATUS: FAILSAFE".to_string(),
+                    )
+                } else if rc_eff.protocol == "TIMEOUT" {
+                    (
+                        Color32::from_rgb(0x45, 0x1A, 0x03),
+                        Color32::from_rgb(0xF5, 0x9E, 0x0B),
+                        Color32::from_rgb(0xFB, 0xBF, 0x24),
+                        "STATUS: RX TIMEOUT".to_string(),
+                    )
                 } else {
-                    (Color32::from_rgb(0x33, 0x41, 0x55), "STATUS: NO RECEIVER".to_string())
+                    (
+                        Color32::from_rgb(0x1E, 0x29, 0x3B),
+                        Color32::from_rgb(0x47, 0x55, 0x69),
+                        Color32::from_rgb(0xCB, 0xD5, 0xE1),
+                        "STATUS: NO RECEIVER".to_string(),
+                    )
                 };
 
-                let badge_resp = ui.allocate_ui(vec2(160.0_f32, 22.0_f32), |ui| {
-                    ui.painter().rect_filled(
-                        Rect::from_min_size(ui.cursor().min, vec2(150.0_f32, 22.0_f32)),
-                        4.0_f32,
-                        proto_bg,
-                    );
-                    ui.add_space(6.0_f32);
-                    ui.label(
-                        egui::RichText::new(proto_text)
-                            .size(11.0_f32)
-                            .strong()
-                            .color(Color32::from_rgb(0xF8, 0xFA, 0xFC)),
-                    );
-                });
-                let _ = badge_resp;
+                let (badge_rect, _) = ui.allocate_exact_size(vec2(165.0_f32, 22.0_f32), egui::Sense::hover());
+                ui.painter().rect_filled(badge_rect, 4.0_f32, proto_bg);
+                ui.painter().rect_stroke(badge_rect, 4.0_f32, Stroke::new(1.0_f32, proto_border));
+                ui.painter().text(
+                    badge_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    proto_text,
+                    egui::FontId::monospace(10.5_f32),
+                    proto_fg,
+                );
 
                 ui.add_space(8.0_f32);
                 let ch_str = if rc_eff.active {
@@ -1355,9 +1492,9 @@ fn render_top_header(
                     .fill(Color32::from_rgb(0x10, 0xB9, 0x81));
 
                     if ui.add(save_btn).on_hover_text("Send RC switch mapping to Pixhawk and save permanently into FRAM FM25V02A").clicked() {
-                        // Scan switch assignments and send corresponding param_set CLI commands
+                        // Scan switch assignments and send corresponding param_set CLI commands (PX4 0=Unassigned, 1..=16)
                         for i in 0..6 {
-                            let ch_num = radio_state.switch_channels[i] + 1;
+                            let ch_num = radio_state.switch_channels[i];
                             let func = radio_state.switch_assignments[i].as_str();
                             let param_name = match func {
                                 "ARM / DISARM" => Some("RC_MAP_ARM_SW"),
@@ -1721,4 +1858,119 @@ fn render_single_channel_bar(
         );
     });
     ui.add_space(2.0_f32);
+}
+
+#[inline]
+fn mapped_channel_value(rc_eff: &EffectiveRcState, ch_1based: usize) -> Option<u16> {
+    if !rc_eff.active || ch_1based == 0 || ch_1based > rc_eff.channels.len() {
+        return None;
+    }
+    if rc_eff.channel_count > 0 && ch_1based > rc_eff.channel_count as usize {
+        return None;
+    }
+    Some(rc_eff.channels[ch_1based - 1])
+}
+
+#[inline]
+fn card_inactive_label(rc_eff: &EffectiveRcState, ch_1based: usize) -> &'static str {
+    if ch_1based == 0 {
+        "UNASSIGNED"
+    } else if rc_eff.active && rc_eff.channel_count > 0 && ch_1based > rc_eff.channel_count as usize {
+        "NO CH"
+    } else {
+        "IDLE"
+    }
+}
+
+#[inline]
+fn is_two_pos_active(pwm: u16) -> bool {
+    pwm > 1650
+}
+
+fn stabilize_display_channels(
+    raw: &[u16; 16],
+    display: &mut [u16; 16],
+    initialized: &mut bool,
+) {
+    if !*initialized {
+        for i in 0..16 {
+            display[i] = if (raw[i] as i32 - 1500).abs() <= 2 {
+                1500
+            } else {
+                raw[i]
+            };
+        }
+        *initialized = true;
+        return;
+    }
+
+    for i in 0..16 {
+        let r = raw[i];
+        if (r as i32 - 1500).abs() <= 2 && (display[i] as i32 - 1500).abs() <= 2 {
+            display[i] = 1500;
+        } else if r.abs_diff(display[i]) >= 3 {
+            display[i] = r;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_unassigned_channel_hysteresis_and_switch_threshold() {
+        assert!(!is_two_pos_active(1000));
+        assert!(!is_two_pos_active(1500));
+        assert!(!is_two_pos_active(1501));
+        assert!(!is_two_pos_active(1650));
+        assert!(is_two_pos_active(1700));
+        assert!(is_two_pos_active(2000));
+
+        let mut disp = [1500u16; 16];
+        let mut init = false;
+        let mut raw = [1500u16; 16];
+        raw[6] = 1501; // CH7 unassigned 1-tick SBUS jitter
+        raw[7] = 1499; // CH8 unassigned 1-tick SBUS jitter
+        raw[0] = 1485; // CH1 real trim
+        stabilize_display_channels(&raw, &mut disp, &mut init);
+        assert!(init);
+        assert_eq!(disp[6], 1500);
+        assert_eq!(disp[7], 1500);
+        assert_eq!(disp[0], 1485);
+
+        // Jitter between 1500 and 1501 does not flicker CH7/CH8
+        raw[6] = 1500;
+        raw[7] = 1502;
+        raw[0] = 1486; // 1us jitter around trim does not flicker
+        stabilize_display_channels(&raw, &mut disp, &mut init);
+        assert_eq!(disp[6], 1500);
+        assert_eq!(disp[7], 1500);
+        assert_eq!(disp[0], 1485);
+
+        // Real switch/stick motion >= 3us updates immediately
+        raw[6] = 2000;
+        raw[0] = 1510;
+        stabilize_display_channels(&raw, &mut disp, &mut init);
+        assert_eq!(disp[6], 2000);
+        assert_eq!(disp[0], 1510);
+
+        // PX4 0=Unassigned & out-of-channel-count mapping tests
+        let eff = EffectiveRcState {
+            active: true,
+            protocol: "SBUS".to_string(),
+            channel_count: 8,
+            channels: disp,
+        };
+        assert_eq!(mapped_channel_value(&eff, 0), None);  // NONE (0) -> Unassigned
+        assert_eq!(mapped_channel_value(&eff, 9), None);  // > 8CH -> Inactive/Unmapped
+        assert_eq!(mapped_channel_value(&eff, 1), Some(1510));
+        assert_eq!(mapped_channel_value(&eff, 7), Some(2000));
+        assert_eq!(card_inactive_label(&eff, 0), "UNASSIGNED");
+        assert_eq!(card_inactive_label(&eff, 9), "NO CH");
+
+        let mut off_eff = eff.clone();
+        off_eff.active = false;
+        assert_eq!(card_inactive_label(&off_eff, 5), "IDLE");
+    }
 }

@@ -23,8 +23,10 @@ pub struct GcsApp {
     pub actuator_config: ActuatorConfig,
     pub active_tab: usize,
     pub show_config_drawer: bool,
+    pub show_log_drawer: bool,
     pub param_mgr: ParamManager,
     pub radio_state: crate::ui::radio_view::RadioViewState,
+    pub calib_state: crate::ui::calib_view::CalibViewState,
     // Multi-stage telemetry filter & frame-rate independent smoothed variables
     pub filter: AttitudeFilter,
     pub display_roll: f32,
@@ -66,8 +68,10 @@ impl GcsApp {
             actuator_config: ActuatorConfig::new(),
             active_tab: 0,
             show_config_drawer: false,
+            show_log_drawer: false,
             param_mgr: ParamManager::new(),
             radio_state: crate::ui::radio_view::RadioViewState::default(),
+            calib_state: crate::ui::calib_view::CalibViewState::default(),
             filter: AttitudeFilter::new(),
             display_roll: 0.0_f32,
             display_pitch: 0.0_f32,
@@ -123,10 +127,11 @@ impl eframe::App for GcsApp {
             self.available_ports = ports;
         }
 
-        // Auto-query parameters from Pixhawk FRAM immediately upon establishing serial connection
+        // Auto-query parameters & actuator config from Pixhawk FRAM immediately upon establishing serial connection
         if self.state.connected {
             if !self.param_synced_on_connect {
                 let _ = self.tx_cmd.send("param_list\r\n".to_string());
+                let _ = self.tx_cmd.send("act_list\r\n".to_string());
                 self.param_synced_on_connect = true;
             }
         } else {
@@ -139,6 +144,7 @@ impl eframe::App for GcsApp {
             if self.param_mgr.parse_cli_line(&line) {
                 any_param_parsed = true;
             }
+            self.actuator_config.parse_cli_line(&line);
             self.cli_history.push(line);
             if self.cli_history.len() > 500 {
                 self.cli_history.remove(0);
@@ -252,6 +258,29 @@ impl eframe::App for GcsApp {
                         Color32::from_rgb(0x94, 0xA3, 0xB8),
                     );
                     tare_resp.on_hover_text("Reset Yaw: Zero the drone heading to point straight forward (Betaflight 'Reset Z axis' style)");
+
+                    ui.add_space(4.0_f32);
+
+                    // QGC-Style Live Log Drawer Toggle Button
+                    let (log_rect, log_resp) = ui.allocate_exact_size(vec2(62.0_f32, 22.0_f32), egui::Sense::click());
+                    if log_resp.clicked() {
+                        self.show_log_drawer = !self.show_log_drawer;
+                    }
+                    let (log_bg, log_border, log_fg) = if self.show_log_drawer {
+                        (Color32::from_rgb(0x0E, 0x74, 0x90), Color32::from_rgb(0x38, 0xBD, 0xF8), Color32::WHITE)
+                    } else {
+                        (Color32::from_rgb(0x13, 0x1C, 0x2E), Color32::from_rgb(0x33, 0x41, 0x55), Color32::from_rgb(0x94, 0xA3, 0xB8))
+                    };
+                    ui.painter().rect_filled(log_rect, 3.0_f32, log_bg);
+                    ui.painter().rect_stroke(log_rect, 3.0_f32, Stroke::new(1.0_f32, log_border));
+                    ui.painter().text(
+                        log_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "📋 LOG",
+                        egui::FontId::monospace(9.0_f32),
+                        log_fg,
+                    );
+                    log_resp.on_hover_text("Toggle live Pixhawk console & calibration log drawer (PX4 / QGC style)");
 
                     ui.add_space(6.0_f32);
 
@@ -544,7 +573,37 @@ impl eframe::App for GcsApp {
                             .color(Color32::from_rgb(0x94, 0xA3, 0xB8)),
                         );
 
-                        // 2. Clean IO Coprocessor Info (Show if width permits)
+                        // 2. RC Transmitter Link Status Pill (Always prioritized in top bar when connected)
+                        if self.state.connected && avail_w > 180.0_f32 {
+                            ui.separator();
+                            let (rc_col, rc_txt) = if self.state.rc_active {
+                                (
+                                    Color32::from_rgb(0x34, 0xD3, 0x99),
+                                    format!("RC:{} {}CH", self.state.rc_protocol, self.state.rc_channel_count),
+                                )
+                            } else if self.state.rc_protocol == "FAILSAFE" {
+                                (Color32::from_rgb(0xEF, 0x44, 0x44), "RC:FAILSAFE".to_string())
+                            } else if self.state.rc_protocol == "TIMEOUT" {
+                                (Color32::from_rgb(0xF5, 0x9E, 0x0B), "RC:TIMEOUT".to_string())
+                            } else {
+                                (Color32::from_rgb(0x94, 0xA3, 0xB8), "RC:NO_SIG".to_string())
+                            };
+                            let rc_btn = ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(rc_txt)
+                                        .monospace()
+                                        .size(10.0_f32)
+                                        .strong()
+                                        .color(rc_col),
+                                )
+                                .sense(egui::Sense::click()),
+                            );
+                            if rc_btn.on_hover_text("Click to open Radio Transmitter setup").clicked() {
+                                self.active_tab = 5;
+                            }
+                        }
+
+                        // 3. Clean IO Coprocessor Info (Show if width permits)
                         if avail_w > 260.0_f32 {
                             ui.separator();
                             let io_clean = if self.state.io_coprocessor.contains("OK") {
@@ -598,6 +657,63 @@ impl eframe::App for GcsApp {
                     });
                 });
             });
+
+        // 1.5 QGC-STYLE LIVE LOG DRAWER (Bottom Panel)
+        if self.show_log_drawer {
+            egui::TopBottomPanel::bottom("main_log_drawer")
+                .resizable(true)
+                .default_height(180.0_f32)
+                .min_height(100.0_f32)
+                .max_height(420.0_f32)
+                .show(ctx, |ui| {
+                    ui.add_space(4.0_f32);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("📋 PIXHAWK SYSTEM & CALIBRATION LOGS")
+                                .monospace()
+                                .size(11.0_f32)
+                                .strong()
+                                .color(Color32::from_rgb(0x38, 0xBD, 0xF8)),
+                        );
+                        ui.label(
+                            egui::RichText::new(format!("({} lines)", self.cli_history.len()))
+                                .monospace()
+                                .size(10.0_f32)
+                                .color(Color32::from_rgb(0x64, 0x74, 0x8B)),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("✕ Close").clicked() {
+                                self.show_log_drawer = false;
+                            }
+                            if ui.button("🗑 Clear").clicked() {
+                                self.cli_history.clear();
+                            }
+                        });
+                    });
+                    ui.separator();
+
+                    egui::ScrollArea::vertical()
+                        .id_source("main_log_scroll")
+                        .auto_shrink([false, false])
+                        .stick_to_bottom(true)
+                        .show(ui, |ui| {
+                            for line in &self.cli_history {
+                                let col = if line.contains("[ERROR]") || line.contains("FAIL") {
+                                    Color32::from_rgb(0xF8, 0x71, 0x71)
+                                } else if line.contains("[OK]") || line.contains("PASS") || line.contains("Saved") {
+                                    Color32::from_rgb(0x34, 0xD3, 0x99)
+                                } else if line.contains("[CAL_") || line.contains("[PARAM") {
+                                    Color32::from_rgb(0x38, 0xBD, 0xF8)
+                                } else if line.starts_with('>') {
+                                    Color32::from_rgb(0xFB, 0xBF, 0x24)
+                                } else {
+                                    Color32::from_rgb(0xCB, 0xD5, 0xE1)
+                                };
+                                ui.label(egui::RichText::new(line).monospace().size(10.5_f32).color(col));
+                            }
+                        });
+                });
+        }
 
         // 2. SLIDE-OVER CONFIG DRAWER (Right Side Panel - 380px)
         if self.show_config_drawer {
@@ -724,6 +840,7 @@ impl eframe::App for GcsApp {
                     (3, "CLI", "Interactive MAVLink / Shell CLI"),
                     (4, "PRM", "Vehicle Parameters & Compass (QGC Style)"),
                     (5, "RC",  "Radio Transmitter Setup & Channels (QGC Style)"),
+                    (6, "CAL", "Sensor Calibration & Pre-Flight Checklist"),
                 ];
 
                 ui.vertical_centered(|ui| {
@@ -834,6 +951,38 @@ impl eframe::App for GcsApp {
                                     let p_out = c + vec2(rad.cos() * 7.5_f32, rad.sin() * 7.5_f32);
                                     ui.painter().line_segment([p_in, p_out], Stroke::new(1.3_f32, icon_col));
                                 }
+                            }
+                            5 => {
+                                // RC Radio Transmitter Dual-Stick Glyph
+                                let box_r = Rect::from_center_size(icon_center, vec2(16.0_f32, 11.0_f32));
+                                ui.painter().rect_stroke(box_r, 2.0_f32, Stroke::new(1.2_f32, icon_col));
+                                ui.painter().circle_filled(icon_center + vec2(-3.5_f32, 0.5_f32), 2.0_f32, icon_col);
+                                ui.painter().circle_filled(icon_center + vec2(3.5_f32, 0.5_f32), 2.0_f32, icon_col);
+                                ui.painter().line_segment(
+                                    [icon_center + vec2(0.0_f32, -5.5_f32), icon_center + vec2(0.0_f32, -9.5_f32)],
+                                    Stroke::new(1.3_f32, icon_col),
+                                );
+                            }
+                            6 => {
+                                // CAL Compass / Crosshair Target Glyph
+                                ui.painter().circle_stroke(icon_center, 7.0_f32, Stroke::new(1.3_f32, icon_col));
+                                ui.painter().circle_filled(icon_center, 2.0_f32, icon_col);
+                                ui.painter().line_segment(
+                                    [icon_center + vec2(-9.5_f32, 0.0_f32), icon_center + vec2(-5.0_f32, 0.0_f32)],
+                                    Stroke::new(1.3_f32, icon_col),
+                                );
+                                ui.painter().line_segment(
+                                    [icon_center + vec2(5.0_f32, 0.0_f32), icon_center + vec2(9.5_f32, 0.0_f32)],
+                                    Stroke::new(1.3_f32, icon_col),
+                                );
+                                ui.painter().line_segment(
+                                    [icon_center + vec2(0.0_f32, -9.5_f32), icon_center + vec2(0.0_f32, -5.0_f32)],
+                                    Stroke::new(1.3_f32, icon_col),
+                                );
+                                ui.painter().line_segment(
+                                    [icon_center + vec2(0.0_f32, 5.0_f32), icon_center + vec2(0.0_f32, 9.5_f32)],
+                                    Stroke::new(1.3_f32, icon_col),
+                                );
                             }
                             _ => {}
                         }
@@ -985,6 +1134,32 @@ impl eframe::App for GcsApp {
                                 ui,
                                 full_rect,
                                 "Radio Transmitter Setup",
+                                &self.selected_port,
+                                self.selected_baud,
+                                &self.available_ports,
+                                &self.tx_ctrl,
+                            );
+                        }
+                    });
+            }
+            6 => {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::default().fill(Color32::from_rgb(0x08, 0x0B, 0x11)).inner_margin(12.0_f32))
+                    .show(ctx, |ui| {
+                        let full_rect = ui.max_rect();
+                        ui.add_enabled_ui(self.state.connected, |ui| {
+                            crate::ui::calib_view::render_calib_view(
+                                ui,
+                                &self.state,
+                                &mut self.calib_state,
+                                &self.tx_cmd,
+                            );
+                        });
+                        if !self.state.connected {
+                            crate::ui::overlay::render_disconnected_overlay(
+                                ui,
+                                full_rect,
+                                "Sensor Calibration & Pre-Flight Check",
                                 &self.selected_port,
                                 self.selected_baud,
                                 &self.available_ports,

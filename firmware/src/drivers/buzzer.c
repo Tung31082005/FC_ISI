@@ -82,6 +82,9 @@ static THD_WORKING_AREA(waBuzzerThread, 512);
 static thread_t *buzzer_thd = NULL;
 static binary_semaphore_t tune_sem;
 static volatile buzzer_tune_t active_tune = BUZZER_TUNE_NONE;
+static volatile uint16_t custom_tone_freq = 0;
+static volatile uint16_t custom_tone_dur = 0;
+static volatile bool custom_tone_pending = false;
 static volatile bool is_playing = false;
 static bool driver_initialized = false;
 
@@ -126,8 +129,20 @@ static THD_FUNCTION(BuzzerThread, arg) {
   chRegSetThreadName("Buzzer");
 
   while (!chThdShouldTerminateX()) {
-    /* Wait until a tune is requested */
+    /* Wait until a tune or tone is requested */
     chBSemWait(&tune_sem);
+
+    if (custom_tone_pending) {
+      uint16_t freq = custom_tone_freq;
+      uint16_t dur  = custom_tone_dur;
+      custom_tone_pending = false;
+      is_playing = true;
+      buzzer_hw_tone(freq);
+      chThdSleepMilliseconds(dur);
+      buzzer_hw_stop();
+      is_playing = false;
+      continue;
+    }
 
     buzzer_tune_t cur_tune = active_tune;
     const buzzer_note_t *notes = get_tune_notes(cur_tune);
@@ -183,9 +198,12 @@ void buzzer_init(void) {
 void buzzer_play_tone(uint16_t freq_hz, uint16_t duration_ms) {
   if (!driver_initialized) return;
 
-  buzzer_hw_tone(freq_hz);
-  chThdSleepMilliseconds(duration_ms);
-  buzzer_hw_stop();
+  /* Dispatch non-blocking to BuzzerThread so main/IWDG never stalls */
+  active_tune = BUZZER_TUNE_NONE;
+  custom_tone_freq = freq_hz;
+  custom_tone_dur  = duration_ms;
+  custom_tone_pending = true;
+  chBSemSignal(&tune_sem);
 }
 
 void buzzer_play_tune(buzzer_tune_t tune) {
@@ -193,6 +211,7 @@ void buzzer_play_tune(buzzer_tune_t tune) {
     return;
   }
 
+  custom_tone_pending = false;
   active_tune = tune;
   chBSemSignal(&tune_sem);
 }

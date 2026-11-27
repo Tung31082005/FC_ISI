@@ -17,7 +17,8 @@ static volatile uint32_t ring_tail = 0;
 
 /* Static buffers to prevent stack exhaustion */
 static FIL              log_file;
-static bool             file_is_open = false;
+static volatile bool    file_is_open = false;
+static volatile bool    flush_requested = false;
 static logger_stats_t   stats;
 static thread_t         *logger_tp = NULL;
 static FILINFO          scan_fno;
@@ -114,6 +115,12 @@ static THD_FUNCTION(LoggerThread, arg) {
     uint32_t available = head - tail;
 
     if (available == 0) {
+      if (flush_requested) {
+        f_sync(&log_file);
+        sync_timer = 0;
+        last_sync_bytes = stats.bytes_written;
+        flush_requested = false;
+      }
       continue;
     }
 
@@ -159,12 +166,13 @@ static THD_FUNCTION(LoggerThread, arg) {
       }
     }
 
-    /* Periodic FAT table sync: every 1.0 second (50 cycles) or every 4KB written */
+    /* Periodic FAT table sync: every 1.0 second (50 cycles) or every 4KB written, or on explicit flush request */
     sync_timer++;
-    if (sync_timer >= 50 || (stats.bytes_written - last_sync_bytes) >= 4096) {
+    if (flush_requested || sync_timer >= 50 || (stats.bytes_written - last_sync_bytes) >= 4096) {
       f_sync(&log_file);
       sync_timer = 0;
       last_sync_bytes = stats.bytes_written;
+      flush_requested = false;
     }
 
     /* Safety fallback: if too many consecutive errors, halt logger */
@@ -314,8 +322,13 @@ bool logger_log_event(const char *event_str) {
 }
 
 void logger_flush(void) {
-  if (file_is_open) {
-    f_sync(&log_file);
+  if (!file_is_open || !sdcard_is_mounted()) {
+    return;
+  }
+  /* Signal LoggerThread (sole owner of FIL log_file) to execute f_sync safely */
+  flush_requested = true;
+  for (int i = 0; i < 40 && flush_requested && file_is_open; i++) {
+    chThdSleepMilliseconds(5);
   }
 }
 

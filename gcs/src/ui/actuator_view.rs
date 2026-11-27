@@ -221,8 +221,31 @@ fn render_top_toolbar(
             ).on_hover_text("Commit actuator mapping and calibration parameters to Pixhawk FM25V02A FRAM");
 
             if save_btn.clicked() {
-                config.has_unsaved_changes = false;
-                config.set_status("Actuator parameters successfully written to Pixhawk FRAM");
+                config.set_status("Writing Actuator configuration to Pixhawk FRAM...");
+                let _ = tx_cmd.send(format!("act_frame {}\r\n", config.airframe.to_u8()));
+                for (i, pin) in config.main_pins.iter().enumerate() {
+                    let _ = tx_cmd.send(format!(
+                        "act_pin M {} {} {} {} {} {}\r\n",
+                        i,
+                        pin.function.to_u8(),
+                        pin.min_us,
+                        pin.max_us,
+                        pin.disarmed_us,
+                        if pin.reversed { 1 } else { 0 }
+                    ));
+                }
+                for (i, pin) in config.aux_pins.iter().enumerate() {
+                    let _ = tx_cmd.send(format!(
+                        "act_pin A {} {} {} {} {} {}\r\n",
+                        i,
+                        pin.function.to_u8(),
+                        pin.min_us,
+                        pin.max_us,
+                        pin.disarmed_us,
+                        if pin.reversed { 1 } else { 0 }
+                    ));
+                }
+                let _ = tx_cmd.send("act_save\r\n".to_string());
                 let _ = tx_cmd.send("param_save\r\n".to_string());
             }
 

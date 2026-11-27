@@ -21,7 +21,7 @@ extern "C" {
 
 /* Hardware PWM Constants (in microseconds) */
 #define PWM_PULSE_DISARMED  900   /**< Safe disarmed output (ESC completely stopped) */
-#define PWM_PULSE_IDLE      1050  /**< Motor idle spin pulse when armed @ 0% throttle */
+#define PWM_PULSE_IDLE      1080  /**< Motor idle spin pulse when armed @ 0% throttle */
 #define PWM_PULSE_MAX       2000  /**< Maximum 100% full throttle pulse */
 
 /**

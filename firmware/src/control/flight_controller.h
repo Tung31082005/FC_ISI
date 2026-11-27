@@ -61,6 +61,11 @@ typedef struct {
 void flight_controller_init(void);
 
 /**
+ * @brief Sync Attitude & Rate PID gains from FRAM param_mgr into active controllers.
+ */
+void flight_controller_sync_params(void);
+
+/**
  * @brief Reset internal controller states (integral terms, targets).
  */
 void flight_controller_reset(void);
@@ -96,6 +101,14 @@ void flight_controller_update_fast_loop(const float gyro_rad_s[3], uint16_t moto
  * @param[out] out Pointer to destination status structure.
  */
 void flight_controller_get_status(flight_controller_status_t *out);
+flight_mode_t flight_controller_get_mode(void);
+
+/**
+ * @brief Enable/disable disarmed bench override for ESC calibration and AUX motor testing.
+ * @details Prevents the 1000Hz fast loop from overwriting AUX 1-4 back to 900us while disarmed.
+ *          Automatically cleared as soon as the aircraft is armed.
+ */
+void flight_controller_set_bench_override(bool active);
 
 /**
  * @brief Set flight mode override (e.g. from CLI or GCS command).

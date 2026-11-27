@@ -11,8 +11,11 @@
  */
 
 #include "flight_controller.h"
+#include "ch.h"
+#include "hrt.h"
 #include "pwm_aux.h"
 #include "fast_math.h"
+#include "param_mgr.h"
 #include <string.h>
 #include <math.h>
 
@@ -32,7 +35,11 @@ typedef struct {
   bool  in_air;
 } fast_cmd_t;
 
-static volatile uint32_t seqlock = 0;
+static volatile bool bench_override = false;
+
+void flight_controller_set_bench_override(bool active) {
+  bench_override = active;
+}
 static fast_cmd_t        shared_cmd;
 
 /* Subsystem instances */
@@ -46,20 +53,51 @@ static flight_mode_t               active_mode = FLIGHT_MODE_STABILIZE;
 static flight_controller_status_t  diag_status;
 static float                       target_yaw_rad = 0.0f;
 static bool                        yaw_locked = false;
+static bool                        yaw_sp_valid = false;
+
+void flight_controller_sync_params(void) {
+  float rr_p = param_get(PARAM_MC_ROLLRATE_P);
+  float rr_i = param_get(PARAM_MC_ROLLRATE_I);
+  float rr_d = param_get(PARAM_MC_ROLLRATE_D);
+
+  float pr_p = param_get(PARAM_MC_PITCHRATE_P);
+  float pr_i = param_get(PARAM_MC_PITCHRATE_I);
+  float pr_d = param_get(PARAM_MC_PITCHRATE_D);
+
+  float yr_p = param_get(PARAM_MC_YAWRATE_P);
+  float yr_i = param_get(PARAM_MC_YAWRATE_I);
+  float yr_d = param_get(PARAM_MC_YAWRATE_D);
+
+  float r_p  = param_get(PARAM_MC_ROLL_P);
+  float p_p  = param_get(PARAM_MC_PITCH_P);
+  float y_p  = param_get(PARAM_MC_YAW_P);
+  float max_ang = param_get(PARAM_MC_MAX_ANGLE_DEG) * DEG_TO_RAD_F;
+
+  chSysLock();
+  rate_control_set_gains(&rate_ctrl, 0, rr_p, rr_i, rr_d, 0.0f);
+  rate_control_set_gains(&rate_ctrl, 1, pr_p, pr_i, pr_d, 0.0f);
+  rate_control_set_gains(&rate_ctrl, 2, yr_p, yr_i, yr_d, 0.0f);
+  att_ctrl.p_roll  = r_p;
+  att_ctrl.p_pitch = p_p;
+  att_ctrl.p_yaw   = y_p;
+  att_ctrl.max_tilt_rad = max_ang;
+  chSysUnlock();
+}
 
 void flight_controller_init(void) {
   altitude_control_init(&alt_ctrl);
   attitude_control_init(&att_ctrl);
   rate_control_init(&rate_ctrl);
   mixer_init(&mixer);
+  flight_controller_sync_params();
 
   active_mode = FLIGHT_MODE_STABILIZE;
   target_yaw_rad = 0.0f;
   yaw_locked = false;
+  yaw_sp_valid = false;
 
   memset(&shared_cmd, 0, sizeof(shared_cmd));
   memset(&diag_status, 0, sizeof(diag_status));
-  seqlock = 0;
 
   /* Ensure AUX 1-4 start in disarmed safe state */
   for (uint8_t i = 1; i <= 4; i++) {
@@ -72,15 +110,16 @@ void flight_controller_reset(void) {
   rate_control_reset(&rate_ctrl);
   target_yaw_rad = 0.0f;
   yaw_locked = false;
+  yaw_sp_valid = false;
 
-  seqlock++;
+  chSysLock();
   shared_cmd.target_rate_sp[0] = 0.0f;
   shared_cmd.target_rate_sp[1] = 0.0f;
   shared_cmd.target_rate_sp[2] = 0.0f;
   shared_cmd.target_thrust     = 0.0f;
   shared_cmd.is_armed          = false;
   shared_cmd.in_air            = false;
-  seqlock++;
+  chSysUnlock();
 }
 
 void flight_controller_update_outer_loop(const rc_input_data_t *rc,
@@ -108,7 +147,8 @@ void flight_controller_update_outer_loop(const rc_input_data_t *rc,
   float current_climb_ms = (alt != NULL) ? alt->climb_rate_ms : 0.0f;
   float current_throttle = (rc != NULL && rc->active) ? rc->throttle : 0.0f;
 
-  bool in_air = armed && (current_throttle > IN_AIR_MIN_THRUST || current_height_m > IN_AIR_MIN_HEIGHT_M);
+  /* Never declare in_air from barometer drift alone while throttle stick is at zero */
+  bool in_air = armed && (current_throttle > IN_AIR_MIN_THRUST);
 
   /* 3. Outer Loop Angle / Attitude Generation */
   float target_roll_rad = 0.0f;
@@ -119,6 +159,7 @@ void flight_controller_update_outer_loop(const rc_input_data_t *rc,
   if (!armed || rc == NULL || !rc->active) {
     /* Safe zero state when disarmed or signal lost */
     yaw_locked = false;
+    yaw_sp_valid = false;
     rate_sp[0] = 0.0f;
     rate_sp[1] = 0.0f;
     rate_sp[2] = 0.0f;
@@ -127,24 +168,31 @@ void flight_controller_update_outer_loop(const rc_input_data_t *rc,
   } else if (active_mode == FLIGHT_MODE_ACRO) {
     /* Acro Mode: Direct stick to rate mapping */
     yaw_locked = false;
+    yaw_sp_valid = false;
     rate_sp[0] = rc->roll * MAX_ACRO_RATE_RAD_S;
     rate_sp[1] = rc->pitch * MAX_ACRO_RATE_RAD_S;
     rate_sp[2] = rc->yaw * MAX_YAW_RATE_RAD_S;
     effective_thrust = rc->throttle;
   } else {
     /* Stabilize or Altitude Hold: Angle Control Mode */
-    target_roll_rad  = rc->roll * MAX_TILT_ANGLE_RAD;
-    target_pitch_rad = rc->pitch * MAX_TILT_ANGLE_RAD;
+    target_roll_rad  = rc->roll * att_ctrl.max_tilt_rad;
+    target_pitch_rad = rc->pitch * att_ctrl.max_tilt_rad;
+    attitude_control_clamp_tilt(&target_roll_rad, &target_pitch_rad, att_ctrl.max_tilt_rad);
 
-    /* Heading Hold Logic: Lock yaw when stick centered, slew when deflected */
+    /* Heading Hold Logic: Lock yaw when stick centered, integrate continuously when deflected */
     if (ahrs != NULL) {
       if (fabsf(rc->yaw) > 0.05f) {
+        if (!yaw_sp_valid) {
+          target_yaw_rad = ahrs->euler.yaw;
+          yaw_sp_valid = true;
+        }
         yaw_locked = false;
-        target_yaw_rad = ahrs->euler.yaw + rc->yaw * MAX_YAW_RATE_RAD_S * dt;
+        target_yaw_rad += rc->yaw * MAX_YAW_RATE_RAD_S * dt;
       } else {
         if (!yaw_locked) {
           target_yaw_rad = ahrs->euler.yaw;
           yaw_locked = true;
+          yaw_sp_valid = true;
         }
       }
 
@@ -175,17 +223,18 @@ void flight_controller_update_outer_loop(const rc_input_data_t *rc,
     }
   }
 
-  /* 4. Atomically commit commands to shared fast-loop buffer (Seqlock) */
-  seqlock++;
+  /* 4. Atomically commit commands to shared fast-loop buffer (chSysLock prevents HIGHPRIO preemption) */
+  chSysLock();
   shared_cmd.target_rate_sp[0] = rate_sp[0];
   shared_cmd.target_rate_sp[1] = rate_sp[1];
   shared_cmd.target_rate_sp[2] = rate_sp[2];
   shared_cmd.target_thrust     = effective_thrust;
   shared_cmd.is_armed          = armed;
   shared_cmd.in_air            = in_air;
-  seqlock++;
+  chSysUnlock();
 
   /* 5. Update diagnostic snapshot */
+  chSysLock();
   diag_status.mode              = active_mode;
   diag_status.is_armed          = armed;
   diag_status.in_air            = in_air;
@@ -196,34 +245,54 @@ void flight_controller_update_outer_loop(const rc_input_data_t *rc,
   diag_status.target_rate_sp[1] = rate_sp[1];
   diag_status.target_rate_sp[2] = rate_sp[2];
   diag_status.target_thrust     = effective_thrust;
+  chSysUnlock();
 }
 
 void flight_controller_update_fast_loop(const float gyro_rad_s[3], uint16_t motor_pwm[4]) {
   /*
-   * 1. Lock-free Atomic Read of Outer Loop Commands (Seqlock reader)
+   * 1. Atomic Read of Outer Loop Commands (Zero spinlock, immune to priority inversion)
    */
   fast_cmd_t cmd;
-  do {
-    uint32_t seq = seqlock;
-    if (seq & 1U) continue; /* Write in progress, wait */
-    cmd = shared_cmd;
-    if (seqlock == seq) break; /* Consistent snapshot verified */
-  } while (true);
+  chSysLock();
+  cmd = shared_cmd;
+  chSysUnlock();
 
   uint16_t pwm_out[4] = {PWM_PULSE_DISARMED, PWM_PULSE_DISARMED, PWM_PULSE_DISARMED, PWM_PULSE_DISARMED};
   float torque[3] = {0.0f, 0.0f, 0.0f};
 
   if (!cmd.is_armed) {
-    /* Disarmed: Enforce strictly 900 us on all 4 motors */
+    /* Disarmed: Enforce strictly 900 us on all 4 motors unless bench override (ESC cal / motor test) is active */
     rate_control_reset(&rate_ctrl);
-    for (uint8_t i = 1; i <= 4; i++) {
-      pwm_aux_set_pulse(i, PWM_PULSE_DISARMED);
+    if (!bench_override) {
+      for (uint8_t i = 1; i <= 4; i++) {
+        pwm_aux_set_pulse(i, PWM_PULSE_DISARMED);
+      }
+    }
+  } else if (!cmd.in_air && cmd.target_thrust < 0.05f) {
+    /* Armed at 0% throttle on the ground: hold smooth idle (1050us) without fighting desk vibration */
+    bench_override = false;
+    rate_control_reset(&rate_ctrl);
+    for (uint8_t i = 0; i < 4; i++) {
+      pwm_out[i] = PWM_PULSE_IDLE;
+      pwm_aux_set_pulse(i + 1, PWM_PULSE_IDLE);
     }
   } else {
+    bench_override = false;
+    static uint32_t last_fast_loop_us = 0;
+    uint32_t now_us = hrt_micros();
+    float dt_fast = 0.001f;
+    if (last_fast_loop_us != 0U) {
+      uint32_t elapsed_us = now_us - last_fast_loop_us;
+      if (elapsed_us >= 200U && elapsed_us <= 5000U) {
+        dt_fast = (float)elapsed_us * 1e-6f;
+      }
+    }
+    last_fast_loop_us = now_us;
+
     /*
      * 2. Inner Rate Controller (@ 1000Hz): Gyro rate -> Control torques
      */
-    rate_control_update(&rate_ctrl, cmd.target_rate_sp, gyro_rad_s, 0.001f, cmd.in_air, torque);
+    rate_control_update(&rate_ctrl, cmd.target_rate_sp, gyro_rad_s, dt_fast, cmd.in_air, torque);
 
     /*
      * 3. Quad-X Motor Mixer & Dynamic Desaturation (@ 1000Hz)
@@ -249,6 +318,7 @@ void flight_controller_update_fast_loop(const float gyro_rad_s[3], uint16_t moto
   }
 
   /* Cache diagnostics */
+  chSysLock();
   diag_status.torque_demand[0] = torque[0];
   diag_status.torque_demand[1] = torque[1];
   diag_status.torque_demand[2] = torque[2];
@@ -256,16 +326,23 @@ void flight_controller_update_fast_loop(const float gyro_rad_s[3], uint16_t moto
   diag_status.motor_pwm[1]     = pwm_out[1];
   diag_status.motor_pwm[2]     = pwm_out[2];
   diag_status.motor_pwm[3]     = pwm_out[3];
+  chSysUnlock();
 }
 
 void flight_controller_get_status(flight_controller_status_t *out) {
   if (out != NULL) {
+    chSysLock();
     *out = diag_status;
+    chSysUnlock();
   }
 }
 
 void flight_controller_set_mode(flight_mode_t mode) {
   active_mode = mode;
+}
+
+flight_mode_t flight_controller_get_mode(void) {
+  return active_mode;
 }
 
 const char *flight_controller_get_mode_name(flight_mode_t mode) {

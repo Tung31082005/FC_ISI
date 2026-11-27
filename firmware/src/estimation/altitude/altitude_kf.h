@@ -90,6 +90,11 @@ void altitude_kf_predict_imu(float ax, float ay, float az,
 void altitude_kf_update_baro(float baro_alt_m, float dt, bool in_ground_effect);
 
 /**
+ * @brief Slowly tracks ground barometric datum to zero altitude while disarmed.
+ */
+void altitude_kf_track_ground(float baro_alt_m, float dt);
+
+/**
  * @brief Lock-free atomic snapshot read of the altitude state via Seqlock.
  * @param[out] out Destination struct to copy snapshot into.
  * @return true if read was consistent, false if torn read (rare, retry).

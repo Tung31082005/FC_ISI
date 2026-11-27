@@ -5,6 +5,7 @@
  */
 
 #include "battery.h"
+#include "param_mgr.h"
 #include <string.h>
 
 #define BATTERY_NUM_CHANNELS        3U
@@ -81,11 +82,17 @@ static THD_FUNCTION(BatteryThread, arg) {
   float   filt_5v   = 5.0f;
   bool    first_run = true;
   uint8_t latched_cell_count = 0;
-  systime_t next_time = chVTGetSystemTime();
+  systime_t prev_time = chVTGetSystemTime();
 
   while (true) {
-    next_time += TIME_MS2I(50);
-    chThdSleepUntil(next_time); /* Exact, jitter-free 20.00 Hz clocking */
+    systime_t next_time = chTimeAddX(prev_time, TIME_MS2I(50));
+    if (chTimeIsInRangeX(chVTGetSystemTime(), prev_time, next_time)) {
+      chThdSleepUntilWindowed(prev_time, next_time);
+      prev_time = next_time;
+    } else {
+      chThdSleepMilliseconds(1);
+      prev_time = chVTGetSystemTime();
+    }
 
     /* Perform synchronous ADC conversion across 8 samples */
     msg_t res = adcConvert(&ADCD1, &adc_battery_grp, adc_samples, BATTERY_BUF_DEPTH);
@@ -172,6 +179,8 @@ static THD_FUNCTION(BatteryThread, arg) {
           latched_cell_count = 3U; /* 3S (Nominal 11.1V, Max 12.6V) */
         } else if (filt_volt < 17.40f) {
           latched_cell_count = 4U; /* 4S (Nominal 14.8V, Max 16.8V) */
+        } else if (filt_volt < 21.75f) {
+          latched_cell_count = 5U; /* 5S (Nominal 18.5V, Max 21.0V) */
         } else if (filt_volt < 26.10f) {
           latched_cell_count = 6U; /* 6S (Nominal 22.2V, Max 25.2V) */
         } else {
@@ -186,9 +195,23 @@ static THD_FUNCTION(BatteryThread, arg) {
       battery_data.cell_voltage_v = filt_volt / (float)latched_cell_count;
       battery_data.percentage     = calculate_lipo_percentage(battery_data.cell_voltage_v);
 
-      if (battery_data.cell_voltage_v <= BATT_CELL_CRIT_VOLT) {
+      float warn_v = param_get(PARAM_BAT_WARN_VOLT);
+      float crit_v = param_get(PARAM_BAT_CRIT_VOLT);
+      if (warn_v < 3.0f) warn_v = BATT_CELL_WARN_VOLT;
+      if (crit_v < 2.8f) crit_v = BATT_CELL_CRIT_VOLT;
+
+      /* PARAM_BAT_*_VOLT can be configured as pack voltage (> 5V) or per-cell voltage (<= 5V).
+       * Also enforce per-cell safety floor (BATT_CELL_CRIT_VOLT / BATT_CELL_WARN_VOLT) for 4S-6S packs. */
+      bool is_crit = (crit_v > 5.0f)
+                     ? (battery_data.voltage_v <= crit_v || battery_data.cell_voltage_v <= BATT_CELL_CRIT_VOLT)
+                     : (battery_data.cell_voltage_v <= crit_v);
+      bool is_warn = (warn_v > 5.0f)
+                     ? (battery_data.voltage_v <= warn_v || battery_data.cell_voltage_v <= BATT_CELL_WARN_VOLT)
+                     : (battery_data.cell_voltage_v <= warn_v);
+
+      if (is_crit) {
         battery_data.status = BATTERY_STATUS_CRITICAL;
-      } else if (battery_data.cell_voltage_v <= BATT_CELL_WARN_VOLT) {
+      } else if (is_warn) {
         battery_data.status = BATTERY_STATUS_WARNING;
       } else {
         battery_data.status = BATTERY_STATUS_OK;

@@ -29,6 +29,7 @@ extern "C" {
 /* Sector Boundaries */
 #define FRAM_ADDR_SYS_HEADER    0x0000U
 #define FRAM_ADDR_CALIB_DATA    0x0100U
+#define FRAM_ADDR_ACTUATOR_CFG  0x0400U
 #define FRAM_ADDR_PARAMS_TABLE  0x0800U
 #define FRAM_ADDR_BACKUP_SECTOR 0x4000U
 
@@ -49,6 +50,23 @@ typedef struct __attribute__((packed)) {
   uint32_t  calib_timestamp;        /* Timestamp of calibration */
   uint32_t  crc32;                  /* CRC32 of above fields */
 } param_calib_t;
+
+typedef struct __attribute__((packed)) {
+  uint16_t  min_us;     /* Min active PWM pulse (us) - 2-byte aligned */
+  uint16_t  max_us;     /* Max active PWM pulse (us) - 2-byte aligned */
+  uint16_t  disarm_us;  /* Disarmed PWM pulse (us) - 2-byte aligned */
+  uint8_t   func;       /* PinFunction ID (0=Disabled, 1..8=Motor1..8, 9..12=Servo1..4, 13..20=RcPass1..8, 21=Cam, 22=Gear) */
+  uint8_t   reversed;   /* 1 if reversed, 0 otherwise */
+} param_pin_cfg_t;
+
+typedef struct __attribute__((packed)) {
+  uint32_t        magic;        /* PARAM_MAGIC_VAL */
+  uint8_t         airframe;     /* 0=QuadX, 1=QuadPlus, 2=HexaX, 3=OctoX, 4=FixedWing */
+  uint8_t         reserved[3];
+  param_pin_cfg_t main_pins[8]; /* MAIN 1..8 (PX4IO) */
+  param_pin_cfg_t aux_pins[6];  /* AUX 1..6 (FMU TIM1/TIM4) */
+  uint32_t        crc32;        /* CRC32 of above fields */
+} param_actuator_t;
 
 /**
  * @brief   System Metadata Header (Stored in FRAM Sector 0).
@@ -106,6 +124,14 @@ typedef enum {
   PARAM_CAL_MAG0_YOFF,      /* Mag 0 Hard-Iron Y offset [Gauss] */
   PARAM_CAL_MAG0_ZOFF,      /* Mag 0 Hard-Iron Z offset [Gauss] */
 
+  /* Accelerometer Calibration Parameters (SI units: m/s^2 & scale factor) */
+  PARAM_CAL_ACC0_XOFF,      /* Accel 0 X-axis zero-g offset [m/s^2] */
+  PARAM_CAL_ACC0_YOFF,      /* Accel 0 Y-axis zero-g offset [m/s^2] */
+  PARAM_CAL_ACC0_ZOFF,      /* Accel 0 Z-axis zero-g offset [m/s^2] */
+  PARAM_CAL_ACC0_XSCALE,    /* Accel 0 X-axis scale factor */
+  PARAM_CAL_ACC0_YSCALE,    /* Accel 0 Y-axis scale factor */
+  PARAM_CAL_ACC0_ZSCALE,    /* Accel 0 Z-axis scale factor */
+
   /* Circuit Breakers (PX4 Standard) */
   PARAM_CBRK_IO_SAFETY,     /* 22027=Disable physical safety button requirement */
 
@@ -115,6 +141,11 @@ typedef enum {
   PARAM_RC_MAP_RTL_SW,      /* Default: 7 (CH7) */
   PARAM_RC_MAP_KILL_SW,     /* Default: 8 (CH8) */
   PARAM_RC_MAP_BEEP_SW,     /* Default: 9 (CH9) */
+
+  /* Gyroscope Calibration Parameters (deg/s) */
+  PARAM_CAL_GYRO0_XOFF,     /* Gyro 0 X-axis zero-rate offset [deg/s] */
+  PARAM_CAL_GYRO0_YOFF,     /* Gyro 0 Y-axis zero-rate offset [deg/s] */
+  PARAM_CAL_GYRO0_ZOFF,     /* Gyro 0 Z-axis zero-rate offset [deg/s] */
 
   PARAM_COUNT
 } param_id_t;
@@ -179,6 +210,16 @@ param_calib_t* param_get_calib(void);
  * @brief   Save calibration data to FRAM with updated CRC32.
  */
 bool param_save_calib(const param_calib_t *calib);
+
+/**
+ * @brief   Get pointer to actuator & pin mapping cache.
+ */
+param_actuator_t* param_get_actuator(void);
+
+/**
+ * @brief   Save actuator & pin mapping to FRAM with updated CRC32.
+ */
+bool param_save_actuator(const param_actuator_t *act);
 
 /**
  * @brief   Get parameter name string by ID.

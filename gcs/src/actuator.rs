@@ -123,6 +123,62 @@ impl PinFunction {
         }
     }
 
+    pub fn to_u8(&self) -> u8 {
+        match self {
+            Self::Disabled => 0,
+            Self::Motor1 => 1,
+            Self::Motor2 => 2,
+            Self::Motor3 => 3,
+            Self::Motor4 => 4,
+            Self::Motor5 => 5,
+            Self::Motor6 => 6,
+            Self::Motor7 => 7,
+            Self::Motor8 => 8,
+            Self::Servo1 => 9,
+            Self::Servo2 => 10,
+            Self::Servo3 => 11,
+            Self::Servo4 => 12,
+            Self::RcPass1 => 13,
+            Self::RcPass2 => 14,
+            Self::RcPass3 => 15,
+            Self::RcPass4 => 16,
+            Self::RcPass5 => 17,
+            Self::RcPass6 => 18,
+            Self::RcPass7 => 19,
+            Self::RcPass8 => 20,
+            Self::CameraTrigger => 21,
+            Self::LandingGear => 22,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Motor1,
+            2 => Self::Motor2,
+            3 => Self::Motor3,
+            4 => Self::Motor4,
+            5 => Self::Motor5,
+            6 => Self::Motor6,
+            7 => Self::Motor7,
+            8 => Self::Motor8,
+            9 => Self::Servo1,
+            10 => Self::Servo2,
+            11 => Self::Servo3,
+            12 => Self::Servo4,
+            13 => Self::RcPass1,
+            14 => Self::RcPass2,
+            15 => Self::RcPass3,
+            16 => Self::RcPass4,
+            17 => Self::RcPass5,
+            18 => Self::RcPass6,
+            19 => Self::RcPass7,
+            20 => Self::RcPass8,
+            21 => Self::CameraTrigger,
+            22 => Self::LandingGear,
+            _ => Self::Disabled,
+        }
+    }
+
     pub const ALL: &'static [PinFunction] = &[
         PinFunction::Disabled,
         PinFunction::Motor1,
@@ -194,6 +250,26 @@ impl AirframeType {
             Self::HexaX => Self::OctoX,
             Self::OctoX => Self::FixedWing,
             Self::FixedWing => Self::QuadX,
+        }
+    }
+
+    pub fn to_u8(&self) -> u8 {
+        match self {
+            Self::QuadX => 0,
+            Self::QuadPlus => 1,
+            Self::HexaX => 2,
+            Self::OctoX => 3,
+            Self::FixedWing => 4,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::QuadPlus,
+            2 => Self::HexaX,
+            3 => Self::OctoX,
+            4 => Self::FixedWing,
+            _ => Self::QuadX,
         }
     }
 }
@@ -350,5 +426,78 @@ impl ActuatorConfig {
     pub fn set_status(&mut self, msg: &str) {
         self.status_message = msg.to_string();
         self.status_time = Some(std::time::Instant::now());
+    }
+
+    /// Parse actuator configuration response lines sent by Pixhawk FRAM (`act_list` / `act_save`)
+    pub fn parse_cli_line(&mut self, line: &str) -> bool {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("[ACT_FRAME]") {
+            if let Ok(id) = rest.trim().parse::<u8>() {
+                self.airframe = AirframeType::from_u8(id);
+                return true;
+            }
+        } else if let Some(rest) = t.strip_prefix("[ACT_PIN]") {
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            if parts.len() == 7 {
+                let bank = parts[0];
+                if let (Ok(idx), Ok(func), Ok(min_u), Ok(max_u), Ok(dis_u), Ok(rev)) = (
+                    parts[1].parse::<usize>(),
+                    parts[2].parse::<u8>(),
+                    parts[3].parse::<u16>(),
+                    parts[4].parse::<u16>(),
+                    parts[5].parse::<u16>(),
+                    parts[6].parse::<u8>(),
+                ) {
+                    let pin_opt = if bank == "M" && idx < 8 {
+                        Some(&mut self.main_pins[idx])
+                    } else if bank == "A" && idx < 6 {
+                        Some(&mut self.aux_pins[idx])
+                    } else {
+                        None
+                    };
+                    if let Some(pin) = pin_opt {
+                        pin.function = PinFunction::from_u8(func);
+                        pin.min_us = min_u;
+                        pin.max_us = max_u;
+                        pin.disarmed_us = dis_u;
+                        pin.reversed = rev != 0;
+                        return true;
+                    }
+                }
+            }
+        } else if t == "[ACT_SYNC_DONE]" {
+            self.has_unsaved_changes = false;
+            self.set_status("Synced Actuator Configuration from Pixhawk FRAM");
+            return true;
+        } else if t.starts_with("[ACT_SAVED]") {
+            self.has_unsaved_changes = false;
+            self.set_status("✔ Actuator parameters saved & verified in Pixhawk FRAM!");
+            return true;
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_actuator_cli_roundtrip_parsing() {
+        let mut cfg = ActuatorConfig::new();
+        assert!(cfg.parse_cli_line("[ACT_FRAME] 2"));
+        assert_eq!(cfg.airframe, AirframeType::HexaX);
+
+        assert!(cfg.parse_cli_line("[ACT_PIN] M 0 0 1000 2000 900 0"));
+        assert_eq!(cfg.main_pins[0].function, PinFunction::Disabled);
+
+        assert!(cfg.parse_cli_line("[ACT_PIN] A 3 4 1050 1950 900 1"));
+        assert_eq!(cfg.aux_pins[3].function, PinFunction::Motor4);
+        assert_eq!(cfg.aux_pins[3].min_us, 1050);
+        assert_eq!(cfg.aux_pins[3].max_us, 1950);
+        assert!(cfg.aux_pins[3].reversed);
+
+        assert!(cfg.parse_cli_line("[ACT_SYNC_DONE]"));
+        assert!(!cfg.has_unsaved_changes);
     }
 }

@@ -19,18 +19,27 @@ pub enum SerialControl {
 pub fn prioritize_serial_ports(ports: Vec<serialport::SerialPortInfo>) -> Vec<String> {
     let mut candidates = ports;
     candidates.sort_by(|a, b| {
-        let a_is_pixhawk = matches!(&a.port_type, serialport::SerialPortType::UsbPort(usb) 
-            if usb.vid == 0x26AC || usb.vid == 0x0483 || usb.product.as_deref().map_or(false, |p| {
-                let l = p.to_lowercase();
-                l.contains("pixhawk") || l.contains("px4") || l.contains("fmu") || l.contains("stm32")
-            })
-        );
-        let b_is_pixhawk = matches!(&b.port_type, serialport::SerialPortType::UsbPort(usb) 
-            if usb.vid == 0x26AC || usb.vid == 0x0483 || usb.product.as_deref().map_or(false, |p| {
-                let l = p.to_lowercase();
-                l.contains("pixhawk") || l.contains("px4") || l.contains("fmu") || l.contains("stm32")
-            })
-        );
+        let is_pixhawk = |p: &serialport::SerialPortInfo| -> bool {
+            if let serialport::SerialPortType::UsbPort(usb) = &p.port_type {
+                if usb.vid == 0x26AC || (usb.vid == 0x0483 && usb.pid == 0x5740) {
+                    return true;
+                }
+                if let Some(ref prod) = usb.product {
+                    let l = prod.to_lowercase();
+                    if l.contains("pixhawk") || l.contains("px4") || l.contains("fmu") || l.contains("stm32 virtual com") || l.contains("stmicroelectronics") {
+                        return true;
+                    }
+                }
+                if usb.vid == 0x0483 {
+                    return true;
+                }
+            }
+            let name_lower = p.port_name.to_lowercase();
+            name_lower.contains("stm32") || name_lower.contains("pixhawk")
+        };
+
+        let a_is_pixhawk = is_pixhawk(a);
+        let b_is_pixhawk = is_pixhawk(b);
 
         let a_is_usb = matches!(&a.port_type, serialport::SerialPortType::UsbPort(_));
         let b_is_usb = matches!(&b.port_type, serialport::SerialPortType::UsbPort(_));
@@ -146,12 +155,14 @@ impl SerialReader {
                     state.port_name = port_name.clone();
                     state.baud_rate = current_baud;
 
-                    // 20ms timeout gives Windows USB driver sufficient packet frame margin
+                    // 250ms timeout gives Windows USB CDC driver ample margin for WriteFile without blocking reads
                     match serialport::new(&port_name, current_baud)
-                        .timeout(Duration::from_millis(20))
+                        .timeout(Duration::from_millis(250))
                         .open()
                     {
                         Ok(mut port) => {
+                            let _ = port.write_data_terminal_ready(true);
+                            let _ = port.write_request_to_send(true);
                             log::info!("Successfully connected to {}", port_name);
                             state.connected = true;
                             last_successful_port = Some(port_name.clone());
@@ -159,6 +170,8 @@ impl SerialReader {
 
                             let mut read_buf = [0u8; 2048];
                             let mut line_accumulator = String::with_capacity(4096);
+                            let mut last_cmd_time = std::time::Instant::now() - Duration::from_millis(100);
+                            let mut consecutive_write_timeouts = 0;
 
                             'stream: while running.load(Ordering::Relaxed) {
                                 // Check for dynamic control messages
@@ -188,16 +201,30 @@ impl SerialReader {
                                     }
                                 }
 
-                                // Drain and dispatch pending outgoing commands
-                                while let Ok(cmd) = rx_cmd.try_recv() {
-                                    if let Err(e) = port.write_all(cmd.as_bytes()) {
-                                        log::error!("Serial command write error: {} (triggering reconnect...)", e);
-                                        break 'stream;
-                                    } else if let Err(e) = port.flush() {
-                                        log::error!("Serial command flush error: {} (triggering reconnect...)", e);
-                                        break 'stream;
-                                    } else {
-                                        log::info!("Dispatched serial command: {:?}", cmd);
+                                // Pace outgoing commands (50ms minimum interval) so ChibiOS 50Hz cli_poll
+                                // cleanly drains every command and never overflows USB OUT/IN endpoints.
+                                // Avoid port.flush() (Win32 FlushFileBuffers stalls usbser.sys).
+                                if last_cmd_time.elapsed() >= Duration::from_millis(50) {
+                                    if let Ok(cmd) = rx_cmd.try_recv() {
+                                        last_cmd_time = std::time::Instant::now();
+                                        if let Err(e) = port.write_all(cmd.as_bytes()) {
+                                            if e.kind() == std::io::ErrorKind::TimedOut || e.raw_os_error() == Some(121) {
+                                                consecutive_write_timeouts += 1;
+                                                log::warn!("Serial write transient timeout (os error 121) [{}/3]: {}", consecutive_write_timeouts, e);
+                                                let _ = port.clear(serialport::ClearBuffer::All);
+                                                if consecutive_write_timeouts >= 3 {
+                                                    log::error!("Serial port wedged on {} after 3 timeouts. Triggering clean re-open...", port_name);
+                                                    break 'stream;
+                                                }
+                                                thread::sleep(Duration::from_millis(50));
+                                            } else {
+                                                log::error!("Serial command write error: {} (triggering reconnect...)", e);
+                                                break 'stream;
+                                            }
+                                        } else {
+                                            consecutive_write_timeouts = 0;
+                                            log::info!("Dispatched serial command: {:?}", cmd);
+                                        }
                                     }
                                 }
 

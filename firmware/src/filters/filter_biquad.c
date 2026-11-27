@@ -45,7 +45,12 @@ void filter_biquad_init_lowpass(filter_biquad_t *filter, float cutoff_freq_hz, f
 
 float filter_biquad_apply(filter_biquad_t *filter, float input) {
   if (filter == NULL) {
-    return input;
+    return isfinite(input) ? input : 0.0f;
+  }
+  if (!isfinite(input)) {
+    filter->d1 = 0.0f;
+    filter->d2 = 0.0f;
+    return 0.0f;
   }
 
   /* Transposed Direct Form II difference equations:
@@ -56,6 +61,12 @@ float filter_biquad_apply(filter_biquad_t *filter, float input) {
   float output = filter->b0 * input + filter->d1;
   filter->d1 = filter->b1 * input - filter->a1 * output + filter->d2;
   filter->d2 = filter->b2 * input - filter->a2 * output;
+
+  if (!isfinite(output) || !isfinite(filter->d1) || !isfinite(filter->d2)) {
+    filter->d1 = 0.0f;
+    filter->d2 = 0.0f;
+    return 0.0f;
+  }
 
   return output;
 }

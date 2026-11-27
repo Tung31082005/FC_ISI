@@ -58,12 +58,16 @@ bool telemetry_set_baudrate(uint8_t port, uint32_t baud) {
     sdStop(&SD2);
     telem1_cfg.speed = baud;
     sdStart(&SD2, &telem1_cfg);
+    chSysLock();
     telem_stats.baudrate_telem1 = baud;
+    chSysUnlock();
   } else if (port == TELEM_PORT_2) {
     sdStop(&SD3);
     telem2_cfg.speed = baud;
     sdStart(&SD3, &telem2_cfg);
+    chSysLock();
     telem_stats.baudrate_telem2 = baud;
+    chSysUnlock();
   } else {
     chMtxUnlock(&telem_mutex);
     return false;
@@ -73,9 +77,12 @@ bool telemetry_set_baudrate(uint8_t port, uint32_t baud) {
 }
 
 uint32_t telemetry_get_baudrate(uint8_t port) {
-  if (port == TELEM_PORT_1) return telem_stats.baudrate_telem1;
-  if (port == TELEM_PORT_2) return telem_stats.baudrate_telem2;
-  return 0;
+  uint32_t baud = 0;
+  chSysLock();
+  if (port == TELEM_PORT_1) baud = telem_stats.baudrate_telem1;
+  else if (port == TELEM_PORT_2) baud = telem_stats.baudrate_telem2;
+  chSysUnlock();
+  return baud;
 }
 
 size_t telemetry_write(uint8_t port, const uint8_t *data, size_t len) {
@@ -83,15 +90,15 @@ size_t telemetry_write(uint8_t port, const uint8_t *data, size_t len) {
 
   size_t written = 0;
   if (port == TELEM_PORT_1) {
-    chMtxLock(&telem_mutex);
     written = chnWriteTimeout(&SD2, data, len, TIME_MS2I(20));
+    chSysLock();
     telem_stats.tx_bytes_telem1 += (uint32_t)written;
-    chMtxUnlock(&telem_mutex);
+    chSysUnlock();
   } else if (port == TELEM_PORT_2) {
-    chMtxLock(&telem_mutex);
     written = chnWriteTimeout(&SD3, data, len, TIME_MS2I(20));
+    chSysLock();
     telem_stats.tx_bytes_telem2 += (uint32_t)written;
-    chMtxUnlock(&telem_mutex);
+    chSysUnlock();
   }
   return written;
 }
@@ -107,11 +114,16 @@ size_t telemetry_read(uint8_t port, uint8_t *buffer, size_t max_len, sysinterval
     msg_t c = chnGetTimeout(sd, timeout);
     if (c < Q_OK) break;
     buffer[bytes_read++] = (uint8_t)c;
+  }
+
+  if (bytes_read > 0) {
+    chSysLock();
     if (port == TELEM_PORT_1) {
-      telem_stats.rx_bytes_telem1++;
+      telem_stats.rx_bytes_telem1 += (uint32_t)bytes_read;
     } else {
-      telem_stats.rx_bytes_telem2++;
+      telem_stats.rx_bytes_telem2 += (uint32_t)bytes_read;
     }
+    chSysUnlock();
   }
   return bytes_read;
 }
@@ -132,8 +144,8 @@ BaseSequentialStream *telemetry_get_stream(uint8_t port) {
 
 void telemetry_get_stats(telemetry_stats_t *out_stats) {
   if (out_stats != NULL) {
-    chMtxLock(&telem_mutex);
+    chSysLock();
     memcpy(out_stats, &telem_stats, sizeof(telemetry_stats_t));
-    chMtxUnlock(&telem_mutex);
+    chSysUnlock();
   }
 }

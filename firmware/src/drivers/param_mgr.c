@@ -19,6 +19,7 @@ typedef struct __attribute__((packed)) {
 /* In-RAM State & Caches */
 static param_sys_header_t   cached_header;
 static param_calib_t        cached_calib;
+static param_actuator_t     cached_actuator;
 static bool                 param_healthy = false;
 
 /* Parameter Descriptors Table (Default Values & Limits) */
@@ -56,6 +57,14 @@ static param_entry_t param_table[PARAM_COUNT] = {
   [PARAM_CAL_MAG0_YOFF]     = {"CAL_MAG0_YOFF", 0.000f, -2.00f, 2.00f, 0.000f},
   [PARAM_CAL_MAG0_ZOFF]     = {"CAL_MAG0_ZOFF", 0.000f, -2.00f, 2.00f, 0.000f},
 
+  /* Accelerometer Calibration (SI units: m/s^2 & dimensionless scale) */
+  [PARAM_CAL_ACC0_XOFF]     = {"CAL_ACC0_XOFF",   0.000f, -5.00f, 5.00f, 0.000f},
+  [PARAM_CAL_ACC0_YOFF]     = {"CAL_ACC0_YOFF",   0.000f, -5.00f, 5.00f, 0.000f},
+  [PARAM_CAL_ACC0_ZOFF]     = {"CAL_ACC0_ZOFF",   0.000f, -5.00f, 5.00f, 0.000f},
+  [PARAM_CAL_ACC0_XSCALE]   = {"CAL_ACC0_XSCALE", 1.000f,  0.80f, 1.20f, 1.000f},
+  [PARAM_CAL_ACC0_YSCALE]   = {"CAL_ACC0_YSCALE", 1.000f,  0.80f, 1.20f, 1.000f},
+  [PARAM_CAL_ACC0_ZSCALE]   = {"CAL_ACC0_ZSCALE", 1.000f,  0.80f, 1.20f, 1.000f},
+
   /* Circuit Breakers (PX4 Standard) */
   [PARAM_CBRK_IO_SAFETY]    = {"CBRK_IO_SAFETY", 22027.000f, 0.00f, 22027.00f, 22027.000f},
 
@@ -65,6 +74,11 @@ static param_entry_t param_table[PARAM_COUNT] = {
   [PARAM_RC_MAP_RTL_SW]     = {"RC_MAP_RTL_SW",  7.000f, 0.00f, 16.00f, 7.000f},
   [PARAM_RC_MAP_KILL_SW]    = {"RC_MAP_KILL_SW", 8.000f, 0.00f, 16.00f, 8.000f},
   [PARAM_RC_MAP_BEEP_SW]    = {"RC_MAP_BEEP_SW", 9.000f, 0.00f, 16.00f, 9.000f},
+
+  /* Gyroscope Calibration (deg/s) */
+  [PARAM_CAL_GYRO0_XOFF]    = {"CAL_GYRO0_XOFF", 0.000f, -20.00f, 20.00f, 0.000f},
+  [PARAM_CAL_GYRO0_YOFF]    = {"CAL_GYRO0_YOFF", 0.000f, -20.00f, 20.00f, 0.000f},
+  [PARAM_CAL_GYRO0_ZOFF]    = {"CAL_GYRO0_ZOFF", 0.000f, -20.00f, 20.00f, 0.000f},
 };
 
 /**
@@ -108,6 +122,27 @@ static void set_default_params(void) {
   }
 }
 
+static void set_default_actuator(void) {
+  memset(&cached_actuator, 0, sizeof(cached_actuator));
+  cached_actuator.magic = PARAM_MAGIC_VAL;
+  cached_actuator.airframe = 0; /* QuadX */
+  for (int i = 0; i < 8; i++) {
+    cached_actuator.main_pins[i].func = (i < 4) ? (uint8_t)(i + 1) : 0; /* Motor1..4 */
+    cached_actuator.main_pins[i].min_us = 1000U;
+    cached_actuator.main_pins[i].max_us = 2000U;
+    cached_actuator.main_pins[i].disarm_us = 900U;
+    cached_actuator.main_pins[i].reversed = 0U;
+  }
+  const uint8_t aux_defs[6] = { 9U, 10U, 21U, 18U, 0U, 0U }; /* Servo1, Servo2, CamTrig, RcPass6, Disabled, Disabled */
+  for (int i = 0; i < 6; i++) {
+    cached_actuator.aux_pins[i].func = aux_defs[i];
+    cached_actuator.aux_pins[i].min_us = 1000U;
+    cached_actuator.aux_pins[i].max_us = 2000U;
+    cached_actuator.aux_pins[i].disarm_us = 900U;
+    cached_actuator.aux_pins[i].reversed = 0U;
+  }
+}
+
 bool param_mgr_init(void) {
   if (!fram_is_present()) {
     param_healthy = false;
@@ -138,17 +173,20 @@ bool param_mgr_init(void) {
 
     set_default_calib();
     set_default_params();
+    set_default_actuator();
 
     /* Write everything to FRAM */
+    param_healthy = true;
     fram_write(FRAM_ADDR_SYS_HEADER, &cached_header, sizeof(cached_header));
     param_save_calib(&cached_calib);
+    param_save_actuator(&cached_actuator);
     param_save_all();
 
-    param_healthy = true;
     return true;
   }
 
   /* Header is valid -> Increment boot count and save */
+  param_healthy = true;
   cached_header = hdr;
   cached_header.boot_count++;
   cached_header.crc32 = calc_crc32(&cached_header, sizeof(cached_header) - sizeof(uint32_t));
@@ -178,7 +216,7 @@ bool param_mgr_init(void) {
         param_table[i].val = tbl.values[i];
       }
     } else {
-      /* Parameter table corrupted -> restore defaults */
+      /* Parameter table corrupted or count upgraded -> restore defaults and persist */
       set_default_params();
       param_save_all();
     }
@@ -186,7 +224,20 @@ bool param_mgr_init(void) {
     set_default_params();
   }
 
-  param_healthy = true;
+  /* Step 4: Read Actuator & Pin Assignment Sector */
+  param_actuator_t act;
+  if (fram_read(FRAM_ADDR_ACTUATOR_CFG, &act, sizeof(act))) {
+    uint32_t act_crc = calc_crc32(&act, sizeof(act) - sizeof(uint32_t));
+    if (act.magic == PARAM_MAGIC_VAL && act.crc32 == act_crc) {
+      cached_actuator = act;
+    } else {
+      set_default_actuator();
+      param_save_actuator(&cached_actuator);
+    }
+  } else {
+    set_default_actuator();
+  }
+
   return true;
 }
 
@@ -254,6 +305,22 @@ bool param_save_calib(const param_calib_t *calib) {
   cached_calib.crc32 = calc_crc32(&cached_calib, sizeof(cached_calib) - sizeof(uint32_t));
 
   return fram_write(FRAM_ADDR_CALIB_DATA, &cached_calib, sizeof(cached_calib));
+}
+
+param_actuator_t* param_get_actuator(void) {
+  return &cached_actuator;
+}
+
+bool param_save_actuator(const param_actuator_t *act) {
+  if (!param_healthy || act == NULL) {
+    return false;
+  }
+
+  cached_actuator = *act;
+  cached_actuator.magic = PARAM_MAGIC_VAL;
+  cached_actuator.crc32 = calc_crc32(&cached_actuator, sizeof(cached_actuator) - sizeof(uint32_t));
+
+  return fram_write(FRAM_ADDR_ACTUATOR_CFG, &cached_actuator, sizeof(cached_actuator));
 }
 
 const char* param_get_name(param_id_t id) {

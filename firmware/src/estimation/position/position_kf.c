@@ -12,6 +12,7 @@
  */
 
 #include "position_kf.h"
+#include "ch.h"
 #include "fast_math.h"
 #include "hrt.h"
 #include <math.h>
@@ -24,8 +25,10 @@
 
 /* Memory barrier helper for Cortex-M4 */
 static inline void pos_dmb(void) {
-#if defined(__ARMCC_VERSION) || defined(__GNUC__)
+#if defined(__arm__) || defined(__thumb__)
   __asm volatile ("dmb 0xF" ::: "memory");
+#else
+  __atomic_thread_fence(__ATOMIC_SEQ_CST);
 #endif
 }
 
@@ -122,16 +125,11 @@ void position_kf_init(const position_config_t *cfg) {
 }
 
 void position_kf_set_home(int32_t home_lat_raw, int32_t home_lon_raw) {
-  pos_filt.seqlock++;
-  pos_dmb();
-
-  pos_filt.home_lat_raw = home_lat_raw;
-  pos_filt.home_lon_raw = home_lon_raw;
-  pos_filt.home_lat_rad = (float)home_lat_raw * RAW_TO_DEG_SCALE * DEG_TO_RAD_F;
+  float home_lat_rad = (float)home_lat_raw * RAW_TO_DEG_SCALE * DEG_TO_RAD_F;
 
   /* WGS-84 Curvature Radii Calculation */
-  float sin_lat = sinf(pos_filt.home_lat_rad);
-  float cos_lat = cosf(pos_filt.home_lat_rad);
+  float sin_lat = sinf(home_lat_rad);
+  float cos_lat = cosf(home_lat_rad);
   if (fabsf(cos_lat) < 0.01745f) { /* Clamp at ~89 deg to prevent division by zero near poles */
     cos_lat = (cos_lat >= 0.0f) ? 0.01745f : -0.01745f;
   }
@@ -143,9 +141,16 @@ void position_kf_set_home(int32_t home_lat_raw, int32_t home_lon_raw) {
   float r_m = WGS84_A_M * (1.0f - e2) / (denom * denom_sq);
   float r_p = WGS84_A_M / denom;
 
-  pos_filt.r_meridian  = r_m;
-  pos_filt.r_prime_cos = r_p * cos_lat;
-  pos_filt.home_set    = true;
+  chSysLock();
+  pos_filt.seqlock++;
+  pos_dmb();
+
+  pos_filt.home_lat_raw = home_lat_raw;
+  pos_filt.home_lon_raw = home_lon_raw;
+  pos_filt.home_lat_rad = home_lat_rad;
+  pos_filt.r_meridian   = r_m;
+  pos_filt.r_prime_cos  = r_p * cos_lat;
+  pos_filt.home_set     = true;
 
   /* Reset local NED states to origin */
   pos_filt.x = 0.0f;
@@ -159,9 +164,11 @@ void position_kf_set_home(int32_t home_lat_raw, int32_t home_lon_raw) {
 
   pos_dmb();
   pos_filt.seqlock++;
+  chSysUnlock();
 }
 
 void position_kf_reset(void) {
+  chSysLock();
   pos_filt.seqlock++;
   pos_dmb();
 
@@ -177,6 +184,7 @@ void position_kf_reset(void) {
 
   pos_dmb();
   pos_filt.seqlock++;
+  chSysUnlock();
 }
 
 void position_geodetic_to_ned(int32_t lat_raw, int32_t lon_raw,
@@ -229,7 +237,10 @@ void position_kf_predict_imu(float ax, float ay, float az,
   float ax_earth = r11 * ax + r12 * ay + r13 * az;
   float ay_earth = r21 * ax + r22 * ay + r23 * az;
 
-  /* Start Seqlock write sequence */
+  uint32_t now_us = hrt_micros();
+
+  /* Start atomic Seqlock write sequence */
+  chSysLock();
   pos_filt.seqlock++;
   pos_dmb();
 
@@ -256,24 +267,40 @@ void position_kf_predict_imu(float ax, float ay, float az,
     }
 
     pos_filt.pending_corr.valid = false;
+  } else if (pos_filt.home_set && pos_filt.last_gps_time_us != 0U &&
+             (now_us - pos_filt.last_gps_time_us) > 3000000U) {
+    /* 3.0s GPS timeout failsafe */
+    pos_filt.gps_lost = true;
   }
 
-  /* 3. Subtract estimated accelerometer bias */
-  float ax_corr = ax_earth - pos_filt.a_bias_x;
-  float ay_corr = ay_earth - pos_filt.a_bias_y;
+  /* 3. Subtract estimated accelerometer bias & propagate state only while GPS/Home active */
+  if (!pos_filt.home_set) {
+    /* No Home origin yet: hold local NED at zero instead of integrating IMU drift */
+    pos_filt.x  = 0.0f;
+    pos_filt.y  = 0.0f;
+    pos_filt.vx = 0.0f;
+    pos_filt.vy = 0.0f;
+  } else if (pos_filt.gps_lost) {
+    /* GPS signal lost (>3s): damp velocity toward zero to prevent quadratic runaway */
+    pos_filt.vx *= 0.995f;
+    pos_filt.vy *= 0.995f;
+    pos_filt.x  += pos_filt.vx * dt;
+    pos_filt.y  += pos_filt.vy * dt;
+  } else {
+    float ax_corr = ax_earth - pos_filt.a_bias_x;
+    float ay_corr = ay_earth - pos_filt.a_bias_y;
 
-  /* 4. Numerical integration (Euler-trapezoidal @ 1000Hz) */
-  pos_filt.x += pos_filt.vx * dt + 0.5f * ax_corr * dt * dt;
-  pos_filt.y += pos_filt.vy * dt + 0.5f * ay_corr * dt * dt;
+    /* 4. Numerical integration (Euler-trapezoidal @ 1000Hz) */
+    pos_filt.x += pos_filt.vx * dt + 0.5f * ax_corr * dt * dt;
+    pos_filt.y += pos_filt.vy * dt + 0.5f * ay_corr * dt * dt;
 
-  pos_filt.vx += ax_corr * dt;
-  pos_filt.vy += ay_corr * dt;
+    pos_filt.vx += ax_corr * dt;
+    pos_filt.vy += ay_corr * dt;
+  }
 
   pos_filt.update_count++;
 
   /* 5. Subsample into delay ring buffer at ~50Hz (every 20ms) */
-  /* Read exact 1us hardware timestamp from ARM DWT timer */
-  uint32_t now_us = hrt_micros();
   if ((now_us - pos_filt.hist_last_sample_us) >= 20000U || pos_filt.hist_count == 0) {
     uint8_t idx = pos_filt.hist_head;
     pos_filt.history[idx].timestamp_us = now_us;
@@ -289,9 +316,10 @@ void position_kf_predict_imu(float ax, float ay, float az,
     pos_filt.hist_last_sample_us = now_us;
   }
 
-  /* End Seqlock write sequence */
+  /* End atomic Seqlock write sequence */
   pos_dmb();
   pos_filt.seqlock++;
+  chSysUnlock();
 }
 
 bool position_kf_update_gps(int32_t lat_raw, int32_t lon_raw,
@@ -302,8 +330,8 @@ bool position_kf_update_gps(int32_t lat_raw, int32_t lon_raw,
     return false;
   }
 
-  /* PX4 Navigation Quality Check */
-  if (hacc_m > 2.5f || sacc_m_s > pos_filt.gate_vel_m_s) {
+  /* PX4 Navigation Quality Check (allow up to 6.0m hAcc for semi-indoor 3D lock) */
+  if (hacc_m > 6.0f || sacc_m_s > pos_filt.gate_vel_m_s) {
     return false;
   }
 
@@ -313,33 +341,43 @@ bool position_kf_update_gps(int32_t lat_raw, int32_t lon_raw,
   float gps_x = d_lat_rad * pos_filt.r_meridian;
   float gps_y = d_lon_rad * pos_filt.r_prime_cos;
 
-  /* 2. Find historical state closest to (now - delay_us) in ring buffer */
+  /* 2. Snapshot historical state ring buffer atomically, then search unlocked */
+  pos_history_sample_t local_hist[POS_HISTORY_SIZE];
+  chSysLock();
   float hist_x = pos_filt.x;
   float hist_y = pos_filt.y;
   float hist_vx = pos_filt.vx;
   float hist_vy = pos_filt.vy;
+  uint8_t hist_count = pos_filt.hist_count;
+  uint32_t latest_t = pos_filt.hist_last_sample_us;
+  if (hist_count > POS_HISTORY_SIZE) {
+    hist_count = POS_HISTORY_SIZE;
+  }
+  if (hist_count > 0) {
+    memcpy(local_hist, pos_filt.history, hist_count * sizeof(pos_history_sample_t));
+  }
+  chSysUnlock();
 
-  if (pos_filt.hist_count > 0) {
-    uint32_t latest_t = pos_filt.hist_last_sample_us;
+  if (hist_count > 0) {
     uint32_t target_t = (latest_t > pos_filt.delay_us) ? (latest_t - pos_filt.delay_us) : 0;
 
     uint32_t min_diff = 0xFFFFFFFFU;
     uint8_t best_idx = 0;
 
-    for (uint8_t i = 0; i < pos_filt.hist_count; i++) {
-      uint32_t diff = (pos_filt.history[i].timestamp_us >= target_t) ?
-                      (pos_filt.history[i].timestamp_us - target_t) :
-                      (target_t - pos_filt.history[i].timestamp_us);
+    for (uint8_t i = 0; i < hist_count; i++) {
+      uint32_t diff = (local_hist[i].timestamp_us >= target_t) ?
+                      (local_hist[i].timestamp_us - target_t) :
+                      (target_t - local_hist[i].timestamp_us);
       if (diff < min_diff) {
         min_diff = diff;
         best_idx = i;
       }
     }
 
-    hist_x  = pos_filt.history[best_idx].x;
-    hist_y  = pos_filt.history[best_idx].y;
-    hist_vx = pos_filt.history[best_idx].vx;
-    hist_vy = pos_filt.history[best_idx].vy;
+    hist_x  = local_hist[best_idx].x;
+    hist_y  = local_hist[best_idx].y;
+    hist_vx = local_hist[best_idx].vx;
+    hist_vy = local_hist[best_idx].vy;
   }
 
   /* 3. Compute innovations at delayed time */
@@ -348,12 +386,33 @@ bool position_kf_update_gps(int32_t lat_raw, int32_t lon_raw,
   float inn_vx = vel_n_m_s - hist_vx;
   float inn_vy = vel_e_m_s - hist_vy;
 
-  /* 4. Innovation Gating (Default: 5.0m threshold) */
+  /* 4. Innovation Gating (Default: 5.0m threshold, re-snap after 5 consecutive valid fixes) */
+  static uint8_t innov_reject_streak = 0;
   float inn_p_sq = inn_px * inn_px + inn_py * inn_py;
   if (inn_p_sq > (pos_filt.gate_pos_m * pos_filt.gate_pos_m)) {
+    if (++innov_reject_streak >= 5U) {
+      innov_reject_streak = 0;
+      chSysLock();
+      pos_filt.seqlock++;
+      pos_dmb();
+      pos_filt.x = gps_x;
+      pos_filt.y = gps_y;
+      pos_filt.vx = vel_n_m_s;
+      pos_filt.vy = vel_e_m_s;
+      pos_filt.hist_count = 0;
+      pos_filt.hist_head = 0;
+      pos_filt.last_gps_time_us = hrt_micros();
+      pos_filt.gps_lost = false;
+      pos_filt.innov_rejected = false;
+      pos_dmb();
+      pos_filt.seqlock++;
+      chSysUnlock();
+      return true;
+    }
     pos_filt.innov_rejected = true;
     return false;
   }
+  innov_reject_streak = 0;
   pos_filt.innov_rejected = false;
 
   /* 5. Calculate correction deltas with dt_gps scaling */
@@ -367,6 +426,7 @@ bool position_kf_update_gps(int32_t lat_raw, int32_t lon_raw,
   float da_bias_y = -(pos_filt.ka_pos * inn_py + pos_filt.ka_vel * inn_vy) * dt_gps;
 
   /* 6. Handover corrections to FastSensorThread atomically */
+  chSysLock();
   pos_filt.pending_corr.dx = dx;
   pos_filt.pending_corr.dy = dy;
   pos_filt.pending_corr.dvx = dvx;
@@ -377,9 +437,10 @@ bool position_kf_update_gps(int32_t lat_raw, int32_t lon_raw,
   pos_filt.pending_corr.innov_pos[1] = inn_py;
   pos_filt.pending_corr.innov_vel[0] = inn_vx;
   pos_filt.pending_corr.innov_vel[1] = inn_vy;
-  pos_filt.pending_corr.gps_time_us = pos_filt.hist_last_sample_us;
+  pos_filt.pending_corr.gps_time_us = latest_t;
   pos_dmb();
   pos_filt.pending_corr.valid = true;
+  chSysUnlock();
 
   return true;
 }
@@ -389,7 +450,7 @@ bool position_kf_get_state(position_state_t *out) {
     return false;
   }
 
-  uint32_t s1, s2;
+  uint32_t s1 = 1U, s2 = 0U;
   uint8_t retries = 0;
 
   do {

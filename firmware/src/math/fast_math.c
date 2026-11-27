@@ -6,21 +6,32 @@
 #include "fast_math.h"
 
 float wrap_pi(float rad) {
-  while (rad > M_PI_F) {
-    rad -= M_TWOPI_F;
+  if (!isfinite(rad)) {
+    return 0.0f;
   }
-  while (rad < -M_PI_F) {
+  if (rad >= -M_PI_F && rad <= M_PI_F) {
+    return rad;
+  }
+  rad = fmodf(rad + M_PI_F, M_TWOPI_F);
+  if (rad < 0.0f) {
     rad += M_TWOPI_F;
   }
-  return rad;
+  return rad - M_PI_F;
 }
 
 float wrap_2pi(float rad) {
-  while (rad >= M_TWOPI_F) {
-    rad -= M_TWOPI_F;
+  if (!isfinite(rad)) {
+    return 0.0f;
   }
-  while (rad < 0.0f) {
+  if (rad >= 0.0f && rad < M_TWOPI_F) {
+    return rad;
+  }
+  rad = fmodf(rad, M_TWOPI_F);
+  if (rad < 0.0f) {
     rad += M_TWOPI_F;
+  }
+  if (rad >= M_TWOPI_F) {
+    rad -= M_TWOPI_F;
   }
   return rad;
 }
