@@ -990,8 +990,8 @@ static void cmd_cal_gyro(BaseSequentialStream *chp) {
     chprintf(chp, "[CAL_GYRO] FAIL: Disarm aircraft before calibrating gyro.\r\n");
     return;
   }
-  chprintf(chp, "[CAL_GYRO] Sampling 750 points (~1.5s) — Hold aircraft completely still...\r\n");
-  msg_t st = mpu6000_calibrate_gyro(750);
+  chprintf(chp, "[CAL_GYRO] Sampling 1000 points (~2.0s) — Hold aircraft completely still...\r\n");
+  msg_t st = mpu6000_calibrate_gyro(1000);
   if (st == MSG_OK) {
     float gb[3] = {0.0f, 0.0f, 0.0f};
     mpu6000_get_gyro_calib(gb);

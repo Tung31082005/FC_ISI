@@ -24,9 +24,11 @@ __pycache__/
 target/
 gcs/target/
 
-# Flight logs
+# Flight logs & test executables
+logs/
 *.BIN
 *.bin
+tests/host_sil/*.exe
 
 # Temporary batch scripts
 test_*.bat

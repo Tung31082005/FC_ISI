@@ -14,6 +14,7 @@ pub struct CalibViewState {
     pub mag_active_side: Option<usize>,
     pub mag_hold_side: Option<usize>,
     pub mag_hold_frames: usize,
+    pub mag_hold_since: Option<std::time::Instant>,
     pub mag_result: Option<(f32, f32, f32, f32, f32)>, // (xoff, yoff, zoff, radius, rms_err)
     pub mag_status_msg: String,
 
@@ -21,6 +22,7 @@ pub struct CalibViewState {
     pub acc_active: bool,
     pub acc_active_side: Option<usize>,
     pub acc_still_window: Vec<[f32; 3]>,
+    pub acc_still_since: Option<std::time::Instant>,
     pub acc_sample_buf: Vec<[f32; 3]>,
     pub acc_poses: [Option<[f32; 3]>; 6],
     pub acc_result: Option<([f32; 3], [f32; 3])>, // (bias[3], scale[3])
@@ -47,12 +49,14 @@ impl Default for CalibViewState {
             mag_active_side: None,
             mag_hold_side: None,
             mag_hold_frames: 0,
+            mag_hold_since: None,
             mag_result: None,
             mag_status_msg: "Click 'Start PX4 Compass Calibration', then rotate Pixhawk 360° on each of the 6 sides.".to_string(),
             acc_active: false,
             acc_active_side: None,
-            acc_still_window: Vec::with_capacity(15),
-            acc_sample_buf: Vec::with_capacity(40),
+            acc_still_window: Vec::with_capacity(24),
+            acc_still_since: None,
+            acc_sample_buf: Vec::with_capacity(64),
             acc_poses: [None; 6],
             acc_result: None,
             acc_status_msg: "Click 'Start PX4 Accel Calibration', then hold the board still in each of the 6 orientations (any order).".to_string(),
@@ -75,9 +79,11 @@ const ORIENTATION_NAMES: [&str; 6] = [
 ];
 
 const MAG_SECTORS_REQUIRED: usize = 10; // >= 10/12 sectors (300°+ rotation per side)
-const MAG_MIN_POINTS_PER_SIDE: usize = 24;
+const MAG_MIN_POINTS_PER_SIDE: usize = 60;
 const MAG_MIN_SPAN_GAUSS: f32 = 0.20;
-const ACC_SAMPLES_PER_SIDE: usize = 35;
+const MAG_SETTLE_TIME_SECS: f32 = 0.50; // PX4-style 0.5s orientation settle before sampling
+const ACC_SETTLE_TIME_SECS: f32 = 1.00; // PX4-style 1.0s stillness settle before sampling
+const ACC_SAMPLES_PER_SIDE: usize = 80;
 
 /// Auto-detects which of the 6 orthogonal orientations the Pixhawk is currently held in,
 /// matching PX4 Commander orientation detection logic.
@@ -158,7 +164,7 @@ fn evaluate_mag_side_coverage(uv_pts: &[[f32; 2]]) -> (usize, f32, bool) {
 
 /// Checks if the board is held stationary based on peak-to-peak spread in the sliding window.
 fn is_board_still(window: &[[f32; 3]]) -> bool {
-    if window.len() < 8 {
+    if window.len() < 15 {
         return false;
     }
     for axis in 0..3 {
@@ -287,7 +293,7 @@ pub fn solve_kasa_sphere(samples: &[[f32; 3]]) -> Option<(f32, f32, f32, f32, f3
 fn finish_and_save_mag(calib: &mut CalibViewState, tx_cmd: &Sender<String>) {
     calib.mag_active = false;
     if let Some((x0, y0, z0, radius, rms)) = solve_kasa_sphere(&calib.mag_samples) {
-        if radius < 0.12 || radius > 1.0 || rms > 0.12 {
+        if radius < 0.15 || radius > 0.85 || rms > 0.06 {
             calib.mag_status_msg = format!(
                 "❌ Calibration rejected (bad sphere fit: R={:.3} G, RMS={:.4} G). Rotate all 6 sides away from metal.",
                 radius, rms
@@ -354,12 +360,17 @@ pub fn render_calib_view(
 
         if detected.is_some() && detected == calib.mag_hold_side {
             calib.mag_hold_frames = calib.mag_hold_frames.saturating_add(1);
+            if calib.mag_hold_since.is_none() {
+                calib.mag_hold_since = Some(std::time::Instant::now());
+            }
         } else {
             calib.mag_hold_side = detected;
             calib.mag_hold_frames = if detected.is_some() { 1 } else { 0 };
+            calib.mag_hold_since = if detected.is_some() { Some(std::time::Instant::now()) } else { None };
         }
 
-        let stable_side = if calib.mag_hold_frames >= 5 { detected } else { None };
+        let hold_elapsed = calib.mag_hold_since.map(|t| t.elapsed().as_secs_f32()).unwrap_or(0.0);
+        let stable_side = if hold_elapsed >= MAG_SETTLE_TIME_SECS { detected } else { None };
 
         let cur = state.mag_gauss;
         let mag_ok = is_mag_interference_free(cur, calib.mag_samples.last().copied());
@@ -414,7 +425,10 @@ pub fn render_calib_view(
         } else if !grav_ok {
             calib.mag_status_msg = "⚠ Excessive linear motion / shock detected! Rotate smoothly.".to_string();
         } else if let Some(side) = detected {
-            calib.mag_status_msg = format!("Stabilizing {} — Hold orientation steady and rotate 360°...", ORIENTATION_NAMES[side]);
+            calib.mag_status_msg = format!(
+                "Stabilizing {} ({:.1}s / {:.1}s) — Hold orientation steady...",
+                ORIENTATION_NAMES[side], hold_elapsed, MAG_SETTLE_TIME_SECS
+            );
         } else {
             calib.mag_status_msg = "Hold Pixhawk on one of the 6 orthogonal sides and rotate 360°.".to_string();
         }
@@ -430,50 +444,67 @@ pub fn render_calib_view(
     if calib.acc_active && state.connected {
         let detected = detect_orientation(state.accel_m_s2);
         calib.acc_still_window.push(state.accel_m_s2);
-        if calib.acc_still_window.len() > 12 {
+        if calib.acc_still_window.len() > 20 {
             calib.acc_still_window.remove(0);
         }
 
         if let Some(side) = detected {
             if calib.acc_poses[side].is_some() {
                 calib.acc_active_side = None;
+                calib.acc_still_since = None;
                 calib.acc_sample_buf.clear();
                 calib.acc_status_msg = format!("{} already captured. Move to a pending orientation.", ORIENTATION_NAMES[side]);
             } else if is_board_still(&calib.acc_still_window) && is_gravity_norm_valid(state.accel_m_s2) {
                 if calib.acc_active_side != Some(side) {
                     calib.acc_sample_buf.clear();
                     calib.acc_active_side = Some(side);
+                    calib.acc_still_since = Some(std::time::Instant::now());
+                } else if calib.acc_still_since.is_none() {
+                    calib.acc_still_since = Some(std::time::Instant::now());
                 }
-                calib.acc_sample_buf.push(state.accel_m_s2);
-                calib.acc_status_msg = format!(
-                    "Hold Still! Sampling {} ({}/{})...",
-                    ORIENTATION_NAMES[side], calib.acc_sample_buf.len(), ACC_SAMPLES_PER_SIDE
-                );
 
-                if calib.acc_sample_buf.len() >= ACC_SAMPLES_PER_SIDE {
-                    let n = calib.acc_sample_buf.len() as f32;
-                    let mut avg = [0.0_f32; 3];
-                    for s in &calib.acc_sample_buf {
-                        avg[0] += s[0];
-                        avg[1] += s[1];
-                        avg[2] += s[2];
-                    }
-                    calib.acc_poses[side] = Some([avg[0] / n, avg[1] / n, avg[2] / n]);
+                let still_elapsed = calib.acc_still_since.map(|t| t.elapsed().as_secs_f32()).unwrap_or(0.0);
+                if still_elapsed < ACC_SETTLE_TIME_SECS {
                     calib.acc_sample_buf.clear();
-                    calib.acc_active_side = None;
-                    calib.acc_status_msg = format!("✅ {} Captured! Place on next orientation.", ORIENTATION_NAMES[side]);
+                    calib.acc_status_msg = format!(
+                        "Settling {} ({:.1}s / {:.1}s) — Keep completely still...",
+                        ORIENTATION_NAMES[side], still_elapsed, ACC_SETTLE_TIME_SECS
+                    );
+                } else {
+                    calib.acc_sample_buf.push(state.accel_m_s2);
+                    calib.acc_status_msg = format!(
+                        "Hold Still! Sampling {} ({}/{})...",
+                        ORIENTATION_NAMES[side], calib.acc_sample_buf.len(), ACC_SAMPLES_PER_SIDE
+                    );
 
-                    if calib.acc_poses.iter().all(|p| p.is_some()) {
-                        finish_and_save_accel(calib, tx_cmd);
+                    if calib.acc_sample_buf.len() >= ACC_SAMPLES_PER_SIDE {
+                        let n = calib.acc_sample_buf.len() as f32;
+                        let mut avg = [0.0_f32; 3];
+                        for s in &calib.acc_sample_buf {
+                            avg[0] += s[0];
+                            avg[1] += s[1];
+                            avg[2] += s[2];
+                        }
+                        calib.acc_poses[side] = Some([avg[0] / n, avg[1] / n, avg[2] / n]);
+                        calib.acc_sample_buf.clear();
+                        calib.acc_active_side = None;
+                        calib.acc_still_since = None;
+                        calib.acc_status_msg = format!("✅ {} Captured! Place on next orientation.", ORIENTATION_NAMES[side]);
+
+                        if calib.acc_poses.iter().all(|p| p.is_some()) {
+                            finish_and_save_accel(calib, tx_cmd);
+                        }
                     }
                 }
             } else {
                 calib.acc_active_side = Some(side);
+                calib.acc_still_since = None;
                 calib.acc_sample_buf.clear();
                 calib.acc_status_msg = format!("Detected {} — Movement detected! Hold still...", ORIENTATION_NAMES[side]);
             }
         } else {
             calib.acc_active_side = None;
+            calib.acc_still_since = None;
             calib.acc_sample_buf.clear();
             calib.acc_status_msg = "Rotate board to one of the 6 flat/orthogonal orientations and hold still.".to_string();
         }
@@ -925,7 +956,7 @@ fn render_gyro_wizard(
         );
         ui.add_space(6.0_f32);
         ui.label(
-            RichText::new("Keeps aircraft completely still for 1.5s while sampling 750 points. Rejects automatically if vibration/movement is detected, otherwise saves CAL_GYRO0_*OFF to FRAM.")
+            RichText::new("Keeps aircraft completely still for 2.0s while sampling 1000 points. Rejects automatically if vibration/movement is detected, otherwise saves CAL_GYRO0_*OFF to FRAM.")
                 .size(11.0_f32)
                 .color(Color32::from_rgb(0x94, 0xA3, 0xB8)),
         );
@@ -934,7 +965,7 @@ fn render_gyro_wizard(
         ui.add_space(10.0_f32);
 
         let btn = egui::Button::new(
-            RichText::new("▶ START PX4 GYRO CALIBRATION (1.5s)")
+            RichText::new("▶ START PX4 GYRO CALIBRATION (2.0s)")
                 .monospace()
                 .size(11.0_f32)
                 .strong()
@@ -945,7 +976,7 @@ fn render_gyro_wizard(
 
         if ui.add_enabled(state.connected && !state.is_armed, btn).clicked() {
             let _ = tx_cmd.send("cal_gyro\r\n".to_string());
-            calib.gyro_status_msg = "Calibrating Gyro (1.5s)... Check CLI / PRM tabs for [CAL_GYRO] result & FRAM save confirmation.".to_string();
+            calib.gyro_status_msg = "Calibrating Gyro (2.0s)... Check 📋 LOG / PRM tabs for [CAL_GYRO] result & FRAM save confirmation.".to_string();
         }
     });
 }
@@ -987,10 +1018,10 @@ mod tests {
         assert_eq!(detect_orientation([-9.81, 0.1, 0.2]), Some(4)); // LEFT SIDE (ay_body = +9.81 -> ax_raw = -9.81)
         assert_eq!(detect_orientation([9.81, 0.1, 0.2]), Some(5));  // RIGHT SIDE (ay_body = -9.81 -> ax_raw = +9.81)
 
-        let still_win = [[0.0, 0.0, -9.81]; 10];
+        let still_win = [[0.0, 0.0, -9.81]; 16];
         assert!(is_board_still(&still_win));
 
-        let mut moving_win = [[0.0, 0.0, -9.81]; 10];
+        let mut moving_win = [[0.0, 0.0, -9.81]; 16];
         moving_win[5][0] = 2.5;
         assert!(!is_board_still(&moving_win));
     }
@@ -1008,8 +1039,8 @@ mod tests {
 
         // Full 360 deg rotation with hard-iron offset must pass
         let mut circle_pts = Vec::new();
-        for i in 0..36 {
-            let ang = (i as f32) * (2.0 * std::f32::consts::PI / 36.0);
+        for i in 0..72 {
+            let ang = (i as f32) * (2.0 * std::f32::consts::PI / 72.0);
             circle_pts.push([0.25 + 0.35 * ang.cos(), -0.18 + 0.35 * ang.sin()]);
         }
         let (sec_full, prog_full, done_full) = evaluate_mag_side_coverage(&circle_pts);
