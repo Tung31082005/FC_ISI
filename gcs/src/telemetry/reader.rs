@@ -17,7 +17,11 @@ pub enum SerialControl {
 
 /// Helper function to intelligently prioritize Pixhawk / USB serial ports over legacy motherboard headers
 pub fn prioritize_serial_ports(ports: Vec<serialport::SerialPortInfo>) -> Vec<String> {
-    let mut candidates = ports;
+    // Only auto-detect real USB serial/CDC adapters (excludes Windows Bluetooth/legacy COM ports)
+    let mut candidates: Vec<serialport::SerialPortInfo> = ports
+        .into_iter()
+        .filter(|p| matches!(p.port_type, serialport::SerialPortType::UsbPort(_)))
+        .collect();
     candidates.sort_by(|a, b| {
         let is_pixhawk = |p: &serialport::SerialPortInfo| -> bool {
             if let serialport::SerialPortType::UsbPort(usb) = &p.port_type {
@@ -165,9 +169,9 @@ impl SerialReader {
                             let _ = port.write_request_to_send(true);
                             log::info!("Successfully connected to {}", port_name);
                             state.connected = true;
-                            last_successful_port = Some(port_name.clone());
                             let _ = tx_state.send(state.clone());
 
+                            let mut received_any_byte = false;
                             let mut read_buf = [0u8; 2048];
                             let mut line_accumulator = String::with_capacity(4096);
                             let mut last_cmd_time = std::time::Instant::now() - Duration::from_millis(100);
@@ -219,6 +223,9 @@ impl SerialReader {
                                                 thread::sleep(Duration::from_millis(50));
                                             } else {
                                                 log::error!("Serial command write error: {} (triggering reconnect...)", e);
+                                                if !received_any_byte {
+                                                    target_port = None;
+                                                }
                                                 break 'stream;
                                             }
                                         } else {
@@ -231,6 +238,10 @@ impl SerialReader {
                                 // Read serial incoming bytes
                                 match port.read(&mut read_buf) {
                                     Ok(n) if n > 0 => {
+                                        if !received_any_byte {
+                                            received_any_byte = true;
+                                            last_successful_port = Some(port_name.clone());
+                                        }
                                         let chunk = String::from_utf8_lossy(&read_buf[..n]);
                                         line_accumulator.push_str(&chunk);
 

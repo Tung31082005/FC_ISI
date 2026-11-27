@@ -20,6 +20,15 @@ pub struct RadioViewState {
     pub last_rc_channels: [u16; 16],
     pub display_channels: [u16; 16],
     pub display_channels_init: bool,
+    pub left_stick_trail: std::collections::VecDeque<(f32, f32, f64)>,
+    pub right_stick_trail: std::collections::VecDeque<(f32, f32, f64)>,
+    pub switch_last_pwms: [u16; 6],
+    pub switch_last_init: bool,
+    pub switch_ripple_times: [f64; 6],
+    pub udp_socket: Option<std::sync::Arc<std::net::UdpSocket>>,
+    pub udp_bind_attempted: bool,
+    pub udp_rc_channels: [u16; 16],
+    pub udp_rc_last_time: Option<f64>,
 }
 
 impl std::fmt::Debug for RadioViewState {
@@ -84,6 +93,15 @@ impl Default for RadioViewState {
             last_rc_channels: [1500; 16],
             display_channels: [1500; 16],
             display_channels_init: false,
+            left_stick_trail: std::collections::VecDeque::with_capacity(32),
+            right_stick_trail: std::collections::VecDeque::with_capacity(32),
+            switch_last_pwms: [1500; 6],
+            switch_last_init: false,
+            switch_ripple_times: [-10.0; 6],
+            udp_socket: None,
+            udp_bind_attempted: false,
+            udp_rc_channels: [1500; 16],
+            udp_rc_last_time: None,
         }
     }
 }
@@ -108,6 +126,41 @@ impl RadioViewState {
                 }
             }
         }
+    }
+
+    /// Non-blocking UDP listener for tools/xbox_rc_bridge.py (127.0.0.1:14555)
+    pub fn poll_udp_rc(&mut self, now_time: f64) -> bool {
+        if !self.udp_bind_attempted {
+            self.udp_bind_attempted = true;
+            if let Ok(sock) = std::net::UdpSocket::bind("127.0.0.1:14555") {
+                let _ = sock.set_nonblocking(true);
+                self.udp_socket = Some(std::sync::Arc::new(sock));
+            }
+        }
+        if let Some(ref sock) = self.udp_socket {
+            let mut buf = [0u8; 256];
+            while let Ok((len, _)) = sock.recv_from(&mut buf) {
+                if let Ok(msg) = std::str::from_utf8(&buf[..len]) {
+                    if let Some(csv) = msg.trim().strip_prefix("XBOX_RC:") {
+                        let mut parsed = [1500u16; 16];
+                        let mut count = 0;
+                        for (idx, part) in csv.split(',').take(16).enumerate() {
+                            if let Ok(v) = part.trim().parse::<u16>() {
+                                parsed[idx] = v.clamp(900, 2100);
+                                count += 1;
+                            }
+                        }
+                        if count >= 4 {
+                            self.udp_rc_channels = parsed;
+                            self.udp_rc_last_time = Some(now_time);
+                        }
+                    }
+                }
+            }
+        }
+        self.udp_rc_last_time
+            .map(|t| (now_time - t) < 0.5_f64)
+            .unwrap_or(false)
     }
 }
 
@@ -251,9 +304,10 @@ pub fn render_radio_view(
         radio_state.chassis_texture = load_chassis_texture(ui.ctx());
     }
 
-    // Determine unified effective RC state: Serial Telemetry first, transient <350ms holdover, fallback to USB Joystick
-    let usb_joy = UsbJoystickState::poll();
+    // Determine unified effective RC state: Serial Telemetry first, transient <350ms holdover, then Xbox UDP bridge, fallback to USB Joystick
     let now_time = ui.input(|i| i.time);
+    let udp_rc_active = radio_state.poll_udp_rc(now_time);
+    let usb_joy = UsbJoystickState::poll();
     if !state.connected {
         radio_state.last_rc_active_time = None;
         radio_state.display_channels_init = false;
@@ -281,6 +335,13 @@ pub fn render_radio_view(
             protocol: radio_state.last_rc_protocol.clone(),
             channel_count: radio_state.last_rc_channel_count,
             channels: radio_state.last_rc_channels,
+        }
+    } else if udp_rc_active {
+        EffectiveRcState {
+            active: true,
+            protocol: "XBOX BRIDGE (UDP)".to_string(),
+            channel_count: 16,
+            channels: radio_state.udp_rc_channels,
         }
     } else if usb_joy.connected {
         EffectiveRcState {
@@ -321,6 +382,11 @@ pub fn render_radio_view(
         // 2. CENTRAL 16:9 VIEWPORT (RadioMaster Pocket Chassis & 60 FPS Dynamic Layers)
         render_radiomaster_viewport(ui, &eff_rc, radio_state);
     });
+
+    // Keep polling UDP Xbox bridge & USB Joystick (~20Hz) even when RC is idle
+    if !eff_rc.active {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+    }
 }
 
 /// Renders the 16:9 Central Viewport with dark background and RadioMaster Pocket chassis
@@ -384,12 +450,85 @@ fn render_radiomaster_viewport(
         );
     }
 
-    // Layer 2 & 3: 3D Stick Gimbals, Center OLED Status Screen & Integrated HUD Gauges
+    let now_time = ui.input(|i| i.time);
+
+    // Layer 2 & 3: 3D Stick Gimbals, Center OLED Status Screen, Antenna RF Waves & Integrated HUD Gauges
+    render_antenna_rf_waves(&painter, controller_rect, rc_eff, now_time);
     render_oled_status_screen(&painter, controller_rect, rc_eff, radio_state);
-    render_gimbals_and_hud_gauges(&painter, controller_rect, rc_eff, radio_state);
+    render_gimbals_and_hud_gauges(&painter, controller_rect, rc_eff, radio_state, now_time);
 
     // Layer 4: Symmetrical 6-Card Function Panels & Orthogonal Leader-Lines (Interactive)
-    render_function_cards_and_leaderlines(ui, &painter, controller_rect, rc_eff, radio_state);
+    render_function_cards_and_leaderlines(ui, &painter, controller_rect, rc_eff, radio_state, now_time);
+
+    // Keep 60 FPS animation smooth while RF waves, stick trails, or switch ripples are active
+    let has_active_trail = !radio_state.left_stick_trail.is_empty() || !radio_state.right_stick_trail.is_empty();
+    let has_active_ripple = radio_state
+        .switch_ripple_times
+        .iter()
+        .any(|&t| (now_time - t) >= 0.0 && (now_time - t) < 0.60);
+    if rc_eff.active
+        || rc_eff.protocol == "FAILSAFE"
+        || rc_eff.protocol == "TIMEOUT"
+        || has_active_trail
+        || has_active_ripple
+    {
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Renders animated RF signal arcs above the RadioMaster Pocket top antenna
+fn render_antenna_rf_waves(
+    painter: &egui::Painter,
+    controller_rect: Rect,
+    rc_eff: &EffectiveRcState,
+    now_time: f64,
+) {
+    let ctrl_w = controller_rect.width();
+    let ant_tip = uv_to_screen(controller_rect, 0.505_f32, 0.158_f32);
+
+    if rc_eff.active {
+        // 3 expanding RF arcs above antenna (-130 deg .. -50 deg)
+        let start_deg: f32 = -130.0;
+        let end_deg: f32 = -50.0;
+        let segments = 14;
+        for i in 0..3 {
+            let phase = ((now_time * 1.15 + (i as f64) * 0.333) % 1.0) as f32;
+            let radius = (ctrl_w * 0.010_f32) + phase * (ctrl_w * 0.026_f32);
+            let alpha = ((1.0 - phase).powf(1.4) * 185.0) as u8;
+            let col = if i % 2 == 0 {
+                Color32::from_rgba_unmultiplied(56, 189, 248, alpha)
+            } else {
+                Color32::from_rgba_unmultiplied(52, 211, 153, alpha)
+            };
+            let stroke = Stroke::new(1.6_f32, col);
+            let mut pts = Vec::with_capacity(segments + 1);
+            for s in 0..=segments {
+                let t = (s as f32) / (segments as f32);
+                let ang = (start_deg + (end_deg - start_deg) * t).to_radians();
+                pts.push(pos2(
+                    ant_tip.x + ang.cos() * radius,
+                    ant_tip.y + ang.sin() * radius,
+                ));
+            }
+            painter.add(egui::Shape::line(pts, stroke));
+        }
+        // Subtle live beacon dot at antenna tip
+        painter.circle_filled(
+            ant_tip,
+            3.0_f32,
+            Color32::from_rgba_unmultiplied(52, 211, 153, 210),
+        );
+    } else if rc_eff.protocol == "FAILSAFE" || rc_eff.protocol == "TIMEOUT" {
+        let pulse = (0.5 + 0.5 * (now_time * 6.0).sin()) as f32;
+        let alpha = (70.0 + pulse * 150.0) as u8;
+        let alert_col = if rc_eff.protocol == "FAILSAFE" {
+            Color32::from_rgba_unmultiplied(248, 113, 113, alpha)
+        } else {
+            Color32::from_rgba_unmultiplied(251, 191, 36, alpha)
+        };
+        painter.circle_stroke(ant_tip, 6.0_f32 + pulse * 4.0_f32, Stroke::new(1.5_f32, alert_col));
+        painter.circle_filled(ant_tip, 3.0_f32, alert_col);
+    }
 }
 
 /// Helper mapping normalized UV (0.0..1.0) of controller_rect to screen coordinates
@@ -426,11 +565,17 @@ fn render_oled_status_screen(
     };
     painter.rect_stroke(oled_rect, 3.0_f32, Stroke::new(1.0_f32, border_col));
 
-    let title_sz = (ctrl_w * 0.0080_f32).clamp(7.0, 11.0);
-    let sub_sz = (ctrl_w * 0.0072_f32).clamp(6.5, 10.0);
+    let title_sz = (ctrl_w * 0.0074_f32).clamp(6.8, 10.5);
+    let sub_sz = (ctrl_w * 0.0068_f32).clamp(6.2, 9.5);
+    let oled_painter = painter.with_clip_rect(oled_rect.shrink(1.5));
 
+    let short_proto = match rc_eff.protocol.as_str() {
+        "XBOX BRIDGE (UDP)" => "XBOX UDP",
+        "USB JOYSTICK (PC)" => "USB JOY",
+        other => other,
+    };
     let (link_txt, link_col) = if rc_eff.active {
-        (format!("RX OK: {}", rc_eff.protocol), Color32::from_rgb(0x34, 0xD3, 0x99))
+        (format!("RX: {}", short_proto), Color32::from_rgb(0x34, 0xD3, 0x99))
     } else if rc_eff.protocol == "FAILSAFE" {
         ("FAILSAFE!".to_string(), Color32::from_rgb(0xF8, 0x71, 0x71))
     } else if rc_eff.protocol == "TIMEOUT" {
@@ -439,7 +584,7 @@ fn render_oled_status_screen(
         ("NO SIGNAL".to_string(), Color32::from_rgb(0x94, 0xA3, 0xB8))
     };
 
-    painter.text(
+    oled_painter.text(
         pos2(oled_rect.center().x, oled_rect.top() + oled_rect.height() * 0.24_f32),
         egui::Align2::CENTER_CENTER,
         link_txt,
@@ -492,7 +637,8 @@ fn render_gimbals_and_hud_gauges(
     painter: &egui::Painter,
     controller_rect: Rect,
     rc_eff: &EffectiveRcState,
-    radio_state: &RadioViewState,
+    radio_state: &mut RadioViewState,
+    now_time: f64,
 ) {
     let ctrl_w = controller_rect.width();
     let _ctrl_h = controller_rect.height();
@@ -524,7 +670,65 @@ fn render_gimbals_and_hud_gauges(
     let norm_throt = if is_active { ((ch_throt as f32 - 1500.0) / 500.0).clamp(-1.0, 1.0) } else { -1.0 };
     let norm_yaw = if is_active { ((ch_yaw as f32 - 1500.0) / 500.0).clamp(-1.0, 1.0) } else { 0.0 };
 
-    // --- 1. RENDER LEFT STICK (Yaw / Throttle) ---
+    // --- 1. UPDATE & RENDER STICK TRAILS + CENTER LOCK GLOW ---
+    let trail_ttl = 0.45_f64;
+    if is_active {
+        let push_trail = |trail: &mut std::collections::VecDeque<(f32, f32, f64)>, nx: f32, ny: f32| {
+            let should_push = match trail.back() {
+                Some(&(lx, ly, _)) => (nx - lx).hypot(ny - ly) > 0.012,
+                None => true,
+            };
+            if should_push {
+                trail.push_back((nx, ny, now_time));
+                while trail.len() > 26 {
+                    trail.pop_front();
+                }
+            }
+        };
+        push_trail(&mut radio_state.left_stick_trail, norm_yaw, norm_throt);
+        push_trail(&mut radio_state.right_stick_trail, norm_roll, norm_pitch);
+    }
+    while radio_state
+        .left_stick_trail
+        .front()
+        .map(|&(_, _, t)| now_time - t > trail_ttl)
+        .unwrap_or(false)
+    {
+        radio_state.left_stick_trail.pop_front();
+    }
+    while radio_state
+        .right_stick_trail
+        .front()
+        .map(|&(_, _, t)| now_time - t > trail_ttl)
+        .unwrap_or(false)
+    {
+        radio_state.right_stick_trail.pop_front();
+    }
+
+    render_stick_trail_and_center_glow(
+        painter,
+        left_center,
+        travel_radius,
+        &radio_state.left_stick_trail,
+        norm_yaw,
+        norm_throt,
+        is_active,
+        now_time,
+        trail_ttl,
+    );
+    render_stick_trail_and_center_glow(
+        painter,
+        right_center,
+        travel_radius,
+        &radio_state.right_stick_trail,
+        norm_roll,
+        norm_pitch,
+        is_active,
+        now_time,
+        trail_ttl,
+    );
+
+    // --- 1B. RENDER LEFT STICK (Yaw / Throttle) ---
     render_single_3d_stick(
         painter,
         left_center,
@@ -554,9 +758,9 @@ fn render_gimbals_and_hud_gauges(
     let bar_length = ctrl_w * 0.082_f32; // Chiều dài chuẩn hóa đồng nhất
     let bar_thickness = (ctrl_w * 0.005_f32).max(4.0_f32); // Độ dày đồng nhất
 
-    // Dịch THR & PIT ra phía bên ngoài xa hơn nữa, YAW & ROL căn chỉnh cùng hàng
-    let offset_x = ctrl_w * 0.112_f32; // Dịch xa sang 2 bên sườn
-    let offset_y = ctrl_w * 0.070_f32; // Dịch dưới gầm gimbal
+    // Dịch THR & PIT ra phía bên ngoài, YAW & ROL hạ nhẹ xuống dưới để không chạm nút nguồn giữa
+    let offset_x = ctrl_w * 0.114_f32;
+    let offset_y = ctrl_w * 0.077_f32;
 
     // 3.1. Left Gimbal: Throttle Vertical Gauge (dịch ra sườn trái, căn giữa theo trục Y)
     let throt_rect = Rect::from_min_size(
@@ -664,20 +868,21 @@ fn render_function_cards_and_leaderlines(
     controller_rect: Rect,
     rc_eff: &EffectiveRcState,
     radio_state: &mut RadioViewState,
+    now_time: f64,
 ) {
     let ctrl_w = controller_rect.width();
     let ctrl_h = controller_rect.height();
 
-    let card_w = ctrl_w * 0.170_f32;
-    let card_h = 66.0_f32;
+    let card_w = ctrl_w * 0.172_f32;
+    let card_h = 64.0_f32;
 
-    let left_card_x = controller_rect.left() + ctrl_w * 0.035_f32;
-    let right_card_x = controller_rect.right() - ctrl_w * 0.035_f32 - card_w;
+    let left_card_x = controller_rect.left() + ctrl_w * 0.032_f32;
+    let right_card_x = controller_rect.right() - ctrl_w * 0.032_f32 - card_w;
 
-    // --- Calibrate Heights for 100% Horizontal Straight Lines ---
-    let node_y = controller_rect.top() + ctrl_h * 0.180_f32; // Row 1: SE and S1
+    // --- Calibrate Symmetrical Heights with Equal Vertical Gaps ---
+    let node_y = controller_rect.top() + ctrl_h * 0.155_f32; // Row 1: SE and S1
     let inner_sw_y = controller_rect.top() + ctrl_h * 0.292_f32; // Row 2: SB and SC
-    let card3_center_y = controller_rect.top() + ctrl_h * 0.420_f32; // Row 3: SA and SD origin
+    let card3_center_y = controller_rect.top() + ctrl_h * 0.429_f32; // Row 3: SA and SD origin
 
     let card1_y = node_y - card_h * 0.5_f32;
     let card2_y = inner_sw_y - card_h * 0.5_f32;
@@ -696,6 +901,28 @@ fn render_function_cards_and_leaderlines(
     let sa_rx = mapped_channel_value(rc_eff, ch_sa);
     let sc_rx = mapped_channel_value(rc_eff, ch_sc);
     let sd_rx = mapped_channel_value(rc_eff, ch_sd);
+
+    // Detect switch transitions to trigger ripple animations
+    let current_switch_pwms = [
+        se_rx.unwrap_or(if radio_state.virtual_se_pressed { 2000 } else { 1000 }),
+        sb_rx.unwrap_or(1500),
+        sa_rx.unwrap_or(1000),
+        s1_rx.unwrap_or((1500.0 + radio_state.virtual_s1_val * 500.0) as u16),
+        sc_rx.unwrap_or(1500),
+        sd_rx.unwrap_or(1000),
+    ];
+    if !radio_state.switch_last_init {
+        radio_state.switch_last_pwms = current_switch_pwms;
+        radio_state.switch_last_init = true;
+    } else {
+        for idx in 0..6 {
+            let diff = (current_switch_pwms[idx] as i32 - radio_state.switch_last_pwms[idx] as i32).abs();
+            if diff > 140 {
+                radio_state.switch_last_pwms[idx] = current_switch_pwms[idx];
+                radio_state.switch_ripple_times[idx] = now_time;
+            }
+        }
+    }
 
     // --- LEFT COLUMN CARDS ---
     let left_rect1 = Rect::from_min_size(pos2(left_card_x, card1_y), vec2(card_w, card_h));
@@ -790,68 +1017,136 @@ fn render_function_cards_and_leaderlines(
     );
 
     // --- FLOATING VIRTUAL NODES (Row 1) ---
-    let node_se_pos = pos2(controller_rect.left() + ctrl_w * 0.285_f32, node_y);
-    let node_s1_pos = pos2(controller_rect.right() - ctrl_w * 0.285_f32, node_y);
+    let node_se_pos = pos2(controller_rect.left() + ctrl_w * 0.282_f32, node_y);
+    let node_s1_pos = pos2(controller_rect.right() - ctrl_w * 0.282_f32, node_y);
     render_virtual_nodes_and_switches(ui, painter, rc_eff, radio_state, node_se_pos, node_s1_pos);
 
     // --- LEADER-LINES (High-Precision Orthogonal Schematic Style) ---
-    let line_stroke = Stroke::new(1.2_f32, Color32::from_rgb(0x47, 0x55, 0x69));
-    let pin_color = Color32::from_rgb(0x38, 0xBD, 0xF8);
-    let target_dot_color = Color32::from_rgb(0x38, 0xBD, 0xF8);
+    let dim_line_stroke = Stroke::new(1.2_f32, Color32::from_rgb(0x47, 0x55, 0x69));
+    let dim_pin_color = Color32::from_rgb(0x38, 0xBD, 0xF8);
     let label_color = Color32::from_rgb(0xF8, 0xFA, 0xFC);
     let label_font = egui::FontId::proportional(11.0_f32);
 
+    let line_style = |accent: Option<Color32>| -> (Stroke, Color32) {
+        match accent {
+            Some(c) => (Stroke::new(1.7_f32, c), c),
+            None => (dim_line_stroke, dim_pin_color),
+        }
+    };
+
     // 1. Left Line 1: Card 1 -> Virtual SE Node (Straight Horizontal)
+    let (se_stroke, se_dot) = line_style(switch_active_accent(ch_se, se_rx.is_some(), false, "SE", current_switch_pwms[0]));
     let p1_start = pos2(left_rect1.right(), left_rect1.center().y);
     let p1_end = pos2(node_se_pos.x - 60.0_f32, node_y);
-    painter.circle_filled(p1_start, 2.0_f32, pin_color);
-    painter.line_segment([p1_start, p1_end], line_stroke);
-    painter.circle_filled(p1_end, 2.5_f32, target_dot_color);
+    painter.circle_filled(p1_start, 2.2_f32, se_dot);
+    painter.line_segment([p1_start, p1_end], se_stroke);
+    painter.circle_filled(p1_end, 2.8_f32, se_dot);
 
     // 2. Left Line 2: Card 2 -> Switch SB (Straight Horizontal to Inner Switch)
+    let (sb_stroke, sb_dot) = line_style(switch_active_accent(ch_sb, sb_rx.is_some(), true, "SB", current_switch_pwms[1]));
     let sb_pos = uv_to_screen(controller_rect, 0.415_f32, 0.292_f32);
     let p2_start = pos2(left_rect2.right(), left_rect2.center().y);
-    painter.circle_filled(p2_start, 2.0_f32, pin_color);
-    painter.line_segment([p2_start, sb_pos], line_stroke);
-    painter.circle_filled(sb_pos, 3.0_f32, target_dot_color);
+    painter.circle_filled(p2_start, 2.2_f32, sb_dot);
+    painter.line_segment([p2_start, sb_pos], sb_stroke);
+    painter.circle_filled(sb_pos, 3.2_f32, sb_dot);
     painter.text(pos2(sb_pos.x + 8.0_f32, sb_pos.y), egui::Align2::LEFT_CENTER, "SB", label_font.clone(), label_color);
 
     // 3. Left Line 3: Card 3 -> Switch SA (Crisp 90-degree Orthogonal Step to Outer Switch)
+    let (sa_stroke, sa_dot) = line_style(switch_active_accent(ch_sa, sa_rx.is_some(), false, "SA", current_switch_pwms[2]));
     let sa_pos = uv_to_screen(controller_rect, 0.355_f32, 0.348_f32);
     let p3_start = pos2(left_rect3.right(), left_rect3.center().y);
     let corner_x_left = left_rect3.right() + ctrl_w * 0.052_f32;
-    painter.circle_filled(p3_start, 2.0_f32, pin_color);
-    painter.line_segment([p3_start, pos2(corner_x_left, p3_start.y)], line_stroke);
-    painter.line_segment([pos2(corner_x_left, p3_start.y), pos2(corner_x_left, sa_pos.y)], line_stroke);
-    painter.line_segment([pos2(corner_x_left, sa_pos.y), sa_pos], line_stroke);
-    painter.circle_filled(sa_pos, 3.0_f32, target_dot_color);
+    painter.circle_filled(p3_start, 2.2_f32, sa_dot);
+    painter.line_segment([p3_start, pos2(corner_x_left, p3_start.y)], sa_stroke);
+    painter.line_segment([pos2(corner_x_left, p3_start.y), pos2(corner_x_left, sa_pos.y)], sa_stroke);
+    painter.line_segment([pos2(corner_x_left, sa_pos.y), sa_pos], sa_stroke);
+    painter.circle_filled(sa_pos, 3.2_f32, sa_dot);
     painter.text(pos2(sa_pos.x - 8.0_f32, sa_pos.y), egui::Align2::RIGHT_CENTER, "SA", label_font.clone(), label_color);
 
     // 4. Right Line 1: Card 1 -> Virtual S1 Node (Straight Horizontal)
+    let (s1_stroke, s1_dot) = line_style(switch_active_accent(ch_s1, s1_rx.is_some(), false, "S1", current_switch_pwms[3]));
     let pr1_start = pos2(right_rect1.left(), right_rect1.center().y);
     let pr1_end = pos2(node_s1_pos.x + 56.0_f32, node_y);
-    painter.circle_filled(pr1_start, 2.0_f32, pin_color);
-    painter.line_segment([pr1_start, pr1_end], line_stroke);
-    painter.circle_filled(pr1_end, 2.5_f32, target_dot_color);
+    painter.circle_filled(pr1_start, 2.2_f32, s1_dot);
+    painter.line_segment([pr1_start, pr1_end], s1_stroke);
+    painter.circle_filled(pr1_end, 2.8_f32, s1_dot);
 
     // 5. Right Line 2: Card 2 -> Switch SC (Straight Horizontal to Inner Switch)
+    let (sc_stroke, sc_dot) = line_style(switch_active_accent(ch_sc, sc_rx.is_some(), true, "SC", current_switch_pwms[4]));
     let sc_pos = uv_to_screen(controller_rect, 0.585_f32, 0.292_f32);
     let pr2_start = pos2(right_rect2.left(), right_rect2.center().y);
-    painter.circle_filled(pr2_start, 2.0_f32, pin_color);
-    painter.line_segment([pr2_start, sc_pos], line_stroke);
-    painter.circle_filled(sc_pos, 3.0_f32, target_dot_color);
+    painter.circle_filled(pr2_start, 2.2_f32, sc_dot);
+    painter.line_segment([pr2_start, sc_pos], sc_stroke);
+    painter.circle_filled(sc_pos, 3.2_f32, sc_dot);
     painter.text(pos2(sc_pos.x - 8.0_f32, sc_pos.y), egui::Align2::RIGHT_CENTER, "SC", label_font.clone(), label_color);
 
     // 6. Right Line 3: Card 3 -> Switch SD (Crisp 90-degree Orthogonal Step to Outer Switch)
+    let (sd_stroke, sd_dot) = line_style(switch_active_accent(ch_sd, sd_rx.is_some(), false, "SD", current_switch_pwms[5]));
     let sd_pos = uv_to_screen(controller_rect, 0.645_f32, 0.348_f32);
     let pr3_start = pos2(right_rect3.left(), right_rect3.center().y);
     let corner_x_right = right_rect3.left() - ctrl_w * 0.052_f32;
-    painter.circle_filled(pr3_start, 2.0_f32, pin_color);
-    painter.line_segment([pr3_start, pos2(corner_x_right, pr3_start.y)], line_stroke);
-    painter.line_segment([pos2(corner_x_right, pr3_start.y), pos2(corner_x_right, sd_pos.y)], line_stroke);
-    painter.line_segment([pos2(corner_x_right, sd_pos.y), sd_pos], line_stroke);
-    painter.circle_filled(sd_pos, 3.0_f32, target_dot_color);
+    painter.circle_filled(pr3_start, 2.2_f32, sd_dot);
+    painter.line_segment([pr3_start, pos2(corner_x_right, pr3_start.y)], sd_stroke);
+    painter.line_segment([pos2(corner_x_right, pr3_start.y), pos2(corner_x_right, sd_pos.y)], sd_stroke);
+    painter.line_segment([pos2(corner_x_right, sd_pos.y), sd_pos], sd_stroke);
+    painter.circle_filled(sd_pos, 3.2_f32, sd_dot);
     painter.text(pos2(sd_pos.x + 8.0_f32, sd_pos.y), egui::Align2::LEFT_CENTER, "SD", label_font, label_color);
+
+    // --- SWITCH RIPPLE RINGS (On state change) ---
+    let ripple_anchors = [
+        node_se_pos,
+        sb_pos,
+        sa_pos,
+        node_s1_pos,
+        sc_pos,
+        sd_pos,
+    ];
+    for (idx, &anchor) in ripple_anchors.iter().enumerate() {
+        let age = now_time - radio_state.switch_ripple_times[idx];
+        if age >= 0.0 && age < 0.55 {
+            let t = (age / 0.55) as f32;
+            let radius = 6.0_f32 + t * 24.0_f32;
+            let alpha = ((1.0 - t).powf(1.3) * 210.0) as u8;
+            let ring_col = if idx == 2 {
+                Color32::from_rgba_unmultiplied(52, 211, 153, alpha) // Emerald accent on SA (ARM)
+            } else {
+                Color32::from_rgba_unmultiplied(56, 189, 248, alpha) // Sky blue on other switches
+            };
+            painter.circle_stroke(anchor, radius, Stroke::new(2.0_f32 * (1.0 - t * 0.5), ring_col));
+        }
+    }
+}
+
+/// Returns the glowing accent color when a switch/dial card is actively engaged
+fn switch_active_accent(
+    selected_ch: usize,
+    is_active: bool,
+    is_three_pos: bool,
+    switch_name: &str,
+    value: u16,
+) -> Option<Color32> {
+    if selected_ch == 0 || !is_active {
+        return None;
+    }
+    if is_three_pos {
+        if value > 1700 {
+            Some(Color32::from_rgb(0x10, 0xB9, 0x81)) // POS 3 -> Emerald
+        } else if value >= 1300 {
+            Some(Color32::from_rgb(0x38, 0xBD, 0xF8)) // POS 2 -> Sky Blue
+        } else {
+            None
+        }
+    } else if switch_name == "S1" {
+        if (value as i32 - 1500).abs() > 40 {
+            Some(Color32::from_rgb(0x38, 0xBD, 0xF8))
+        } else {
+            None
+        }
+    } else if is_two_pos_active(value) {
+        Some(Color32::from_rgb(0x10, 0xB9, 0x81)) // ACTIVE -> Emerald
+    } else {
+        None
+    }
 }
 
 /// Renders a single function assignment card with an interactive channel selector and function dropdown
@@ -868,9 +1163,27 @@ fn render_single_function_card(
     is_three_pos: bool,
     inactive_label: &str,
 ) {
-    // 1. Card Background & Border
-    painter.rect_filled(rect, 5.0_f32, Color32::from_rgba_unmultiplied(15, 23, 42, 235));
-    painter.rect_stroke(rect, 5.0_f32, Stroke::new(1.0_f32, Color32::from_rgb(0x33, 0x41, 0x55)));
+    // 1. Card Background & Border (Glows when switch is engaged/active)
+    let active_accent = switch_active_accent(*selected_ch, is_active, is_three_pos, switch_name, value);
+    let bg_color = if active_accent.is_some() {
+        Color32::from_rgba_unmultiplied(15, 32, 48, 242)
+    } else {
+        Color32::from_rgba_unmultiplied(15, 23, 42, 235)
+    };
+    painter.rect_filled(rect, 5.0_f32, bg_color);
+    if let Some(accent) = active_accent {
+        painter.rect_stroke(
+            rect.expand(1.2_f32),
+            6.0_f32,
+            Stroke::new(
+                3.0_f32,
+                Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 60),
+            ),
+        );
+        painter.rect_stroke(rect, 5.0_f32, Stroke::new(1.5_f32, accent));
+    } else {
+        painter.rect_stroke(rect, 5.0_f32, Stroke::new(1.0_f32, Color32::from_rgb(0x33, 0x41, 0x55)));
+    }
 
     let pad_x = 8.0_f32;
     let title_y = rect.top() + 11.0_f32;
@@ -1102,6 +1415,21 @@ fn render_virtual_nodes_and_switches(
         radio_state.virtual_s1_val
     };
     let angle_rad = norm_s1 * (135.0_f32).to_radians() - std::f32::consts::FRAC_PI_2;
+    // Glowing arc from center (-PI/2) to current rotary angle
+    if norm_s1.abs() > 0.03 {
+        let arc_segs = 12;
+        let center_rad = -std::f32::consts::FRAC_PI_2;
+        let mut arc_pts = Vec::with_capacity(arc_segs + 1);
+        for s in 0..=arc_segs {
+            let t = (s as f32) / (arc_segs as f32);
+            let a = center_rad + (angle_rad - center_rad) * t;
+            arc_pts.push(pos2(dial_center.x + a.cos() * 7.0_f32, dial_center.y + a.sin() * 7.0_f32));
+        }
+        painter.add(egui::Shape::line(
+            arc_pts,
+            Stroke::new(2.0_f32, Color32::from_rgb(0x34, 0xD3, 0x99)),
+        ));
+    }
     let needle_tip = pos2(
         dial_center.x + angle_rad.cos() * 5.5_f32,
         dial_center.y + angle_rad.sin() * 5.5_f32,
@@ -1115,6 +1443,54 @@ fn render_virtual_nodes_and_switches(
         egui::FontId::proportional(10.0_f32),
         Color32::from_rgb(0xF8, 0xFA, 0xFC),
     );
+}
+
+/// Renders fading stick motion trail and emerald center-lock glow for a gimbal
+#[allow(clippy::too_many_arguments)]
+fn render_stick_trail_and_center_glow(
+    painter: &egui::Painter,
+    center: Pos2,
+    travel_radius: f32,
+    trail: &std::collections::VecDeque<(f32, f32, f64)>,
+    norm_x: f32,
+    norm_y: f32,
+    is_active: bool,
+    now_time: f64,
+    trail_ttl: f64,
+) {
+    if is_active && norm_x.abs() < 0.045 && norm_y.abs() < 0.045 {
+        painter.circle_stroke(
+            center,
+            travel_radius * 0.42_f32,
+            Stroke::new(1.4_f32, Color32::from_rgba_unmultiplied(16, 185, 129, 130)),
+        );
+    }
+
+    if trail.len() >= 2 {
+        let mut prev: Option<(Pos2, f32)> = None;
+        for &(nx, ny, t) in trail.iter() {
+            let age = (now_time - t).max(0.0);
+            let fade = (1.0 - (age / trail_ttl) as f32).clamp(0.0, 1.0);
+            let pt = pos2(
+                center.x + nx * travel_radius,
+                center.y - ny * travel_radius,
+            );
+            if let Some((p0, f0)) = prev {
+                let f_mid = 0.5 * (f0 + fade);
+                let alpha = (f_mid.powf(1.3) * 165.0) as u8;
+                if alpha > 4 {
+                    painter.line_segment(
+                        [p0, pt],
+                        Stroke::new(
+                            1.0_f32 + f_mid * 2.4_f32,
+                            Color32::from_rgba_unmultiplied(56, 189, 248, alpha),
+                        ),
+                    );
+                }
+            }
+            prev = Some((pt, fade));
+        }
+    }
 }
 
 /// Renders a single 3D stick with tilting perspective metallic shaft and knurled head
