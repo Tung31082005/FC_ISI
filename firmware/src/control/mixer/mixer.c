@@ -54,16 +54,16 @@ void mixer_update(mixer_quad_t *mixer,
     return;
   }
 
-  /* 1. Base Geometry for Quad-X Frame (Props-Out / MOT Tab Diagram: M1/M2 CW, M3/M4 CCW):
-   * M1: Front Right (CW)  -> -Roll + Pitch - Yaw
-   * M2: Rear Left   (CW)  -> +Roll - Pitch - Yaw
-   * M3: Front Left  (CCW) -> +Roll + Pitch + Yaw
-   * M4: Rear Right  (CCW) -> -Roll - Pitch + Yaw
+  /* 1. Base Geometry for Quad-X Frame (PX4 Props-In: M1/M2 CCW, M3/M4 CW):
+   * M1: Front Right (CCW) -> -Roll + Pitch + Yaw
+   * M2: Rear Left   (CCW) -> +Roll - Pitch + Yaw
+   * M3: Front Left  (CW)  -> +Roll + Pitch - Yaw
+   * M4: Rear Right  (CW)  -> -Roll - Pitch - Yaw
    */
-  float m1 = -roll + pitch - yaw;
-  float m2 =  roll - pitch - yaw;
-  float m3 =  roll + pitch + yaw;
-  float m4 = -roll - pitch + yaw;
+  float m1 = -roll + pitch + yaw;
+  float m2 =  roll - pitch + yaw;
+  float m3 =  roll + pitch - yaw;
+  float m4 = -roll - pitch - yaw;
 
   /* 2. Roll/Pitch span check */
   float rp1 = -roll + pitch;
@@ -96,10 +96,10 @@ void mixer_update(mixer_quad_t *mixer,
       yaw *= yaw_scale;
 
       /* Recompute motor outputs with scaled yaw */
-      m1 = -roll + pitch - yaw;
-      m2 =  roll - pitch - yaw;
-      m3 =  roll + pitch + yaw;
-      m4 = -roll - pitch + yaw;
+      m1 = -roll + pitch + yaw;
+      m2 =  roll - pitch + yaw;
+      m3 =  roll + pitch - yaw;
+      m4 = -roll - pitch - yaw;
 
       tot_max = fmaxf(fmaxf(m1, m2), fmaxf(m3, m4));
       tot_min = fminf(fminf(m1, m2), fminf(m3, m4));

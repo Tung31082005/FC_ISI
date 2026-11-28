@@ -79,7 +79,7 @@ flowchart LR
   - Khi Throttle cao (ví dụ 100%) mà phi công bẻ lái gấp $\to$ Tự động hạ Throttle tổng thể xuống để nhường toàn bộ biên độ công suất cho Roll/Pitch, bảo toàn 100% lực điều khiển góc.
   - Khi Throttle quá thấp (AirMode / Idle 5%): Tự động nâng Throttle sàn để giữ nguyên khả năng kiểm soát tư thế kể cả khi thả hết ga.
   - Phân tầng ưu tiên Yaw: Khi bão hòa 2 đầu, tự động giảm biên độ xoay Yaw để bảo vệ tuyệt đối 2 trục thăng bằng Roll và Pitch.
-- [x] Ánh xạ xung PWM phần cứng: $900\mu\text{s}$ khi Disarmed, $1080\mu\text{s}$ khi Armed Idle, $2000\mu\text{s}$ khi Full Throttle (`M1/M2 CW, M3/M4 CCW` đồng bộ sơ đồ tab `MOT`).
+- [x] Ánh xạ xung PWM phần cứng: $900\mu\text{s}$ khi Disarmed, $1080\mu\text{s}$ khi Armed Idle, $2000\mu\text{s}$ khi Full Throttle (`M1/M2 CCW, M3/M4 CW` đồng bộ sơ đồ tab `MOT`).
 - [x] Kiểm chứng thực nghiệm: 5 ca test đối kháng `tests/test_quad_mixer.py` PASS 100%. Lệnh CLI `mixer_test` tích hợp hoàn tất.
 
 ### 📌 MỤC 5: Bộ Điều Khiển Độ Cao Vòng Ngoài (Altitude Hold PID Controller @ 50Hz)

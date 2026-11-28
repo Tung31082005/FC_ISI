@@ -1030,7 +1030,7 @@ fn render_preflight_checklist(ui: &mut Ui, state: &FlightState, calib: &mut Cali
             ui.add_space(8.0_f32);
 
             ui.checkbox(&mut calib.chk_props_removed, "1. All 4 propellers REMOVED before indoor motor bench test");
-            ui.checkbox(&mut calib.chk_motor_dir, "2. Verified Motor Order & Spin Direction (M1/M2 CW, M3/M4 CCW) in MOT tab");
+            ui.checkbox(&mut calib.chk_motor_dir, "2. Verified Motor Order & Spin Direction (M1/M2 CCW, M3/M4 CW) in MOT tab");
             ui.checkbox(&mut calib.chk_tilt_comp, "3. Dynamic Tilt Test: Pitch/Roll hand-tilts spin opposing motors to resist");
             ui.checkbox(&mut calib.chk_kill_switch, "4. Tested RC Kill Switch & Failsafe (motors stop < 1ms)");
 

@@ -110,10 +110,10 @@ def render_3d_attitude_demo(output_path):
 
     # 6. Motor Pods
     motors = [
-        (p_m1, "M1", True, True, True),
-        (p_m2, "M2", False, False, True),
-        (p_m3, "M3", True, False, False),
-        (p_m4, "M4", False, True, False),
+        (p_m1, "M1", True, True, False),
+        (p_m2, "M2", False, False, False),
+        (p_m3, "M3", True, False, True),
+        (p_m4, "M4", False, True, True),
     ]
     for pos, label, is_front, is_starboard, is_cw in motors:
         px, py = int(pos[0]), int(pos[1])

@@ -302,10 +302,10 @@ fn get_airframe_motors(airframe: AirframeType, arm_radius: f32) -> Vec<MotorGeom
         AirframeType::QuadX => {
             let diag = arm_radius * 0.7071_f32;
             vec![
-                MotorGeometry { number: 1, pos_offset: vec2(diag, -diag), is_cw: true, _desc: "Front-Right (CW)" },
-                MotorGeometry { number: 2, pos_offset: vec2(-diag, diag), is_cw: true, _desc: "Rear-Left (CW)" },
-                MotorGeometry { number: 3, pos_offset: vec2(-diag, -diag), is_cw: false, _desc: "Front-Left (CCW)" },
-                MotorGeometry { number: 4, pos_offset: vec2(diag, diag), is_cw: false, _desc: "Rear-Right (CCW)" },
+                MotorGeometry { number: 1, pos_offset: vec2(diag, -diag), is_cw: false, _desc: "Front-Right (CCW)" },
+                MotorGeometry { number: 2, pos_offset: vec2(-diag, diag), is_cw: false, _desc: "Rear-Left (CCW)" },
+                MotorGeometry { number: 3, pos_offset: vec2(-diag, -diag), is_cw: true, _desc: "Front-Left (CW)" },
+                MotorGeometry { number: 4, pos_offset: vec2(diag, diag), is_cw: true, _desc: "Rear-Right (CW)" },
             ]
         }
         AirframeType::QuadPlus => {

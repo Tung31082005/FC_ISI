@@ -275,10 +275,10 @@ def render_preview(output_path):
 
     # Motors & Horizontal Perspective Rotor Discs
     motors = [
-        (arm_span, arm_span, "M1", True, True, True),
-        (-arm_span, -arm_span, "M2", False, False, True),
-        (arm_span, -arm_span, "M3", True, False, False),
-        (-arm_span, arm_span, "M4", False, True, False),
+        (arm_span, arm_span, "M1", True, True, False),
+        (-arm_span, -arm_span, "M2", False, False, False),
+        (arm_span, -arm_span, "M3", True, False, True),
+        (-arm_span, arm_span, "M4", False, True, True),
     ]
 
     rotor_overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))

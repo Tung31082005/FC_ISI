@@ -123,7 +123,7 @@ flowchart TD
 ### 📌 MỤC 4: Quy Trình Thẩm Định Bàn Nâng & Chuẩn Bị Bay Thực Tế (Bench Test & Maiden Flight)
 - [x] **Kiểm tra an toàn tháo cánh quạt (Prop-off Motor Test):**
   - Sử dụng Tab 2 (`MOT`) trên Aero-Rust GCS kích hoạt từng động cơ.
-  - Xác nhận thứ tự Quad-X khớp tab `MOT` & `mixer.c`: $M_1$ (Front-Right, CW), $M_2$ (Rear-Left, CW), $M_3$ (Front-Left, CCW), $M_4$ (Rear-Right, CCW).
+  - Xác nhận thứ tự Quad-X khớp tab `MOT` & `mixer.c`: $M_1$ (Front-Right, CCW), $M_2$ (Rear-Left, CCW), $M_3$ (Front-Left, CW), $M_4$ (Rear-Right, CW).
 - [x] **Thử nghiệm phản ứng bù góc động học (Dynamic Attitude Compensation Test):**
   - Cầm máy bay trên tay, Arm ở mức ga nhàn rỗi (`1080 µs`), kiểm tra phản lực bù Roll/Pitch/Yaw đúng chiều.
 - [x] **Thử nghiệm cắt khẩn cấp Failsafe:**

@@ -139,10 +139,10 @@ def render_horizontal_full(output_path):
 
     # Motors with perspective horizontal rotor sweep discs
     motors = [
-        (p_m1, (arm, arm), "M1", True, True, True),
-        (p_m2, (-arm, -arm), "M2", False, False, True),
-        (p_m3, (arm, -arm), "M3", True, False, False),
-        (p_m4, (-arm, arm), "M4", False, True, False),
+        (p_m1, (arm, arm), "M1", True, True, False),
+        (p_m2, (-arm, -arm), "M2", False, False, False),
+        (p_m3, (arm, -arm), "M3", True, False, True),
+        (p_m4, (-arm, arm), "M4", False, True, True),
     ]
 
     for pos, (bx, by), label, is_front, is_starboard, is_cw in motors:

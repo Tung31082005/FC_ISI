@@ -1201,19 +1201,19 @@ impl GcsApp {
             // 3D Quadcopter Hero Positioning (Using 60 FPS Smoothed Attitude)
             let roll = self.display_roll;
             let pitch = self.display_pitch;
-            // Invert yaw sign so external 3D observer view matches physical clockwise board rotation 1:1
+            // NED/FRD: +Yaw = clockwise (turn right from above), -Yaw = counter-clockwise (turn left)
             let yaw = if self.yaw_lock_mode {
                 0.0_f32
             } else {
-                -(self.display_yaw - self.yaw_tare_offset)
+                self.display_yaw - self.yaw_tare_offset
             };
-
-            let roll_rad = roll.to_radians();
-            let pitch_rad = pitch.to_radians();
-            let yaw_rad = yaw.to_radians();
 
             // Center of drone body
             let center_3d = pos2(rect.center().x, rect.center().y + 15.0_f32);
+
+            let project_3d = |bx: f32, by: f32, bz: f32| -> Pos2 {
+                project_body_to_screen(center_3d, roll, pitch, yaw, bx, by, bz)
+            };
 
             // Ground-Level Eye Perspective Projection (Elevation 16°, Azimuth 18°)
             let elev_rad = 16.0_f32.to_radians();
@@ -1222,45 +1222,6 @@ impl GcsApp {
             let sin_e = elev_rad.sin();
             let cos_a = azim_rad.cos();
             let sin_a = azim_rad.sin();
-
-            let cos_y = yaw_rad.cos();
-            let sin_y = yaw_rad.sin();
-            let cos_p = pitch_rad.cos();
-            let sin_p = pitch_rad.sin();
-            let cos_r = roll_rad.cos();
-            let sin_r = roll_rad.sin();
-
-            // Full 3D Aircraft Rigid Body -> Eye-Level Screen Projection with Real-Time Yaw Rotation
-            // Body Coordinate System (Right-Handed Aircraft Standard):
-            //   bx: Forward (+X = Nose, -X = Tail)
-            //   by: Lateral (+Y = Starboard/Right, -Y = Port/Left)
-            //   bz: Vertical (+Z = Downward toward ground, -Z = Upward toward sky)
-            let project_3d = |bx: f32, by: f32, bz: f32| -> Pos2 {
-                // 1. Roll rotation around longitudinal X-axis
-                let x1 = bx;
-                let y1 = by * cos_r - bz * sin_r;
-                let z1 = by * sin_r + bz * cos_r;
-
-                // 2. Pitch rotation around lateral Y-axis
-                let x2 = x1 * cos_p + z1 * sin_p;
-                let y2 = y1;
-                let z2 = -x1 * sin_p + z1 * cos_p;
-
-                // 3. Yaw rotation around vertical Z-axis (Rotates drone heading/nose in 3D!)
-                let x3 = x2 * cos_y - y2 * sin_y;
-                let y3 = x2 * sin_y + y2 * cos_y;
-                let z3 = z2;
-
-                // 4. Camera Azimuth rotation
-                let x_cam = x3 * cos_a + y3 * sin_a;
-                let y_cam = -x3 * sin_a + y3 * cos_a;
-                let z_cam = z3;
-
-                // 5. Camera Elevation projection to 2D screen
-                let screen_x = center_3d.x + y_cam;
-                let screen_y = center_3d.y - (x_cam * sin_e - z_cam * cos_e);
-                pos2(screen_x, screen_y)
-            };
 
             // World Ground Plane Projection (Fixed horizontal ground surface at bz = 28.0)
             let project_ground = |gx: f32, gy: f32, gz: f32| -> Pos2 {
@@ -1476,15 +1437,15 @@ impl GcsApp {
                 );
             };
 
-            // 4 Motors with exact physical flight rotation (Quad-X):
-            // M1: Front Right (CW)
-            // M2: Rear Left   (CW)
-            // M3: Front Left  (CCW)
-            // M4: Rear Right  (CCW)
-            draw_motor_pod(arm_span, arm_span, "M1", true, true, true);
-            draw_motor_pod(-arm_span, -arm_span, "M2", false, false, true);
-            draw_motor_pod(arm_span, -arm_span, "M3", true, false, false);
-            draw_motor_pod(-arm_span, arm_span, "M4", false, true, false);
+            // 4 Motors with exact physical flight rotation (PX4 Quad-X Props-In):
+            // M1: Front Right (CCW)
+            // M2: Rear Left   (CCW)
+            // M3: Front Left  (CW)
+            // M4: Rear Right  (CW)
+            draw_motor_pod(arm_span, arm_span, "M1", true, true, false);
+            draw_motor_pod(-arm_span, -arm_span, "M2", false, false, false);
+            draw_motor_pod(arm_span, -arm_span, "M3", true, false, true);
+            draw_motor_pod(-arm_span, arm_span, "M4", false, true, true);
 
             // Body-Frame Coordinate Axes (X=Nose Red, Y=Starboard Green, Z=Down Cyan)
             let origin_3d = project_3d(0.0_f32, 0.0_f32, -8.0_f32);
@@ -1542,9 +1503,6 @@ impl GcsApp {
                 };
                 painter.rect_stroke(rect.shrink(1.5_f32), 4.0_f32, Stroke::new(2.5_f32, warn_col));
             }
-            draw_motor_pod(-arm_span, -arm_span, "M2", false, false, true);
-            draw_motor_pod(arm_span, -arm_span, "M3", true, false, false);
-            draw_motor_pod(-arm_span, arm_span, "M4", false, true, false);
 
             // 5. UPPER-RIGHT INTEGRATED AVIONICS GLASS CLUSTER (PFD Horizon + Compass Rose)
             let pfd_w = 264.0_f32;
@@ -1982,5 +1940,94 @@ impl GcsApp {
                     }
                 });
             });
+    }
+}
+
+/// Full 3D Aircraft Rigid Body -> Eye-Level Screen Projection with Real-Time Yaw Rotation.
+/// Body Coordinate System (NED/FRD Right-Handed Aircraft Standard):
+///   bx: Forward (+X = Nose, -X = Tail)
+///   by: Lateral (+Y = Starboard/Right, -Y = Port/Left)
+///   bz: Vertical (+Z = Downward toward ground, -Z = Upward toward sky)
+///   +Yaw = clockwise (turn right from above), -Yaw = counter-clockwise (turn left)
+fn project_body_to_screen(
+    center_3d: Pos2,
+    roll_deg: f32,
+    pitch_deg: f32,
+    yaw_deg: f32,
+    bx: f32,
+    by: f32,
+    bz: f32,
+) -> Pos2 {
+    let elev_rad = 16.0_f32.to_radians();
+    let azim_rad = 18.0_f32.to_radians();
+    let cos_e = elev_rad.cos();
+    let sin_e = elev_rad.sin();
+    let cos_a = azim_rad.cos();
+    let sin_a = azim_rad.sin();
+
+    let roll_rad = roll_deg.to_radians();
+    let pitch_rad = pitch_deg.to_radians();
+    let yaw_rad = yaw_deg.to_radians();
+
+    let cos_y = yaw_rad.cos();
+    let sin_y = yaw_rad.sin();
+    let cos_p = pitch_rad.cos();
+    let sin_p = pitch_rad.sin();
+    let cos_r = roll_rad.cos();
+    let sin_r = roll_rad.sin();
+
+    // 1. Roll rotation around longitudinal X-axis
+    let x1 = bx;
+    let y1 = by * cos_r - bz * sin_r;
+    let z1 = by * sin_r + bz * cos_r;
+
+    // 2. Pitch rotation around lateral Y-axis
+    let x2 = x1 * cos_p + z1 * sin_p;
+    let y2 = y1;
+    let z2 = -x1 * sin_p + z1 * cos_p;
+
+    // 3. Yaw rotation around vertical Z-axis (+Yaw rotates nose toward +Y Starboard/Right)
+    let x3 = x2 * cos_y - y2 * sin_y;
+    let y3 = x2 * sin_y + y2 * cos_y;
+    let z3 = z2;
+
+    // 4. Camera Azimuth rotation
+    let x_cam = x3 * cos_a + y3 * sin_a;
+    let y_cam = -x3 * sin_a + y3 * cos_a;
+    let z_cam = z3;
+
+    // 5. Camera Elevation projection to 2D screen
+    let screen_x = center_3d.x + y_cam;
+    let screen_y = center_3d.y - (x_cam * sin_e - z_cam * cos_e);
+    pos2(screen_x, screen_y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::project_body_to_screen;
+    use egui::pos2;
+
+    #[test]
+    fn test_3d_yaw_sign_matches_ned_frd() {
+        let center = pos2(400.0, 300.0);
+        // Nose point (+X = 100.0)
+        let nose_zero = project_body_to_screen(center, 0.0, 0.0, 0.0, 100.0, 0.0, 0.0);
+        // +Yaw (30 deg) = turn right / clockwise from above -> nose moves right on screen (+screen_x)
+        let nose_right = project_body_to_screen(center, 0.0, 0.0, 30.0, 100.0, 0.0, 0.0);
+        // -Yaw (-30 deg) = turn left / counter-clockwise from above -> nose moves left on screen (-screen_x)
+        let nose_left = project_body_to_screen(center, 0.0, 0.0, -30.0, 100.0, 0.0, 0.0);
+
+        assert!(
+            nose_right.x > nose_zero.x,
+            "Positive yaw (+30 deg) must rotate nose right: right.x={} vs zero.x={}",
+            nose_right.x,
+            nose_zero.x
+        );
+        assert!(
+            nose_left.x < nose_zero.x,
+            "Negative yaw (-30 deg) must rotate nose left: left.x={} vs zero.x={}",
+            nose_left.x,
+            nose_zero.x
+        );
     }
 }

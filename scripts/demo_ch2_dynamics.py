@@ -29,12 +29,12 @@ def motor_rpm_to_rad_s(rpm):
 def compute_forces_and_torques(rpm_m1, rpm_m2, rpm_m3, rpm_m4):
     """
     Tính toán tổng lực đẩy T và 3 mô-men điều khiển (Roll, Pitch, Yaw)
-    Cấu hình Quad-X tiêu chuẩn:
-      M4 (Trước-Trái, CCW)   M2 (Trước-Phải, CW)
+    Cấu hình Quad-X tiêu chuẩn (PX4 Quadrotor X):
+      M3 (Trước-Trái, CW)    M1 (Trước-Phải, CCW)
                     \       /
                       [FCU]
                     /       \
-      M3 (Sau-Trái, CW)     M1 (Sau-Phải, CCW)
+      M2 (Sau-Trái, CCW)     M4 (Sau-Phải, CW)
     """
     w1 = motor_rpm_to_rad_s(rpm_m1)
     w2 = motor_rpm_to_rad_s(rpm_m2)
@@ -54,21 +54,21 @@ def compute_forces_and_torques(rpm_m1, rpm_m2, rpm_m3, rpm_m4):
     d = ARM_LENGTH_M * math.sin(math.radians(45.0))
 
     # Mô-men quanh trục Roll (trục X): cánh trái đẩy lên -> nghiêng phải (+)
-    # Trái: M3, M4; Phải: M1, M2
-    tau_roll = (F3 + F4 - F1 - F2) * d
+    # Trái: M2, M3; Phải: M1, M4
+    tau_roll = (F2 + F3 - F1 - F4) * d
 
     # Mô-men quanh trục Pitch (trục Y): cánh trước đẩy lên -> ngửa mũi (+)
-    # Trước: M2, M4; Sau: M1, M3
-    tau_pitch = (F2 + F4 - F1 - F3) * d
+    # Trước: M1, M3; Sau: M2, M4
+    tau_pitch = (F1 + F3 - F2 - F4) * d
 
     # Mô-men quanh trục Yaw (trục Z):
-    # Cánh quay CW (M2, M3) tạo phản lực xoay thân sang trái (CCW)
-    # Cánh quay CCW (M1, M4) tạo phản lực xoay thân sang phải (CW)
+    # Cánh quay CW (M3, M4) tạo phản lực xoay thân sang trái (CCW)
+    # Cánh quay CCW (M1, M2) tạo phản lực xoay thân sang phải (CW)
     Q1 = C_Q * (w1 ** 2)
     Q2 = C_Q * (w2 ** 2)
     Q3 = C_Q * (w3 ** 2)
     Q4 = C_Q * (w4 ** 2)
-    tau_yaw = (Q1 + Q4) - (Q2 + Q3)
+    tau_yaw = (Q1 + Q2) - (Q3 + Q4)
 
     return total_thrust, tau_roll, tau_pitch, tau_yaw, [F1, F2, F3, F4]
 
@@ -88,14 +88,14 @@ def simulate_hover():
 
 def simulate_yaw_turn(rpm_hover):
     print("\n--- [2. NGUYÊN LÝ XOAY ĐẦU (YAW) MÀ KHÔNG ĐỔI ĐỘ CAO] ---")
-    # Tăng tốc 2 cánh CCW (M1, M4) lên 5%, giảm 2 cánh CW (M2, M3) đi 5%
+    # Tăng tốc 2 cánh CCW (M1, M2) lên 5%, giảm 2 cánh CW (M3, M4) đi 5%
     m1 = rpm_hover * 1.05
-    m4 = rpm_hover * 1.05
-    m2 = rpm_hover * 0.95
+    m2 = rpm_hover * 1.05
     m3 = rpm_hover * 0.95
+    m4 = rpm_hover * 0.95
 
     total_t, r, p, y, forces = compute_forces_and_torques(m1, m2, m3, m4)
-    print(f"M1 & M4 (CCW): {m1:,.0f} RPM | M2 & M3 (CW): {m2:,.0f} RPM")
+    print(f"M1 & M2 (CCW): {m1:,.0f} RPM | M3 & M4 (CW): {m3:,.0f} RPM")
     print(f"Tổng lực nâng: {total_t:.2f} N (Gần như không đổi so với {MASS_KG*GRAVITY:.2f} N)")
     print(f"Mô-men Yaw tạo ra: {y:+.4f} N.m (Thân drone tự động xoay tròn mà không bị tụt độ cao!)")
     print(f"Gia tốc góc Yaw: alpha_z = tau_yaw / Izz = {y/Izz:+.2f} rad/s^2")

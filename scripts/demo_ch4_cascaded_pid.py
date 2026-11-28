@@ -64,12 +64,14 @@ class QuadXMixer:
         base_pwm = self.min_pwm + throttle_cmd * (self.max_pwm - self.min_pwm)
         base_pwm = max(base_pwm, self.idle_pwm)
 
-        # M1: Sau-Phải, M2: Trước-Phải, M3: Sau-Trái, M4: Trước-Trái
+        # PX4 Quadrotor X:
+        # M1: Trước-Phải (CCW, +yaw), M2: Sau-Trái (CCW, +yaw)
+        # M3: Trước-Trái (CW, -yaw),  M4: Sau-Phải (CW, -yaw)
         m = [
-            base_pwm - pitch_torque - roll_torque - yaw_torque, # M1
-            base_pwm + pitch_torque - roll_torque + yaw_torque, # M2
-            base_pwm - pitch_torque + roll_torque + yaw_torque, # M3
-            base_pwm + pitch_torque + roll_torque - yaw_torque  # M4
+            base_pwm + pitch_torque - roll_torque + yaw_torque, # M1
+            base_pwm - pitch_torque + roll_torque + yaw_torque, # M2
+            base_pwm + pitch_torque + roll_torque - yaw_torque, # M3
+            base_pwm - pitch_torque - roll_torque - yaw_torque  # M4
         ]
 
         # Chống bão hòa ga (Mixer Saturation Handling)

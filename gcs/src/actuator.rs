@@ -42,10 +42,10 @@ impl PinFunction {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Disabled => "Disabled",
-            Self::Motor1 => "Motor 1 (Front-Right CW)",
-            Self::Motor2 => "Motor 2 (Rear-Left CW)",
-            Self::Motor3 => "Motor 3 (Front-Left CCW)",
-            Self::Motor4 => "Motor 4 (Rear-Right CCW)",
+            Self::Motor1 => "Motor 1 (Front-Right CCW)",
+            Self::Motor2 => "Motor 2 (Rear-Left CCW)",
+            Self::Motor3 => "Motor 3 (Front-Left CW)",
+            Self::Motor4 => "Motor 4 (Rear-Right CW)",
             Self::Motor5 => "Motor 5",
             Self::Motor6 => "Motor 6",
             Self::Motor7 => "Motor 7",
