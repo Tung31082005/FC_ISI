@@ -5,9 +5,9 @@ rem ========================================================
 
 cd /d "%~dp0esp32_bridge"
 
-where pio >nul 2>nul
+python -m platformio --version >nul 2>nul
 if %ERRORLEVEL% neq 0 (
-    echo [INFO] Khong tim thay PlatformIO CLI. Dang cai dat qua pip...
+    echo [INFO] Khong tim thay PlatformIO. Dang cai dat qua pip...
     python -m pip install -U platformio
     if %ERRORLEVEL% neq 0 (
         echo [LOI] Khong the cai dat PlatformIO. Vui long kiem tra Python/pip.
@@ -15,8 +15,8 @@ if %ERRORLEVEL% neq 0 (
     )
 )
 
-echo [1/1] Dang bien dich va nap code cho ESP32S (UART2: RX=16, TX=17)...
-pio run -t upload
+echo [1/1] Dang bien dich va nap code cho ESP32S (UART2: RX=16, TX=17, 57600 baud)...
+python -m platformio run -t upload
 if %ERRORLEVEL% neq 0 (
     echo.
     echo [LOI] Nap ESP32S that bai! Hay kiem tra cap USB va giu nut BOOT neu can.
