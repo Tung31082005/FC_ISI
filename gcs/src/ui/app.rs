@@ -44,6 +44,9 @@ pub struct GcsApp {
     pub arm_slider_open: bool,
     pub arm_slider_val: f32,
     pub arm_slider_open_time: f64,
+    // 60 FPS Visual Effects State (HUD Wingtip Trails & MAP Flight Trail)
+    pub wingtip_trails: [std::collections::VecDeque<Pos2>; 2],
+    pub map_trail: std::collections::VecDeque<egui::Vec2>,
 }
 
 impl GcsApp {
@@ -90,6 +93,11 @@ impl GcsApp {
             arm_slider_open: false,
             arm_slider_val: 0.0_f32,
             arm_slider_open_time: 0.0_f64,
+            wingtip_trails: [
+                std::collections::VecDeque::with_capacity(18),
+                std::collections::VecDeque::with_capacity(18),
+            ],
+            map_trail: std::collections::VecDeque::with_capacity(48),
         }
     }
 
@@ -349,8 +357,14 @@ impl eframe::App for GcsApp {
                         let badge_w = if self.state.imu_rate_hz > 0 { 128.0_f32 } else { 92.0_f32 };
 
                         let (badge_rect, badge_resp) = ui.allocate_exact_size(vec2(badge_w, 22.0_f32), egui::Sense::hover());
+                        let hb_pulse = (0.5 + 0.5 * (ctx.input(|i| i.time) * 4.5).sin()) as f32;
+                        let border_alpha = (150.0 + hb_pulse * 105.0) as u8;
                         ui.painter().rect_filled(badge_rect, 3.0_f32, Color32::from_rgb(0x06, 0x2E, 0x20));
-                        ui.painter().rect_stroke(badge_rect, 3.0_f32, Stroke::new(1.0_f32, Color32::from_rgb(0x10, 0xB9, 0x81)));
+                        ui.painter().rect_stroke(
+                            badge_rect,
+                            3.0_f32,
+                            Stroke::new(1.2_f32, Color32::from_rgba_unmultiplied(0x10, 0xB9, 0x81, border_alpha)),
+                        );
                         ui.painter().text(
                             badge_rect.center(),
                             egui::Align2::CENTER_CENTER,
@@ -1472,6 +1486,66 @@ impl GcsApp {
             draw_motor_pod(arm_span, -arm_span, "M3", true, false, false);
             draw_motor_pod(-arm_span, arm_span, "M4", false, true, false);
 
+            // Body-Frame Coordinate Axes (X=Nose Red, Y=Starboard Green, Z=Down Cyan)
+            let origin_3d = project_3d(0.0_f32, 0.0_f32, -8.0_f32);
+            let axis_x = project_3d(92.0_f32, 0.0_f32, -8.0_f32);
+            let axis_y = project_3d(0.0_f32, 92.0_f32, -8.0_f32);
+            let axis_z = project_3d(0.0_f32, 0.0_f32, 56.0_f32);
+            painter.line_segment([origin_3d, axis_x], Stroke::new(1.8_f32, Color32::from_rgba_unmultiplied(0xEF, 0x44, 0x44, 190)));
+            painter.line_segment([origin_3d, axis_y], Stroke::new(1.8_f32, Color32::from_rgba_unmultiplied(0x10, 0xB9, 0x81, 190)));
+            painter.line_segment([origin_3d, axis_z], Stroke::new(1.8_f32, Color32::from_rgba_unmultiplied(0x38, 0xBD, 0xF8, 190)));
+            painter.text(axis_x, egui::Align2::CENTER_CENTER, "X", egui::FontId::monospace(9.0_f32), Color32::from_rgb(0xF8, 0x71, 0x71));
+            painter.text(axis_y, egui::Align2::CENTER_CENTER, "Y", egui::FontId::monospace(9.0_f32), Color32::from_rgb(0x34, 0xD3, 0x99));
+            painter.text(axis_z, egui::Align2::CENTER_CENTER, "Z", egui::FontId::monospace(9.0_f32), Color32::from_rgb(0x7D, 0xD3, 0xFC));
+
+            // Wingtip Ribbon Trails for Front Motors (M1 Starboard Emerald, M3 Port Red)
+            let tip_pts = [p_m1, p_m3];
+            let tip_cols = [(0x10_u8, 0xB9_u8, 0x81_u8), (0xEF_u8, 0x44_u8, 0x44_u8)];
+            for idx in 0..2 {
+                let trail = &mut self.wingtip_trails[idx];
+                let pt = tip_pts[idx];
+                let should_push = match trail.back() {
+                    Some(&last) => last.distance(pt) > 1.5_f32 && last.distance(pt) < 120.0_f32,
+                    None => true,
+                };
+                if trail.back().map_or(false, |&last| last.distance(pt) >= 120.0_f32) {
+                    trail.clear();
+                }
+                if should_push {
+                    trail.push_back(pt);
+                    while trail.len() > 16 {
+                        trail.pop_front();
+                    }
+                }
+                let n = trail.len();
+                if n >= 2 {
+                    let (r, g, b) = tip_cols[idx];
+                    for k in 1..n {
+                        let fade = (k as f32) / (n as f32);
+                        let alpha = (fade * fade * 130.0) as u8;
+                        painter.line_segment(
+                            [trail[k - 1], trail[k]],
+                            Stroke::new(1.0_f32 + fade * 1.8_f32, Color32::from_rgba_unmultiplied(r, g, b, alpha)),
+                        );
+                    }
+                }
+            }
+
+            // Subtle Armed / Failsafe Breathing Viewport Border
+            if self.state.is_armed || self.state.rc_protocol == "FAILSAFE" {
+                let pulse = (0.5 + 0.5 * (ctx.input(|i| i.time) * 4.0).sin()) as f32;
+                let alpha = (50.0 + pulse * 120.0) as u8;
+                let warn_col = if self.state.rc_protocol == "FAILSAFE" {
+                    Color32::from_rgba_unmultiplied(0xEF, 0x44, 0x44, alpha)
+                } else {
+                    Color32::from_rgba_unmultiplied(0xF5, 0x9E, 0x0B, alpha)
+                };
+                painter.rect_stroke(rect.shrink(1.5_f32), 4.0_f32, Stroke::new(2.5_f32, warn_col));
+            }
+            draw_motor_pod(-arm_span, -arm_span, "M2", false, false, true);
+            draw_motor_pod(arm_span, -arm_span, "M3", true, false, false);
+            draw_motor_pod(-arm_span, arm_span, "M4", false, true, false);
+
             // 5. UPPER-RIGHT INTEGRATED AVIONICS GLASS CLUSTER (PFD Horizon + Compass Rose)
             let pfd_w = 264.0_f32;
             let pfd_h = 176.0_f32;
@@ -1653,6 +1727,19 @@ impl GcsApp {
                 );
             }
 
+            // Rotating Radar Sweep Beam
+            let sweep_ang = (ctx.input(|i| i.time) * 0.9) as f32 % std::f32::consts::TAU;
+            let radar_r = 240.0_f32;
+            for step in 0..8 {
+                let a = sweep_ang - (step as f32) * 0.045_f32;
+                let alpha = ((1.0 - (step as f32) / 8.0) * 55.0) as u8;
+                let tip = center + vec2(a.sin() * radar_r, -a.cos() * radar_r);
+                painter.line_segment(
+                    [center, tip],
+                    Stroke::new(2.0_f32, Color32::from_rgba_unmultiplied(0x10, 0xB9, 0x81, alpha)),
+                );
+            }
+
             // Home marker
             painter.circle_filled(center, 4.0_f32, Color32::from_rgb(0x10, 0xB9, 0x81));
             painter.circle_stroke(center, 8.0_f32, Stroke::new(1.2_f32, Color32::from_rgb(0x10, 0xB9, 0x81)));
@@ -1664,9 +1751,31 @@ impl GcsApp {
                 Color32::from_rgb(0x10, 0xB9, 0x81),
             );
 
-            // UAV Position & Heading chevron
+            // UAV Position & Heading chevron + Fading Flight Trail
             let yaw_rad = self.display_yaw.to_radians();
-            let uav_pos = center + vec2(yaw_rad.sin() * 40.0_f32, -yaw_rad.cos() * 40.0_f32);
+            let uav_rel = vec2(yaw_rad.sin() * 40.0_f32, -yaw_rad.cos() * 40.0_f32);
+            let should_push_map = match self.map_trail.back() {
+                Some(&last) => (last - uav_rel).length() > 1.5_f32,
+                None => true,
+            };
+            if should_push_map {
+                self.map_trail.push_back(uav_rel);
+                while self.map_trail.len() > 40 {
+                    self.map_trail.pop_front();
+                }
+            }
+            let n_map = self.map_trail.len();
+            if n_map >= 2 {
+                for k in 1..n_map {
+                    let fade = (k as f32) / (n_map as f32);
+                    let alpha = (fade * 150.0) as u8;
+                    painter.line_segment(
+                        [center + self.map_trail[k - 1], center + self.map_trail[k]],
+                        Stroke::new(1.0_f32 + fade * 1.5_f32, Color32::from_rgba_unmultiplied(0x38, 0xBD, 0xF8, alpha)),
+                    );
+                }
+            }
+            let uav_pos = center + uav_rel;
             let tip = uav_pos + vec2(yaw_rad.sin() * 14.0_f32, -yaw_rad.cos() * 14.0_f32);
             let left_wing = uav_pos + vec2((yaw_rad + 2.4).sin() * 12.0_f32, -(yaw_rad + 2.4).cos() * 12.0_f32);
             let right_wing = uav_pos + vec2((yaw_rad - 2.4).sin() * 12.0_f32, -(yaw_rad - 2.4).cos() * 12.0_f32);

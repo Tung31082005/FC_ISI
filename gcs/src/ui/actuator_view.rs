@@ -487,12 +487,45 @@ fn render_airframe_visualizer(ui: &mut Ui, config: &mut ActuatorConfig) {
             painter.circle_stroke(pod_pos, pod_radius + 4.0_f32, Stroke::new(1.2_f32, Color32::from_rgb(0x94, 0xA3, 0xB8)));
         }
 
-        // Curved Rotation Arrows around motor pod
         let rot_color = if m.is_cw {
             Color32::from_rgb(0x38, 0xBD, 0xF8) // CW Cyan
         } else {
             Color32::from_rgb(0xF5, 0x9E, 0x0B) // CCW Amber
         };
+        let live_pwm_val = assigned_pin_info.map(|(_, _, pwm)| pwm).unwrap_or(900);
+        let spin_ratio = ((live_pwm_val as f32 - 1000.0) / 1000.0).clamp(0.0, 1.0);
+
+        // Spinning Propeller Blades & Thrust Halo when motor is active
+        if spin_ratio > 0.02 {
+            ui.ctx().request_repaint();
+            let now_t = ui.input(|i| i.time);
+            let dir = if m.is_cw { 1.0_f64 } else { -1.0_f64 };
+            let angle = (now_t * (5.0 + (spin_ratio as f64) * 42.0) * dir + (m.number as f64) * 1.1) as f32;
+            let prop_r = pod_radius + 14.0_f32 + spin_ratio * 6.0_f32;
+
+            // Thrust halo ring
+            let halo_alpha = (25.0 + spin_ratio * 85.0) as u8;
+            painter.circle_filled(
+                pod_pos,
+                prop_r + 3.0_f32,
+                Color32::from_rgba_unmultiplied(rot_color.r(), rot_color.g(), rot_color.b(), halo_alpha / 3),
+            );
+            painter.circle_stroke(
+                pod_pos,
+                prop_r,
+                Stroke::new(1.2_f32, Color32::from_rgba_unmultiplied(rot_color.r(), rot_color.g(), rot_color.b(), halo_alpha)),
+            );
+
+            // 2-blade spinning propeller
+            let blade_dx = angle.cos() * prop_r;
+            let blade_dy = angle.sin() * prop_r;
+            painter.line_segment(
+                [pos2(pod_pos.x - blade_dx, pod_pos.y - blade_dy), pos2(pod_pos.x + blade_dx, pod_pos.y + blade_dy)],
+                Stroke::new(3.2_f32, Color32::from_rgba_unmultiplied(226, 232, 240, 180)),
+            );
+        }
+
+        // Curved Rotation Arrows around motor pod
         draw_rotation_arrows(&painter, pod_pos, pod_radius + 3.0_f32, m.is_cw, rot_color);
 
         // Motor Pod Body Circle

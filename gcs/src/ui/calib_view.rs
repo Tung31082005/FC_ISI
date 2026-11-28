@@ -655,8 +655,45 @@ fn render_compass_wizard(
 
             let center = rect.center();
             let scale_px = 190.0_f32;
+            let r_sphere = calib.mag_result.map(|(_, _, _, r, _)| r.clamp(0.25, 0.75)).unwrap_or(0.50_f32);
 
-            painter.circle_stroke(center, 0.5_f32 * scale_px, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0x38, 0xBD, 0xF8, 45)));
+            let rot = (ui.input(|i| i.time) * 0.4) as f32;
+            let (cos_r, sin_r) = (rot.cos(), rot.sin());
+            let project_sphere = |x: f32, y: f32, z: f32| -> (egui::Pos2, f32) {
+                let xr = x * cos_r - y * sin_r;
+                let yr = x * sin_r + y * cos_r;
+                let px = center.x + xr * scale_px;
+                let py = center.y + (z * 0.85 + yr * 0.35) * scale_px;
+                (pos2(px, py), yr)
+            };
+
+            // 3D Wireframe Latitude & Longitude Sphere Mesh
+            let mesh_stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0x38, 0xBD, 0xF8, 36));
+            for &lat_deg in &[-45.0_f32, 0.0_f32, 45.0_f32] {
+                let lat = lat_deg.to_radians();
+                let z_l = r_sphere * lat.sin();
+                let r_l = r_sphere * lat.cos();
+                let mut pts = Vec::with_capacity(37);
+                for k in 0..=36 {
+                    let a = (k as f32 / 36.0) * std::f32::consts::TAU;
+                    let (p, _) = project_sphere(r_l * a.cos(), r_l * a.sin(), z_l);
+                    pts.push(p);
+                }
+                painter.add(egui::Shape::line(pts, mesh_stroke));
+            }
+            for lon_idx in 0..4 {
+                let lon = (lon_idx as f32) * std::f32::consts::FRAC_PI_4;
+                let (cl, sl) = (lon.cos(), lon.sin());
+                let mut pts = Vec::with_capacity(37);
+                for k in 0..=36 {
+                    let a = (k as f32 / 36.0) * std::f32::consts::TAU;
+                    let (p, _) = project_sphere(r_sphere * a.cos() * cl, r_sphere * a.cos() * sl, r_sphere * a.sin());
+                    pts.push(p);
+                }
+                painter.add(egui::Shape::line(pts, mesh_stroke));
+            }
+
+            painter.circle_stroke(center, r_sphere * scale_px, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0x38, 0xBD, 0xF8, 65)));
             painter.line_segment(
                 [pos2(center.x - 110.0, center.y), pos2(center.x + 110.0, center.y)],
                 Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0x33, 0x41, 0x55, 100)),
@@ -672,30 +709,39 @@ fn render_compass_wizard(
                 (0.0, 0.0, 0.0)
             };
 
-            let rot = (ui.input(|i| i.time) * 0.4) as f32;
-            let (cos_r, sin_r) = (rot.cos(), rot.sin());
-
+            // Depth-shaded 3D sample point cloud (back points dim/small, front points bright/larger)
             for s in &calib.mag_samples {
-                let x = s[0] - ox;
-                let y = s[1] - oy;
-                let z = s[2] - oz;
-                let xr = x * cos_r - y * sin_r;
-                let yr = x * sin_r + y * cos_r;
-                let px = center.x + xr * scale_px;
-                let py = center.y + (z * 0.85 + yr * 0.35) * scale_px;
-
-                let depth_alpha = ((yr + 0.6) / 1.2).clamp(0.25, 1.0);
-                let col = Color32::from_rgba_unmultiplied(0x10, 0xB9, 0x81, (depth_alpha * 230.0) as u8);
-                painter.circle_filled(pos2(px, py), 3.0_f32, col);
+                let (p, yr) = project_sphere(s[0] - ox, s[1] - oy, s[2] - oz);
+                let depth_t = ((yr + 0.6) / 1.2).clamp(0.0, 1.0);
+                let alpha = (0.22 + depth_t * 0.78) * 235.0;
+                let radius = 2.0_f32 + depth_t * 1.8_f32;
+                let col = Color32::from_rgba_unmultiplied(0x10, 0xB9, 0x81, alpha as u8);
+                painter.circle_filled(p, radius, col);
             }
 
-            let cx = state.mag_gauss[0] - ox;
-            let cy = state.mag_gauss[1] - oy;
-            let cz = state.mag_gauss[2] - oz;
-            let cxr = cx * cos_r - cy * sin_r;
-            let cyr = cx * sin_r + cy * cos_r;
-            let cur_pos = pos2(center.x + cxr * scale_px, center.y + (cz * 0.85 + cyr * 0.35) * scale_px);
-            painter.circle_filled(cur_pos, 5.0_f32, Color32::from_rgb(0xF5, 0x9E, 0x0B));
+            // Hard-Iron Bias Offset Vector (from raw origin to calibrated sphere center)
+            if calib.mag_result.is_some() {
+                let (raw_orig, _) = project_sphere(-ox, -oy, -oz);
+                painter.line_segment(
+                    [raw_orig, center],
+                    Stroke::new(1.8_f32, Color32::from_rgb(0xF4, 0x3F, 0x5E)),
+                );
+                painter.circle_filled(raw_orig, 3.5_f32, Color32::from_rgb(0xF4, 0x3F, 0x5E));
+            }
+
+            // Live B-field vector + pulsing target halo
+            let (cur_pos, _) = project_sphere(state.mag_gauss[0] - ox, state.mag_gauss[1] - oy, state.mag_gauss[2] - oz);
+            let pulse = (0.5 + 0.5 * (ui.input(|i| i.time) * 5.0).sin()) as f32;
+            painter.line_segment(
+                [center, cur_pos],
+                Stroke::new(1.2_f32, Color32::from_rgba_unmultiplied(0xF5, 0x9E, 0x0B, 140)),
+            );
+            painter.circle_stroke(
+                cur_pos,
+                6.5_f32 + pulse * 3.5_f32,
+                Stroke::new(1.2_f32, Color32::from_rgba_unmultiplied(0xF5, 0x9E, 0x0B, 150)),
+            );
+            painter.circle_filled(cur_pos, 4.5_f32, Color32::from_rgb(0xF5, 0x9E, 0x0B));
 
             painter.text(
                 pos2(rect.left() + 12.0, rect.bottom() - 14.0),
@@ -796,6 +842,59 @@ fn render_compass_wizard(
     });
 }
 
+/// Draws a live 3D Pixhawk orientation cube tilted by the gravity vector
+fn draw_pixhawk_3d_cube(ui: &mut Ui, accel: [f32; 3], active_side: Option<usize>) {
+    let (resp, painter) = ui.allocate_painter(vec2(96.0_f32, 72.0_f32), egui::Sense::hover());
+    let rect = resp.rect;
+    painter.rect_filled(rect, 4.0_f32, Color32::from_rgb(0x08, 0x0B, 0x11));
+    painter.rect_stroke(rect, 4.0_f32, Stroke::new(1.0_f32, Color32::from_rgb(0x1E, 0x29, 0x3B)));
+
+    let [ax, ay, az] = accel;
+    let roll = (-ay).atan2(-az);
+    let pitch = ax.atan2((ay * ay + az * az).sqrt().max(1e-4));
+    let (cr, sr) = (roll.cos(), roll.sin());
+    let (cp, sp) = (pitch.cos(), pitch.sin());
+    let yaw_cam = 0.45_f32;
+    let (cy, sy) = (yaw_cam.cos(), yaw_cam.sin());
+    let c = rect.center();
+    let s = 18.0_f32;
+
+    let proj = |vx: f32, vy: f32, vz: f32| -> egui::Pos2 {
+        let y1 = vy * cr - vz * sr;
+        let z1 = vy * sr + vz * cr;
+        let x2 = vx * cp + z1 * sp;
+        let z2 = -vx * sp + z1 * cp;
+        let x3 = x2 * cy - y1 * sy;
+        let y3 = x2 * sy + y1 * cy;
+        pos2(c.x + x3 * s, c.y + (z2 * 0.85 + y3 * 0.35) * s)
+    };
+
+    let verts = [
+        proj(-1.1, -0.8, -0.45), proj(1.1, -0.8, -0.45),
+        proj(1.1,  0.8, -0.45), proj(-1.1,  0.8, -0.45),
+        proj(-1.1, -0.8,  0.45), proj(1.1, -0.8,  0.45),
+        proj(1.1,  0.8,  0.45), proj(-1.1,  0.8,  0.45),
+    ];
+    let edge_col = if active_side.is_some() {
+        Color32::from_rgb(0x10, 0xB9, 0x81)
+    } else {
+        Color32::from_rgb(0x38, 0xBD, 0xF8)
+    };
+    let edge_stroke = Stroke::new(1.3_f32, edge_col);
+    let edges = [
+        (0,1),(1,2),(2,3),(3,0),
+        (4,5),(5,6),(6,7),(7,4),
+        (0,4),(1,5),(2,6),(3,7),
+    ];
+    for (a, b) in edges {
+        painter.line_segment([verts[a], verts[b]], edge_stroke);
+    }
+    // Nose indicator arrow on +X face
+    let nose_mid = proj(1.1, 0.0, 0.0);
+    let nose_tip = proj(1.55, 0.0, 0.0);
+    painter.line_segment([nose_mid, nose_tip], Stroke::new(2.0_f32, Color32::from_rgb(0xF5, 0x9E, 0x0B)));
+}
+
 fn render_accel_wizard(
     ui: &mut Ui,
     state: &FlightState,
@@ -811,15 +910,22 @@ fn render_accel_wizard(
                 .color(Color32::from_rgb(0xE2, 0xE8, 0xF0)),
         );
         ui.add_space(4.0_f32);
-        ui.label(RichText::new(&calib.acc_status_msg).color(Color32::from_rgb(0x38, 0xBD, 0xF8)));
-        ui.label(
-            RichText::new(format!(
-                "Live Accel: [{:+.3}, {:+.3}, {:+.3}] m/s²",
-                state.accel_m_s2[0], state.accel_m_s2[1], state.accel_m_s2[2]
-            ))
-            .monospace()
-            .color(Color32::from_rgb(0x94, 0xA3, 0xB8)),
-        );
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(RichText::new(&calib.acc_status_msg).color(Color32::from_rgb(0x38, 0xBD, 0xF8)));
+                ui.label(
+                    RichText::new(format!(
+                        "Live Accel: [{:+.3}, {:+.3}, {:+.3}] m/s²",
+                        state.accel_m_s2[0], state.accel_m_s2[1], state.accel_m_s2[2]
+                    ))
+                    .monospace()
+                    .color(Color32::from_rgb(0x94, 0xA3, 0xB8)),
+                );
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                draw_pixhawk_3d_cube(ui, state.accel_m_s2, calib.acc_active_side);
+            });
+        });
         ui.add_space(10.0_f32);
 
         let mut prog = [0.0_f32; 6];
