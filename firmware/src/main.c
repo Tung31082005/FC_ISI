@@ -278,10 +278,16 @@ int main(void) {
 
       if (ist_status == MSG_OK && mag_data.healthy) {
         float mag_yaw = atan2f(-mag_data.mag_gauss[1], mag_data.mag_gauss[0]);
-        est_yaw_rad = 0.98f * (est_yaw_rad + imu.gyro_rad_s[2] * dt) + 0.02f * mag_yaw;
+        est_yaw_rad += imu.gyro_rad_s[2] * dt;
+        float yaw_err = mag_yaw - est_yaw_rad;
+        if (yaw_err > 3.14159265f)  yaw_err -= 6.28318530f;
+        if (yaw_err < -3.14159265f) yaw_err += 6.28318530f;
+        est_yaw_rad += 0.02f * yaw_err;
       } else if (mpu_status == MSG_OK && health.is_healthy) {
         est_yaw_rad += imu.gyro_rad_s[2] * dt;
       }
+      if (est_yaw_rad > 3.14159265f)  est_yaw_rad -= 6.28318530f;
+      if (est_yaw_rad < -3.14159265f) est_yaw_rad += 6.28318530f;
 
       float tgt_roll = 0.0f, tgt_pitch = 0.0f, tgt_yaw = 0.0f, thr = 0.0f;
       uint16_t rc_raw[8];

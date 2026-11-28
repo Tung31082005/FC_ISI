@@ -301,6 +301,17 @@ static void send_attitude_target(const telem_state_t *s) {
 }
 
 /**
+ * @brief   Clamps a float to int16_t range [-32767, 32767].
+ * @param[in] val  Input float value.
+ * @return  Clamped int16_t value.
+ */
+static inline int16_t clamp_i16(float val) {
+  if (val > 32767.0f) return 32767;
+  if (val < -32767.0f) return -32767;
+  return (int16_t)val;
+}
+
+/**
  * @brief   Sends MAVLink RAW_IMU (#27) message with actual scaled IMU sensor values.
  * @param[in] s  Pointer to current telemetry state.
  */
@@ -308,16 +319,16 @@ static void send_raw_imu(const telem_state_t *s) {
   uint8_t p[29];
   uint64_t time_usec = (uint64_t)s->time_boot_ms * 1000ULL;
   /* Standard MAVLink RAW_IMU units: mg (milli-g), mrad/s, mgauss */
-  int16_t xacc = (int16_t)(s->accel_m_s2[0] * (1000.0f / 9.80665f));
-  int16_t yacc = (int16_t)(s->accel_m_s2[1] * (1000.0f / 9.80665f));
-  int16_t zacc = (int16_t)(s->accel_m_s2[2] * (1000.0f / 9.80665f));
-  int16_t xgyro = (int16_t)(s->gyro_rad_s[0] * 1000.0f);
-  int16_t ygyro = (int16_t)(s->gyro_rad_s[1] * 1000.0f);
-  int16_t zgyro = (int16_t)(s->gyro_rad_s[2] * 1000.0f);
-  int16_t xmag = (int16_t)(s->mag_gauss[0] * 1000.0f);
-  int16_t ymag = (int16_t)(s->mag_gauss[1] * 1000.0f);
-  int16_t zmag = (int16_t)(s->mag_gauss[2] * 1000.0f);
-  int16_t temp = (int16_t)(s->imu_temp_c * 100.0f);
+  int16_t xacc = clamp_i16(s->accel_m_s2[0] * (1000.0f / 9.80665f));
+  int16_t yacc = clamp_i16(s->accel_m_s2[1] * (1000.0f / 9.80665f));
+  int16_t zacc = clamp_i16(s->accel_m_s2[2] * (1000.0f / 9.80665f));
+  int16_t xgyro = clamp_i16(s->gyro_rad_s[0] * 1000.0f);
+  int16_t ygyro = clamp_i16(s->gyro_rad_s[1] * 1000.0f);
+  int16_t zgyro = clamp_i16(s->gyro_rad_s[2] * 1000.0f);
+  int16_t xmag = clamp_i16(s->mag_gauss[0] * 1000.0f);
+  int16_t ymag = clamp_i16(s->mag_gauss[1] * 1000.0f);
+  int16_t zmag = clamp_i16(s->mag_gauss[2] * 1000.0f);
+  int16_t temp = clamp_i16(s->imu_temp_c * 100.0f);
 
   memcpy(&p[0],  &time_usec, 8);
   memcpy(&p[8],  &xacc, 2);
@@ -484,7 +495,14 @@ static void handle_rx_packet(uint32_t msgid, const uint8_t *payload) {
 
     case MAVLINK_MSG_ID_PARAM_SET: {
       float new_val;
+      uint8_t target_sys = payload[4];
+      if (target_sys != 0U && target_sys != MAV_SYS_ID) {
+        break;
+      }
       memcpy(&new_val, &payload[0], 4);
+      if (!isfinite(new_val)) {
+        break;
+      }
       param_id_t id = find_param_by_name((const char *)&payload[6]);
       if (id < PARAM_COUNT) {
         param_set(id, new_val);
