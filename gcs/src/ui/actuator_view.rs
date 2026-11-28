@@ -30,11 +30,15 @@ pub fn render_actuator_view(
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.horizontal_top(|ui| {
+                    let left_col_w = 440.0_f32;
+                    let right_col_w = (ui.available_width() - left_col_w - 14.0_f32).max(460.0_f32);
+
                     // LEFT COLUMN
                     ui.allocate_ui_with_layout(
-                        vec2(440.0_f32, ui.available_height()),
+                        vec2(left_col_w, ui.available_height()),
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
+                            ui.set_width(left_col_w);
                             render_airframe_visualizer(ui, config);
                             ui.add_space(8.0_f32);
                             render_bench_test_panel(ui, config, state, tx_cmd);
@@ -45,9 +49,10 @@ pub fn render_actuator_view(
 
                     // RIGHT COLUMN
                     ui.allocate_ui_with_layout(
-                        vec2(ui.available_width(), ui.available_height()),
+                        vec2(right_col_w, ui.available_height()),
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
+                            ui.set_width(right_col_w);
                             render_pin_matrix(ui, config, tx_cmd);
                         },
                     );
@@ -623,6 +628,7 @@ fn render_bench_test_panel(
         vec2(card_width, 0.0_f32),
         egui::Layout::top_down(egui::Align::LEFT),
         |ui| {
+            ui.set_width(card_width);
             // Container frame
             egui::Frame::none()
                 .fill(Color32::from_rgb(0x0B, 0x10, 0x1D))
@@ -1386,29 +1392,46 @@ fn render_pin_table(
     is_main: bool,
     _tx_cmd: &Sender<String>,
 ) {
+    // Fixed column widths shared between Header and every Table Row
+    const PIN_COL_W: f32 = 56.0;
+    const HW_COL_W: f32 = 128.0;
+    const FN_COL_W: f32 = 138.0;
+    const MINMAX_COL_W: f32 = 132.0;
+    const DISARM_COL_W: f32 = 68.0;
+    const REV_COL_W: f32 = 30.0;
+
     // Table Header
     let row_height = 28.0_f32;
     egui::Frame::none()
         .fill(Color32::from_rgb(0x09, 0x0E, 0x1A))
         .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x1E, 0x29, 0x3B)))
         .rounding(4.0_f32)
-        .inner_margin(egui::Margin::symmetric(8.0_f32, 4.0_f32))
+        .inner_margin(egui::Margin::symmetric(6.0_f32, 4.0_f32))
         .show(ui, |ui| {
+            ui.set_width((ui.available_width()).max(620.0_f32));
             ui.horizontal(|ui| {
-                ui.add_space(4.0_f32);
-                ui.label(egui::RichText::new("PIN").strong().size(9.5_f32).color(Color32::from_rgb(0x94, 0xA3, 0xB8)));
-                ui.add_space(28.0_f32);
-                ui.label(egui::RichText::new("HARDWARE MAPPING").strong().size(9.5_f32).color(Color32::from_rgb(0x94, 0xA3, 0xB8)));
-                ui.add_space(60.0_f32);
-                ui.label(egui::RichText::new("FUNCTION").strong().size(9.5_f32).color(Color32::from_rgb(0x94, 0xA3, 0xB8)));
-                ui.add_space(110.0_f32);
-                ui.label(egui::RichText::new("MIN / MAX").strong().size(9.5_f32).color(Color32::from_rgb(0x94, 0xA3, 0xB8)));
-                ui.add_space(40.0_f32);
-                ui.label(egui::RichText::new("DISARM").strong().size(9.5_f32).color(Color32::from_rgb(0x94, 0xA3, 0xB8)));
-                ui.add_space(16.0_f32);
-                ui.label(egui::RichText::new("REV").strong().size(9.5_f32).color(Color32::from_rgb(0x94, 0xA3, 0xB8)));
-                ui.add_space(16.0_f32);
-                ui.label(egui::RichText::new("LIVE PWM OUTPUT").strong().size(9.5_f32).color(Color32::from_rgb(0x94, 0xA3, 0xB8)));
+                let hdr_cell = |ui: &mut Ui, w: f32, title: &str| {
+                    ui.allocate_ui_with_layout(
+                        vec2(w, 18.0_f32),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_width(w);
+                            ui.label(
+                                egui::RichText::new(title)
+                                    .strong()
+                                    .size(9.5_f32)
+                                    .color(Color32::from_rgb(0x94, 0xA3, 0xB8)),
+                            );
+                        },
+                    );
+                };
+                hdr_cell(ui, PIN_COL_W, "PIN");
+                hdr_cell(ui, HW_COL_W, "HARDWARE MAPPING");
+                hdr_cell(ui, FN_COL_W, "FUNCTION");
+                hdr_cell(ui, MINMAX_COL_W, "MIN / MAX");
+                hdr_cell(ui, DISARM_COL_W, "DISARM");
+                hdr_cell(ui, REV_COL_W, "REV");
+                hdr_cell(ui, ui.available_width().max(80.0_f32), "LIVE PWM OUTPUT");
             });
         });
 
@@ -1454,23 +1477,24 @@ fn render_pin_table(
                 ui.add_space(6.0_f32);
 
                 // 1. PIN BADGE
-                let badge_color = if is_main {
-                    Color32::from_rgb(0x02, 0x84, 0xC7)
-                } else {
-                    Color32::from_rgb(0x7C, 0x3A, 0xED)
-                };
-                let (badge_rect, _) = ui.allocate_exact_size(vec2(52.0_f32, 18.0_f32), egui::Sense::hover());
-                ui.painter().rect_filled(badge_rect, 3.0_f32, Color32::from_rgb(0x13, 0x1C, 0x2E));
-                ui.painter().rect_stroke(badge_rect, 3.0_f32, Stroke::new(1.0_f32, badge_color));
-                ui.painter().text(
-                    badge_rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    if is_main { format!("MAIN {}", i + 1) } else { format!("AUX {}", i + 1) },
-                    FontId::monospace(9.0_f32),
-                    Color32::from_rgb(0xF8, 0xFA, 0xFC),
-                );
-
-                ui.add_space(4.0_f32);
+                ui.allocate_ui_with_layout(vec2(PIN_COL_W, 20.0_f32), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_width(PIN_COL_W);
+                    let badge_color = if is_main {
+                        Color32::from_rgb(0x02, 0x84, 0xC7)
+                    } else {
+                        Color32::from_rgb(0x7C, 0x3A, 0xED)
+                    };
+                    let (badge_rect, _) = ui.allocate_exact_size(vec2(52.0_f32, 18.0_f32), egui::Sense::hover());
+                    ui.painter().rect_filled(badge_rect, 3.0_f32, Color32::from_rgb(0x13, 0x1C, 0x2E));
+                    ui.painter().rect_stroke(badge_rect, 3.0_f32, Stroke::new(1.0_f32, badge_color));
+                    ui.painter().text(
+                        badge_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        if is_main { format!("MAIN {}", i + 1) } else { format!("AUX {}", i + 1) },
+                        FontId::monospace(9.0_f32),
+                        Color32::from_rgb(0xF8, 0xFA, 0xFC),
+                    );
+                });
 
                 // Retrieve mutable pin reference
                 let pin = if is_main {
@@ -1480,81 +1504,89 @@ fn render_pin_table(
                 };
 
                 // 2. HARDWARE TAG
-                ui.allocate_ui_with_layout(vec2(130.0_f32, 20.0_f32), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.label(
-                        egui::RichText::new(pin.hardware)
-                            .size(9.0_f32)
-                            .color(Color32::from_rgb(0x94, 0xA3, 0xB8)),
+                ui.allocate_ui_with_layout(vec2(HW_COL_W, 20.0_f32), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_width(HW_COL_W);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(pin.hardware)
+                                .size(9.0_f32)
+                                .color(Color32::from_rgb(0x94, 0xA3, 0xB8)),
+                        )
+                        .truncate(),
                     );
                 });
 
                 // 3. FUNCTION DROPDOWN (ComboBox)
-                let current_fn = pin.function;
-                let combo = egui::ComboBox::from_id_source(format!("fn_combo_{}_{}", is_main, i))
-                    .selected_text(
-                        egui::RichText::new(current_fn.short_name())
-                            .size(10.0_f32)
-                            .color(if current_fn.is_motor() {
-                                Color32::from_rgb(0x38, 0xBD, 0xF8)
-                            } else if current_fn == PinFunction::Disabled {
-                                Color32::from_rgb(0x64, 0x74, 0x8B)
-                            } else {
-                                Color32::from_rgb(0x34, 0xD3, 0x99)
-                            }),
-                    )
-                    .width(130.0_f32)
-                    .show_ui(ui, |ui| {
-                        for func in PinFunction::ALL {
-                            if ui.selectable_value(&mut pin.function, *func, func.name()).clicked() {
-                                config.has_unsaved_changes = true;
+                ui.allocate_ui_with_layout(vec2(FN_COL_W, 20.0_f32), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_width(FN_COL_W);
+                    let current_fn = pin.function;
+                    let combo = egui::ComboBox::from_id_source(format!("fn_combo_{}_{}", is_main, i))
+                        .selected_text(
+                            egui::RichText::new(current_fn.short_name())
+                                .size(10.0_f32)
+                                .color(if current_fn.is_motor() {
+                                    Color32::from_rgb(0x38, 0xBD, 0xF8)
+                                } else if current_fn == PinFunction::Disabled {
+                                    Color32::from_rgb(0x64, 0x74, 0x8B)
+                                } else {
+                                    Color32::from_rgb(0x34, 0xD3, 0x99)
+                                }),
+                        )
+                        .width(128.0_f32)
+                        .show_ui(ui, |ui| {
+                            for func in PinFunction::ALL {
+                                if ui.selectable_value(&mut pin.function, *func, func.name()).clicked() {
+                                    config.has_unsaved_changes = true;
+                                }
                             }
-                        }
-                    });
+                        });
 
-                if combo.response.clicked() {
-                    config.selected_pin = Some(global_pin_idx);
-                }
-
-                ui.add_space(6.0_f32);
+                    if combo.response.clicked() {
+                        config.selected_pin = Some(global_pin_idx);
+                    }
+                });
 
                 // 4. MIN / MAX PULSE (µs)
-                let min_dv = ui.add(
-                    egui::DragValue::new(&mut pin.min_us)
-                        .range(800..=1500)
-                        .speed(1.0_f32)
-                        .prefix("min:")
-                        .suffix("µs"),
-                );
-                if min_dv.changed() { config.has_unsaved_changes = true; }
+                ui.allocate_ui_with_layout(vec2(MINMAX_COL_W, 20.0_f32), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_width(MINMAX_COL_W);
+                    let min_dv = ui.add(
+                        egui::DragValue::new(&mut pin.min_us)
+                            .range(800..=1500)
+                            .speed(1.0_f32)
+                            .prefix("min:")
+                            .suffix("µs"),
+                    );
+                    if min_dv.changed() { config.has_unsaved_changes = true; }
 
-                let max_dv = ui.add(
-                    egui::DragValue::new(&mut pin.max_us)
-                        .range(1500..=2200)
-                        .speed(1.0_f32)
-                        .prefix("max:")
-                        .suffix("µs"),
-                );
-                if max_dv.changed() { config.has_unsaved_changes = true; }
-
-                ui.add_space(4.0_f32);
+                    let max_dv = ui.add(
+                        egui::DragValue::new(&mut pin.max_us)
+                            .range(1500..=2200)
+                            .speed(1.0_f32)
+                            .prefix("max:")
+                            .suffix("µs"),
+                    );
+                    if max_dv.changed() { config.has_unsaved_changes = true; }
+                });
 
                 // 5. DISARMED PULSE (µs)
-                let dis_dv = ui.add(
-                    egui::DragValue::new(&mut pin.disarmed_us)
-                        .range(800..=1200)
-                        .speed(1.0_f32)
-                        .prefix("dis:")
-                        .suffix("µs"),
-                );
-                if dis_dv.changed() { config.has_unsaved_changes = true; }
-
-                ui.add_space(4.0_f32);
+                ui.allocate_ui_with_layout(vec2(DISARM_COL_W, 20.0_f32), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_width(DISARM_COL_W);
+                    let dis_dv = ui.add(
+                        egui::DragValue::new(&mut pin.disarmed_us)
+                            .range(800..=1200)
+                            .speed(1.0_f32)
+                            .prefix("dis:")
+                            .suffix("µs"),
+                    );
+                    if dis_dv.changed() { config.has_unsaved_changes = true; }
+                });
 
                 // 6. REVERSE CHECKBOX
-                let rev_chk = ui.checkbox(&mut pin.reversed, "");
-                if rev_chk.changed() { config.has_unsaved_changes = true; }
-
-                ui.add_space(6.0_f32);
+                ui.allocate_ui_with_layout(vec2(REV_COL_W, 20.0_f32), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_width(REV_COL_W);
+                    let rev_chk = ui.checkbox(&mut pin.reversed, "");
+                    if rev_chk.changed() { config.has_unsaved_changes = true; }
+                });
 
                 // 7. LIVE PWM OUTPUT BAR GRAPH
                 let cur_pwm = pin.current_pwm;
