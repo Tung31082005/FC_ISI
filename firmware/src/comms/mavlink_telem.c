@@ -675,11 +675,11 @@ static THD_FUNCTION(TelemetryThread, arg) {
     if ((tick % 2U) == 0U) {
       send_attitude(&snap);
       send_attitude_target(&snap);
-      send_raw_imu(&snap);
     }
 
     /* 4. Medium-rate streams (10 Hz = every 5th tick) */
     if ((tick % 5U) == 0U) {
+      send_raw_imu(&snap);
       send_rc_channels(&snap);
       send_vfr_hud(&snap);
     }

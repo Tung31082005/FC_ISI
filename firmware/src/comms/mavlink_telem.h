@@ -20,8 +20,8 @@
 extern "C" {
 #endif
 
-/** @brief Default TELEM1 baudrate matching ESP32S DroneBridge UART config. */
-#define TELEM1_BAUDRATE             115200U
+/** @brief Default TELEM1 baudrate matching ESP32_DRONE_BRIGDE (db_parameters.h) & HARDWARE.md. */
+#define TELEM1_BAUDRATE             57600U
 
 /** @brief MAVLink system and component IDs for Pixhawk autopilot. */
 #define MAV_SYS_ID                  1U

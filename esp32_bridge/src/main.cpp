@@ -20,7 +20,7 @@
 /* Hardware UART2 Pins for Pixhawk TELEM1 */
 static const int PIXHAWK_RX_PIN = 16;
 static const int PIXHAWK_TX_PIN = 17;
-static const uint32_t PIXHAWK_BAUD = 115200;
+static const uint32_t PIXHAWK_BAUD = 57600;
 
 /* WiFi AP & UDP MAVLink Settings */
 static const char *WIFI_SSID = "FC_ISI_Telem";
