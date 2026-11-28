@@ -385,6 +385,25 @@ impl ParamManager {
             40, "CAL_GYRO0_ZOFF", 0.000, -20.00, 20.00, ParamCategory::Sensors,
             "Gyroscope Z-axis zero-rate bias offset.", "deg/s", vec![]
         ));
+
+        // 41..43: Flight Mode Switch Slots (PX4-style POS 1 / POS 2 / POS 3)
+        let flt_opts = vec![
+            (0.0, "0: STABILIZE"),
+            (1.0, "1: ALT_HOLD"),
+            (2.0, "2: ACRO"),
+        ];
+        p.push(ParamItem::new(
+            41, "FLT_MODE1", 0.0, 0.0, 2.0, ParamCategory::Radio,
+            "Flight Mode for 3-pos switch POS 1 (< 1300us).", "mode", flt_opts.clone()
+        ));
+        p.push(ParamItem::new(
+            42, "FLT_MODE2", 1.0, 0.0, 2.0, ParamCategory::Radio,
+            "Flight Mode for 3-pos switch POS 2 (1300..1700us).", "mode", flt_opts.clone()
+        ));
+        p.push(ParamItem::new(
+            43, "FLT_MODE3", 2.0, 0.0, 2.0, ParamCategory::Radio,
+            "Flight Mode for 3-pos switch POS 3 (> 1700us).", "mode", flt_opts
+        ));
     }
 
     /// Parse machine-parseable `[PARAM_VAL] <id> <name> <val> <def> <min> <max>` from Pixhawk CLI
@@ -488,12 +507,12 @@ mod tests {
     #[test]
     fn test_param_default_catalog_initialization() {
         let mgr = ParamManager::new();
-        assert_eq!(mgr.params.len(), 41);
+        assert_eq!(mgr.params.len(), 44);
         assert_eq!(mgr.category_count(ParamCategory::Sensors), 16);
         assert_eq!(mgr.category_count(ParamCategory::Attitude), 4);
         assert_eq!(mgr.category_count(ParamCategory::Rate), 12);
         assert_eq!(mgr.category_count(ParamCategory::Safety), 4);
-        assert_eq!(mgr.category_count(ParamCategory::Radio), 5);
+        assert_eq!(mgr.category_count(ParamCategory::Radio), 8);
 
         // Verify Compass parameters exist
         let mag_prio = mgr.params.iter().find(|p| p.name == "CAL_MAG_PRIO").unwrap();

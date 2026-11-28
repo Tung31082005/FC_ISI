@@ -50,6 +50,19 @@ static mixer_quad_t          mixer;
 
 /* Master state */
 static flight_mode_t               active_mode = FLIGHT_MODE_STABILIZE;
+static flight_mode_t               prev_mode   = FLIGHT_MODE_STABILIZE;
+static flight_mode_t               flt_mode_slots[3] = {
+  FLIGHT_MODE_STABILIZE,
+  FLIGHT_MODE_ALT_HOLD,
+  FLIGHT_MODE_ACRO
+};
+
+static flight_mode_t decode_flt_mode_param(float val) {
+  int idx = (int)lroundf(val);
+  if (idx == 1) return FLIGHT_MODE_ALT_HOLD;
+  if (idx == 2) return FLIGHT_MODE_ACRO;
+  return FLIGHT_MODE_STABILIZE;
+}
 static flight_controller_status_t  diag_status;
 static float                       target_yaw_rad = 0.0f;
 static bool                        yaw_locked = false;
@@ -72,6 +85,9 @@ void flight_controller_sync_params(void) {
   float p_p  = param_get(PARAM_MC_PITCH_P);
   float y_p  = param_get(PARAM_MC_YAW_P);
   float max_ang = param_get(PARAM_MC_MAX_ANGLE_DEG) * DEG_TO_RAD_F;
+  flight_mode_t m1 = decode_flt_mode_param(param_get(PARAM_FLT_MODE1));
+  flight_mode_t m2 = decode_flt_mode_param(param_get(PARAM_FLT_MODE2));
+  flight_mode_t m3 = decode_flt_mode_param(param_get(PARAM_FLT_MODE3));
 
   chSysLock();
   rate_control_set_gains(&rate_ctrl, 0, rr_p, rr_i, rr_d, 0.0f);
@@ -81,6 +97,9 @@ void flight_controller_sync_params(void) {
   att_ctrl.p_pitch = p_p;
   att_ctrl.p_yaw   = y_p;
   att_ctrl.max_tilt_rad = max_ang;
+  flt_mode_slots[0] = m1;
+  flt_mode_slots[1] = m2;
+  flt_mode_slots[2] = m3;
   chSysUnlock();
 }
 
@@ -92,6 +111,7 @@ void flight_controller_init(void) {
   flight_controller_sync_params();
 
   active_mode = FLIGHT_MODE_STABILIZE;
+  prev_mode   = FLIGHT_MODE_STABILIZE;
   target_yaw_rad = 0.0f;
   yaw_locked = false;
   yaw_sp_valid = false;
@@ -131,14 +151,14 @@ void flight_controller_update_outer_loop(const rc_input_data_t *rc,
     dt = 0.02f;
   }
 
-  /* 1. Mode Selection from RC CH6 (Switch 3-pos) */
+  /* 1. Mode Selection from RC Mode Switch (3 programmable PX4-style slots) */
   if (rc != NULL && rc->active) {
     if (rc->mode_switch == RC_SWITCH_LOW) {
-      active_mode = FLIGHT_MODE_STABILIZE;
+      active_mode = flt_mode_slots[0];
     } else if (rc->mode_switch == RC_SWITCH_MID) {
-      active_mode = FLIGHT_MODE_ALT_HOLD;
+      active_mode = flt_mode_slots[1];
     } else {
-      active_mode = FLIGHT_MODE_ACRO;
+      active_mode = flt_mode_slots[2];
     }
   }
 
@@ -147,8 +167,18 @@ void flight_controller_update_outer_loop(const rc_input_data_t *rc,
   float current_climb_ms = (alt != NULL) ? alt->climb_rate_ms : 0.0f;
   float current_throttle = (rc != NULL && rc->active) ? rc->throttle : 0.0f;
 
+  /* Seamless mid-air handoff when entering ALT_HOLD from STABILIZE/ACRO */
+  if (active_mode == FLIGHT_MODE_ALT_HOLD && prev_mode != FLIGHT_MODE_ALT_HOLD) {
+    bool mid_air_entry = armed && (current_throttle > 0.25f);
+    altitude_control_notify_mode_entry(&alt_ctrl, current_height_m, mid_air_entry);
+  }
+  prev_mode = active_mode;
+
   /* Never declare in_air from barometer drift alone while throttle stick is at zero */
   bool in_air = armed && (current_throttle > IN_AIR_MIN_THRUST);
+  if (active_mode == FLIGHT_MODE_ALT_HOLD) {
+    in_air = armed && altitude_control_is_airborne(&alt_ctrl);
+  }
 
   /* 3. Outer Loop Angle / Attitude Generation */
   float target_roll_rad = 0.0f;
@@ -157,7 +187,8 @@ void flight_controller_update_outer_loop(const rc_input_data_t *rc,
   float effective_thrust = 0.0f;
 
   if (!armed || rc == NULL || !rc->active) {
-    /* Safe zero state when disarmed or signal lost */
+    /* Safe zero state when disarmed or signal lost (always reset ALT_HOLD takeoff state) */
+    altitude_control_reset(&alt_ctrl, current_height_m);
     yaw_locked = false;
     yaw_sp_valid = false;
     rate_sp[0] = 0.0f;
@@ -210,13 +241,14 @@ void flight_controller_update_outer_loop(const rc_input_data_t *rc,
 
     /* Collective Thrust Generation */
     if (active_mode == FLIGHT_MODE_ALT_HOLD && alt != NULL && ahrs != NULL) {
-      /* Altitude Hold Mode: Run cascaded Z-Velocity & Height PID */
+      /* Altitude Hold Mode: PX4-style 62.5% takeoff trigger + cascaded Z-Velocity & Height PID */
       float q1 = ahrs->q.q1;
       float q2 = ahrs->q.q2;
       float tilt_cos = 1.0f - 2.0f * (q1 * q1 + q2 * q2); /* R33 represents body vertical projection */
-      effective_thrust = altitude_control_update(&alt_ctrl, rc->throttle,
-                                                 current_height_m, current_climb_ms,
-                                                 tilt_cos, in_air, dt);
+      effective_thrust = altitude_control_update_px4(&alt_ctrl, rc->throttle,
+                                                     current_height_m, current_climb_ms,
+                                                     tilt_cos, armed, dt);
+      in_air = armed && altitude_control_is_airborne(&alt_ctrl);
     } else {
       /* Stabilize Mode: Direct stick throttle */
       effective_thrust = rc->throttle;

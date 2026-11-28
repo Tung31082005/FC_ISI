@@ -26,6 +26,15 @@ extern "C" {
 #endif
 
 /**
+ * @brief PX4-style Takeoff & Land Detector state machine for Altitude Hold.
+ */
+typedef enum {
+  ALT_STATE_GROUNDED = 0,   /**< Landed/Idle on ground (spool-up only, no hover feedforward) */
+  ALT_STATE_TAKING_OFF = 1, /**< Triggered above 62.5% throttle; ramping smoothly to liftoff */
+  ALT_STATE_IN_AIR = 2      /**< Airborne; full cascaded altitude-hold PID active */
+} alt_takeoff_state_t;
+
+/**
  * @brief Altitude Hold Controller configuration and state struct.
  */
 typedef struct {
@@ -51,6 +60,12 @@ typedef struct {
   float prev_vel_error;  /**< Velocity error from previous cycle */
   float d_lpf;           /**< Filtered derivative term */
   bool  in_air;          /**< True if aircraft is airborne */
+
+  /* PX4 Takeoff & Land Detector States */
+  alt_takeoff_state_t takeoff_state;   /**< Current takeoff state machine phase */
+  float               takeoff_ramp;    /**< Liftoff thrust ramp [0.0, 1.0] */
+  float               takeoff_origin_m;/**< Altitude when takeoff was triggered */
+  float               land_detect_timer_s; /**< Sustained low-throttle + zero-vz timer */
 
   /* Diagnostics */
   float last_thrust_eff; /**< Last collective thrust output in [0.0, 1.0] */
@@ -88,6 +103,29 @@ float altitude_control_update(altitude_controller_t *ctrl,
                               float tilt_cos,
                               bool in_air,
                               float dt);
+
+/**
+ * @brief Handle mode transition into ALT_HOLD (supports seamless mid-air handoff).
+ */
+void altitude_control_notify_mode_entry(altitude_controller_t *ctrl,
+                                        float current_height_m,
+                                        bool already_airborne);
+
+/**
+ * @brief Returns true when ALT_HOLD state machine is airborne (TAKING_OFF or IN_AIR).
+ */
+bool altitude_control_is_airborne(const altitude_controller_t *ctrl);
+
+/**
+ * @brief PX4-style Altitude Hold update with 62.5% takeoff trigger & land detector.
+ */
+float altitude_control_update_px4(altitude_controller_t *ctrl,
+                                  float stick_throttle,
+                                  float current_height_m,
+                                  float current_climb_rate_ms,
+                                  float tilt_cos,
+                                  bool armed,
+                                  float dt);
 
 #ifdef __cplusplus
 }

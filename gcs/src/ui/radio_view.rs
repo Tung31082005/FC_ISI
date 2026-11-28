@@ -29,6 +29,7 @@ pub struct RadioViewState {
     pub udp_bind_attempted: bool,
     pub udp_rc_channels: [u16; 16],
     pub udp_rc_last_time: Option<f64>,
+    pub flight_mode_slots: [usize; 3], // [POS1, POS2, POS3]: 0=STABILIZE, 1=ALT_HOLD, 2=ACRO
 }
 
 impl std::fmt::Debug for RadioViewState {
@@ -102,6 +103,7 @@ impl Default for RadioViewState {
             udp_bind_attempted: false,
             udp_rc_channels: [1500; 16],
             udp_rc_last_time: None,
+            flight_mode_slots: [0, 1, 2],
         }
     }
 }
@@ -124,6 +126,12 @@ impl RadioViewState {
                 if let Some(sw_idx) = self.switch_assignments.iter().position(|f| f == func_name) {
                     self.switch_channels[sw_idx] = ch_1based;
                 }
+            }
+        }
+
+        for (slot_idx, p_name) in ["FLT_MODE1", "FLT_MODE2", "FLT_MODE3"].iter().enumerate() {
+            if let Some(p) = param_mgr.params.iter().find(|item| item.name.eq_ignore_ascii_case(p_name)) {
+                self.flight_mode_slots[slot_idx] = p.val.round().clamp(0.0, 2.0) as usize;
             }
         }
     }
@@ -1884,11 +1892,111 @@ fn render_top_header(
                                 let _ = tx_cmd.send(format!("param_set {} {}\r\n", p_name, ch_num));
                             }
                         }
+                        // Also save programmable Flight Mode slots (FLT_MODE1..3)
+                        for (slot_idx, p_name) in ["FLT_MODE1", "FLT_MODE2", "FLT_MODE3"].iter().enumerate() {
+                            let _ = tx_cmd.send(format!("param_set {} {}\r\n", p_name, radio_state.flight_mode_slots[slot_idx]));
+                        }
                         // Command Pixhawk to commit in-RAM parameter cache to FRAM non-volatile storage
                         let _ = tx_cmd.send("param_save\r\n".to_string());
                         radio_state.saved_to_fram_time = ui.input(|i| i.time);
                     }
                 });
+            });
+
+            // Row 2: PX4-Style Flight Mode Slot Selectors (POS 1 / POS 2 / POS 3)
+            ui.add_space(6.0_f32);
+            ui.separator();
+            ui.add_space(4.0_f32);
+            ui.horizontal(|ui| {
+                let mode_ch = radio_state
+                    .switch_assignments
+                    .iter()
+                    .position(|f| f == "FLIGHT MODE")
+                    .map(|idx| radio_state.switch_channels[idx])
+                    .unwrap_or(0);
+                let mode_pwm = mapped_channel_value(rc_eff, mode_ch);
+                let active_slot = mode_pwm.map(|pwm| {
+                    if pwm < 1300 {
+                        0usize
+                    } else if pwm > 1700 {
+                        2usize
+                    } else {
+                        1usize
+                    }
+                });
+
+                let ch_tag = if mode_ch == 0 {
+                    "UNASSIGNED".to_string()
+                } else {
+                    format!("CH{}", mode_ch)
+                };
+                ui.label(
+                    egui::RichText::new(format!("FLIGHT MODE SLOTS ({}):", ch_tag))
+                        .monospace()
+                        .strong()
+                        .size(10.5_f32)
+                        .color(Color32::from_rgb(0x94, 0xA3, 0xB8)),
+                );
+                ui.add_space(6.0_f32);
+
+                const MODE_NAMES: [&str; 3] = ["STABILIZE", "ALT_HOLD", "ACRO"];
+                const SLOT_LABELS: [&str; 3] = ["POS 1 (<1300)", "POS 2 (1300-1700)", "POS 3 (>1700)"];
+                const PARAM_NAMES: [&str; 3] = ["FLT_MODE1", "FLT_MODE2", "FLT_MODE3"];
+
+                for slot in 0..3 {
+                    let is_slot_active = active_slot == Some(slot);
+                    let border_col = if is_slot_active {
+                        Color32::from_rgb(0x10, 0xB9, 0x81)
+                    } else {
+                        Color32::from_rgb(0x33, 0x41, 0x55)
+                    };
+                    let fill_col = if is_slot_active {
+                        Color32::from_rgba_unmultiplied(16, 185, 129, 30)
+                    } else {
+                        Color32::from_rgb(0x0B, 0x13, 0x1E)
+                    };
+
+                    egui::Frame::none()
+                        .fill(fill_col)
+                        .stroke(Stroke::new(1.0_f32, border_col))
+                        .rounding(4.0_f32)
+                        .inner_margin(egui::Margin::symmetric(6.0_f32, 3.0_f32))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(SLOT_LABELS[slot])
+                                        .monospace()
+                                        .size(10.0_f32)
+                                        .color(if is_slot_active {
+                                            Color32::from_rgb(0x34, 0xD3, 0x99)
+                                        } else {
+                                            Color32::from_rgb(0x94, 0xA3, 0xB8)
+                                        }),
+                                );
+                                let cur_m = radio_state.flight_mode_slots[slot].min(2);
+                                let mut chosen = cur_m;
+                                egui::ComboBox::from_id_source(format!("flt_mode_slot_{}", slot))
+                                    .width(96.0_f32)
+                                    .selected_text(
+                                        egui::RichText::new(MODE_NAMES[cur_m])
+                                            .monospace()
+                                            .strong()
+                                            .size(10.0_f32)
+                                            .color(Color32::from_rgb(0x38, 0xBD, 0xF8)),
+                                    )
+                                    .show_ui(ui, |ui| {
+                                        for (m_idx, m_name) in MODE_NAMES.iter().enumerate() {
+                                            ui.selectable_value(&mut chosen, m_idx, *m_name);
+                                        }
+                                    });
+                                if chosen != cur_m {
+                                    radio_state.flight_mode_slots[slot] = chosen;
+                                    let _ = tx_cmd.send(format!("param_set {} {}\r\n", PARAM_NAMES[slot], chosen));
+                                }
+                            });
+                        });
+                    ui.add_space(4.0_f32);
+                }
             });
         });
 }

@@ -79,6 +79,11 @@ static param_entry_t param_table[PARAM_COUNT] = {
   [PARAM_CAL_GYRO0_XOFF]    = {"CAL_GYRO0_XOFF", 0.000f, -20.00f, 20.00f, 0.000f},
   [PARAM_CAL_GYRO0_YOFF]    = {"CAL_GYRO0_YOFF", 0.000f, -20.00f, 20.00f, 0.000f},
   [PARAM_CAL_GYRO0_ZOFF]    = {"CAL_GYRO0_ZOFF", 0.000f, -20.00f, 20.00f, 0.000f},
+
+  /* Flight Mode Switch Slots (0=STABILIZE, 1=ALT_HOLD, 2=ACRO) */
+  [PARAM_FLT_MODE1]         = {"FLT_MODE1",      0.000f,   0.00f,  2.00f, 0.000f},
+  [PARAM_FLT_MODE2]         = {"FLT_MODE2",      1.000f,   0.00f,  2.00f, 1.000f},
+  [PARAM_FLT_MODE3]         = {"FLT_MODE3",      2.000f,   0.00f,  2.00f, 2.000f},
 };
 
 /**

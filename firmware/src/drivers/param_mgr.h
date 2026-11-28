@@ -147,6 +147,11 @@ typedef enum {
   PARAM_CAL_GYRO0_YOFF,     /* Gyro 0 Y-axis zero-rate offset [deg/s] */
   PARAM_CAL_GYRO0_ZOFF,     /* Gyro 0 Z-axis zero-rate offset [deg/s] */
 
+  /* Flight Mode Switch Slots (PX4 Standard: 0=STABILIZE, 1=ALT_HOLD, 2=ACRO) */
+  PARAM_FLT_MODE1,          /* Position 1 (< 1300us) */
+  PARAM_FLT_MODE2,          /* Position 2 (1300..1700us) */
+  PARAM_FLT_MODE3,          /* Position 3 (> 1700us) */
+
   PARAM_COUNT
 } param_id_t;
 

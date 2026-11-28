@@ -11,6 +11,13 @@
 #define CONST_GRAVITY_MSS       9.80665f
 #define COS_45_DEG              0.70710678f
 #define D_LPF_CUTOFF_HZ         10.0f
+#define TAKEOFF_THROTTLE_THRESH 0.625f
+#define TAKEOFF_ABORT_THRESH    0.15f
+#define TAKEOFF_RAMP_TIME_S     0.60f
+#define LAND_THROTTLE_THRESH    0.15f
+#define LAND_VEL_THRESH_MS      0.20f
+#define LAND_CONFIRM_TIME_S     1.00f
+#define SPOOL_UP_MAX_THRUST     0.10f
 
 void altitude_control_init(altitude_controller_t *ctrl) {
   if (ctrl == NULL) return;
@@ -38,6 +45,11 @@ void altitude_control_init(altitude_controller_t *ctrl) {
   ctrl->d_lpf           = 0.0f;
   ctrl->in_air          = false;
 
+  ctrl->takeoff_state       = ALT_STATE_GROUNDED;
+  ctrl->takeoff_ramp        = 0.0f;
+  ctrl->takeoff_origin_m    = 0.0f;
+  ctrl->land_detect_timer_s = 0.0f;
+
   ctrl->last_thrust_eff = 0.0f;
   ctrl->last_vz_sp      = 0.0f;
 }
@@ -45,11 +57,43 @@ void altitude_control_init(altitude_controller_t *ctrl) {
 void altitude_control_reset(altitude_controller_t *ctrl, float current_height_m) {
   if (ctrl == NULL) return;
 
-  ctrl->target_height_m = current_height_m;
-  ctrl->height_locked   = true;
-  ctrl->integrator      = 0.0f;
-  ctrl->prev_vel_error  = 0.0f;
-  ctrl->d_lpf           = 0.0f;
+  ctrl->target_height_m     = current_height_m;
+  ctrl->height_locked       = true;
+  ctrl->integrator          = 0.0f;
+  ctrl->prev_vel_error      = 0.0f;
+  ctrl->d_lpf               = 0.0f;
+  ctrl->in_air              = false;
+  ctrl->takeoff_state       = ALT_STATE_GROUNDED;
+  ctrl->takeoff_ramp        = 0.0f;
+  ctrl->takeoff_origin_m    = current_height_m;
+  ctrl->land_detect_timer_s = 0.0f;
+  ctrl->last_thrust_eff     = 0.0f;
+  ctrl->last_vz_sp          = 0.0f;
+}
+
+void altitude_control_notify_mode_entry(altitude_controller_t *ctrl,
+                                        float current_height_m,
+                                        bool already_airborne) {
+  if (ctrl == NULL) return;
+  if (already_airborne) {
+    ctrl->target_height_m     = current_height_m;
+    ctrl->height_locked       = true;
+    ctrl->integrator          = 0.0f;
+    ctrl->prev_vel_error      = 0.0f;
+    ctrl->d_lpf               = 0.0f;
+    ctrl->in_air              = true;
+    ctrl->takeoff_state       = ALT_STATE_IN_AIR;
+    ctrl->takeoff_ramp        = 1.0f;
+    ctrl->takeoff_origin_m    = current_height_m;
+    ctrl->land_detect_timer_s = 0.0f;
+  } else {
+    altitude_control_reset(ctrl, current_height_m);
+  }
+}
+
+bool altitude_control_is_airborne(const altitude_controller_t *ctrl) {
+  if (ctrl == NULL) return false;
+  return ctrl->takeoff_state != ALT_STATE_GROUNDED;
 }
 
 float altitude_control_update(altitude_controller_t *ctrl,
@@ -210,4 +254,98 @@ float altitude_control_update(altitude_controller_t *ctrl,
 
   ctrl->last_thrust_eff = thrust_eff;
   return thrust_eff;
+}
+
+float altitude_control_update_px4(altitude_controller_t *ctrl,
+                                  float stick_throttle,
+                                  float current_height_m,
+                                  float current_climb_rate_ms,
+                                  float tilt_cos,
+                                  bool armed,
+                                  float dt) {
+  if (ctrl == NULL) return 0.0f;
+
+  if (!isfinite(dt) || dt <= 1e-5f) {
+    dt = 0.02f;
+  }
+
+  if (!armed || !isfinite(stick_throttle) || !isfinite(current_height_m) ||
+      !isfinite(current_climb_rate_ms) || !isfinite(tilt_cos)) {
+    altitude_control_reset(ctrl, isfinite(current_height_m) ? current_height_m : 0.0f);
+    return 0.0f;
+  }
+
+  if (ctrl->takeoff_state == ALT_STATE_GROUNDED) {
+    ctrl->integrator = 0.0f;
+    ctrl->prev_vel_error = 0.0f;
+    ctrl->d_lpf = 0.0f;
+    ctrl->target_height_m = current_height_m;
+    ctrl->height_locked = true;
+    ctrl->in_air = false;
+    ctrl->land_detect_timer_s = 0.0f;
+
+    if (stick_throttle > TAKEOFF_THROTTLE_THRESH) {
+      ctrl->takeoff_state = ALT_STATE_TAKING_OFF;
+      ctrl->takeoff_ramp = 0.0f;
+      ctrl->takeoff_origin_m = current_height_m;
+    } else if (stick_throttle < 0.05f) {
+      ctrl->last_vz_sp = 0.0f;
+      ctrl->last_thrust_eff = 0.0f;
+      return 0.0f;
+    } else {
+      float spool = ((stick_throttle - 0.05f) / (TAKEOFF_THROTTLE_THRESH - 0.05f)) * SPOOL_UP_MAX_THRUST;
+      if (spool > SPOOL_UP_MAX_THRUST) spool = SPOOL_UP_MAX_THRUST;
+      ctrl->last_vz_sp = 0.0f;
+      ctrl->last_thrust_eff = spool;
+      return spool;
+    }
+  }
+
+  if (ctrl->takeoff_state == ALT_STATE_TAKING_OFF) {
+    if (stick_throttle < TAKEOFF_ABORT_THRESH) {
+      altitude_control_reset(ctrl, current_height_m);
+      return 0.0f;
+    }
+
+    ctrl->takeoff_ramp += dt / TAKEOFF_RAMP_TIME_S;
+    if (ctrl->takeoff_ramp > 1.0f) {
+      ctrl->takeoff_ramp = 1.0f;
+    }
+
+    float pid_thrust = altitude_control_update(ctrl,
+                                               stick_throttle,
+                                               current_height_m,
+                                               current_climb_rate_ms,
+                                               tilt_cos,
+                                               (ctrl->takeoff_ramp >= 0.80f),
+                                               dt);
+    float thrust_out = SPOOL_UP_MAX_THRUST * (1.0f - ctrl->takeoff_ramp) + pid_thrust * ctrl->takeoff_ramp;
+    ctrl->in_air = true;
+    ctrl->last_thrust_eff = thrust_out;
+
+    if (ctrl->takeoff_ramp >= 1.0f &&
+        (current_climb_rate_ms > 0.15f || (current_height_m - ctrl->takeoff_origin_m) > 0.20f)) {
+      ctrl->takeoff_state = ALT_STATE_IN_AIR;
+    }
+    return thrust_out;
+  }
+
+  /* ALT_STATE_IN_AIR */
+  if (stick_throttle < LAND_THROTTLE_THRESH && fabsf(current_climb_rate_ms) < LAND_VEL_THRESH_MS) {
+    ctrl->land_detect_timer_s += dt;
+    if (ctrl->land_detect_timer_s >= LAND_CONFIRM_TIME_S) {
+      altitude_control_reset(ctrl, current_height_m);
+      return 0.0f;
+    }
+  } else {
+    ctrl->land_detect_timer_s = 0.0f;
+  }
+
+  return altitude_control_update(ctrl,
+                                 stick_throttle,
+                                 current_height_m,
+                                 current_climb_rate_ms,
+                                 tilt_cos,
+                                 true,
+                                 dt);
 }
