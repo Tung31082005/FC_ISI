@@ -64,6 +64,14 @@ typedef struct {
   bool     imu_healthy;         /**< True if primary IMU is healthy */
   bool     baro_healthy;        /**< True if barometer is healthy */
   bool     mag_healthy;         /**< True if magnetometer is healthy */
+  /* Extended state (flight controller, battery, outputs) */
+  uint8_t  flight_mode;         /**< flight_mode_t (0=STABILIZE, 1=ALT_HOLD, 2=ACRO) -> HEARTBEAT custom_mode */
+  bool     in_air;              /**< True when the flight controller considers the vehicle airborne */
+  bool     rc_active;           /**< True when a real RC receiver link is present */
+  int16_t  battery_current_ca;  /**< Battery current [cA] (-1 = unknown) */
+  int8_t   battery_remaining;   /**< Battery remaining [%] (-1 = unknown) */
+  uint16_t motor_pwm[4];        /**< Commanded motor outputs M1..M4 [us] */
+  float    hover_thrust;        /**< Current hover throttle estimate [0..1] */
 } telem_state_t;
 
 /**
@@ -74,11 +82,12 @@ typedef struct {
   uint32_t rx_packets;          /**< Total valid MAVLink packets received */
   uint32_t rx_crc_errors;       /**< Received packets failing CRC16 check */
   uint32_t param_updates;       /**< Total hot-tuned parameter updates */
+  uint32_t tx_dropped;          /**< Frames skipped because the UART TX queue was full (never truncated) */
   bool     rc_override_active;  /**< True if RC override from ESP32S is active */
 } telem_stats_t;
 
 /**
- * @brief   Initializes USART2 (TELEM1) at 115200 baud and internal state.
+ * @brief   Initializes USART2 (TELEM1) at TELEM1_BAUDRATE (57600) and internal state.
  */
 void mavlink_telem_init(void);
 
@@ -109,6 +118,19 @@ void mavlink_telem_get_rc_setpoints(float *roll_rad, float *pitch_rad, float *ya
  * @return  Armed state.
  */
 bool mavlink_telem_is_armed(void);
+
+/**
+ * @brief   Returns and clears the set of parameters changed by MAVLink PARAM_SET.
+ * @details Bit N set = param_id_t N was modified. The main loop applies the side
+ *          effects (cli_apply_param) in its own thread so the flight controller
+ *          state is never touched from the telemetry thread.
+ */
+uint64_t mavlink_telem_take_param_changes(void);
+
+/**
+ * @brief   Returns true (once) if a MAVLink DISARM command was received.
+ */
+bool mavlink_telem_take_disarm_request(void);
 
 /**
  * @brief   Retrieves an atomic snapshot of TELEM1 link diagnostics.

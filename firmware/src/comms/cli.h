@@ -34,6 +34,12 @@ void cli_poll(void);
  */
 bool cli_is_dumping(void);
 
+/**
+ * @brief   Applies side effects of a parameter change (sensor calib, PID gains, modes).
+ * @param[in] id  param_id_t of the parameter that was just written with param_set().
+ */
+void cli_apply_param(int id);
+
 #ifdef __cplusplus
 }
 #endif

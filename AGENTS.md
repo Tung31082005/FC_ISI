@@ -176,6 +176,13 @@
   - [x] **Calibration Wizard & GCS (`calib_view.rs`, `app.rs`, `param_view.rs`, `parser.rs`, `param.rs`):** Hoàn thiện Compass 6-Side (giữ mặt `0.5s`, tối thiểu `60` mẫu/mặt, 10/12 sector / 300°+, `RMS <= 0.06 G`, `R ∈ [0.15, 0.85] G`), Accel 6-Point (chờ tĩnh `1.0s`, `80` mẫu/mặt), Gyro PX4 Stillness (`cal_gyro` `1000` mẫu / `2.0s` + `CAL_GYRO0_*` + IWDG safe), bộ lọc nhiễu Pre-Calib, nút `📋 LOG` trên thanh chính, sửa parser `SAFETY:[ARMED,...]`, sửa layout tab `PRM` và trùng ID `RC_MAP_*` (`34..37`), sửa `logger_flush()` & `cmd_log_dump()` timeout.
   - [x] **Kiểm định:** `.\build.bat` (`158,084 bytes Flash`), `cargo test` (**19/19 PASS**), `Host-SIL` C runner (**8/8 PASS**).
 
+- [x] **Fix ALT_HOLD / Trôi / Link ESP32S (nhánh `claude/exciting-euler-pgh3os`, nền `base_dev`):**
+  - [x] **ALT_HOLD:** Tích phân vận tốc Z bị kẹp 0.30 m/s² (chỉ bù ~1.4% ga) + ga hover cố định 0.45 -> drone tụt/leo mãi. Sửa: `integ_max = 6 m/s²`, gain PX4 (`MPC_Z_P=1`, `MPC_Z_VEL_P=4`, `MPC_Z_VEL_I=2`), học ga hover (`MPC_THR_HOVER`, `MPC_HOVER_LRN`) khi bay STABILIZE & ALT_HOLD, tự lưu FRAM khi Disarm.
+  - [x] **STABILIZE:** Đường cong ga PX4 (`MPC_THR_CURVE=0`: stick 50% = ga hover), trim cân bằng `SENS_BOARD_X_OFF/Y_OFF` + lệnh CLI `cal_level` chống trôi do FC lắp nghiêng. dt vòng ngoài đo thực tế.
+  - [x] **Bảng tham số FRAM:** Tham số mới chỉ APPEND cuối `param_id_t`; loader tự nâng cấp bảng cũ, giữ nguyên PID/calib.
+  - [x] **TELEM1 MAVLink:** Không ghi frame cụt khi hàng đợi UART đầy (`tx_dropped`), ngân sách băng thông 57600, dữ liệu thật từ AHRS/AltKF/RC/pin/motor, `PARAM_SET` áp ngay qua `cli_apply_param()` trong luồng main; DISARM qua MAVLink được chấp nhận, ARM bị từ chối (chỉ arm bằng RC).
+  - [x] **ESP32S bridge:** Parser MAVLink v2 kiểm CRC + tự đồng bộ lại, chẩn đoán đấu dây/baud, Web GCS mới.
+  - [x] **Kiểm định:** Host-SIL 10/10 PASS (thêm test ALT_HOLD ga hover 62% & test nâng cấp bảng FRAM), build ARM OK.
 ---
 
 ## 6. Kế Hoạch Tiếp Theo (Phase 5 - Autonomous Navigation & Flight Testing Readiness)

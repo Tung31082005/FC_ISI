@@ -84,6 +84,19 @@ static param_entry_t param_table[PARAM_COUNT] = {
   [PARAM_FLT_MODE1]         = {"FLT_MODE1",      0.000f,   0.00f,  2.00f, 0.000f},
   [PARAM_FLT_MODE2]         = {"FLT_MODE2",      1.000f,   0.00f,  2.00f, 1.000f},
   [PARAM_FLT_MODE3]         = {"FLT_MODE3",      2.000f,   0.00f,  2.00f, 2.000f},
+
+  /* Altitude Hold / Vertical Control */
+  [PARAM_MPC_THR_HOVER]     = {"MPC_THR_HOVER",  0.450f,   0.15f,  0.80f, 0.450f},
+  [PARAM_MPC_HOVER_LEARN]   = {"MPC_HOVER_LRN",  1.000f,   0.00f,  1.00f, 1.000f},
+  [PARAM_MPC_THR_CURVE]     = {"MPC_THR_CURVE",  0.000f,   0.00f,  1.00f, 0.000f},
+  [PARAM_MPC_Z_P]           = {"MPC_Z_P",        1.000f,   0.10f,  3.00f, 1.000f},
+  [PARAM_MPC_Z_VEL_P]       = {"MPC_Z_VEL_P",    4.000f,   0.50f, 15.00f, 4.000f},
+  [PARAM_MPC_Z_VEL_I]       = {"MPC_Z_VEL_I",    2.000f,   0.00f,  6.00f, 2.000f},
+  [PARAM_MPC_Z_VEL_D]       = {"MPC_Z_VEL_D",    0.000f,   0.00f,  2.00f, 0.000f},
+
+  /* Board Level Horizon Trim */
+  [PARAM_SENS_BOARD_X_OFF]  = {"SENS_BOARD_X_OFF", 0.000f, -10.00f, 10.00f, 0.000f},
+  [PARAM_SENS_BOARD_Y_OFF]  = {"SENS_BOARD_Y_OFF", 0.000f, -10.00f, 10.00f, 0.000f},
 };
 
 /**
@@ -216,15 +229,33 @@ bool param_mgr_init(void) {
   }
 
   /* Step 3: Read Parameter Table Sector */
+  /*
+   * The stored table is laid out as {magic, count, reserved, values[count], crc32}.
+   * New parameters are only ever APPENDED to param_id_t, so an older table with a
+   * smaller count is migrated in place: existing values (PID gains, calibration
+   * offsets, RC mapping) are kept and only the new trailing entries take defaults.
+   */
   param_table_storage_t tbl;
   if (fram_read(FRAM_ADDR_PARAMS_TABLE, &tbl, sizeof(tbl))) {
-    uint32_t tbl_crc = calc_crc32(&tbl, sizeof(tbl) - sizeof(uint32_t));
-    if (tbl.magic == PARAM_MAGIC_VAL && tbl.crc32 == tbl_crc && tbl.count == PARAM_COUNT) {
-      for (int i = 0; i < PARAM_COUNT; i++) {
-        param_table[i].val = tbl.values[i];
+    uint16_t stored_count = tbl.count;
+    bool loaded = false;
+    if (tbl.magic == PARAM_MAGIC_VAL && stored_count > 0U && stored_count <= PARAM_COUNT) {
+      size_t body_len = 8U + ((size_t)stored_count * sizeof(float));
+      uint32_t stored_crc;
+      memcpy(&stored_crc, ((const uint8_t *)&tbl) + body_len, sizeof(stored_crc));
+      if (stored_crc == calc_crc32(&tbl, body_len)) {
+        set_default_params();
+        for (int i = 0; i < (int)stored_count; i++) {
+          param_table[i].val = tbl.values[i];
+        }
+        loaded = true;
+        if (stored_count != PARAM_COUNT) {
+          param_save_all(); /* Persist upgraded table with new defaults appended */
+        }
       }
-    } else {
-      /* Parameter table corrupted or count upgraded -> restore defaults and persist */
+    }
+    if (!loaded) {
+      /* Parameter table corrupted -> restore defaults and persist */
       set_default_params();
       param_save_all();
     }

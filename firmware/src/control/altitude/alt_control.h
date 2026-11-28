@@ -43,7 +43,8 @@ typedef struct {
   float p_vel;           /**< Inner loop velocity P gain (default: 1.5) */
   float i_vel;           /**< Inner loop velocity I gain (default: 0.4) */
   float d_vel;           /**< Inner loop velocity D gain (default: 0.05) */
-  float t_hover;         /**< Nominal hover throttle in [0.2, 0.8] (default: 0.45) */
+  float t_hover;         /**< Hover throttle feedforward in [0.15, 0.8] (MPC_THR_HOVER, learned in flight) */
+  bool  hover_learn;     /**< True: slowly migrate the velocity integrator into t_hover while holding */
 
   /* Kinematic Constraints */
   float max_climb_ms;    /**< Maximum climb rate in m/s (default: +2.5 m/s) */
@@ -51,7 +52,7 @@ typedef struct {
   float deadband;        /**< Throttle stick deadband around 0.50 (default: 0.10) */
   float thrust_min;      /**< Minimum thrust limit (default: 0.05) */
   float thrust_max;      /**< Maximum thrust limit (default: 0.95) */
-  float integ_max;       /**< Maximum integrator saturation limit (default: 0.30) */
+  float integ_max;       /**< Integrator limit in m/s^2 of vertical acceleration (default: 6.0) */
 
   /* Internal States */
   float target_height_m; /**< Target height in meters */
@@ -115,6 +116,22 @@ void altitude_control_notify_mode_entry(altitude_controller_t *ctrl,
  * @brief Returns true when ALT_HOLD state machine is airborne (TAKING_OFF or IN_AIR).
  */
 bool altitude_control_is_airborne(const altitude_controller_t *ctrl);
+
+/**
+ * @brief   Updates the vertical PID gains (PX4 MPC_Z_P, MPC_Z_VEL_P/I/D units).
+ */
+void altitude_control_set_gains(altitude_controller_t *ctrl, float p_pos,
+                                float p_vel, float i_vel, float d_vel);
+
+/**
+ * @brief   Sets the hover throttle feedforward (clamped to [0.15, 0.80]).
+ */
+void altitude_control_set_hover(altitude_controller_t *ctrl, float t_hover, bool learn);
+
+/**
+ * @brief   Returns the current (possibly learned) hover throttle.
+ */
+float altitude_control_get_hover(const altitude_controller_t *ctrl);
 
 /**
  * @brief PX4-style Altitude Hold update with 62.5% takeoff trigger & land detector.

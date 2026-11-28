@@ -18,16 +18,46 @@
 #define LAND_VEL_THRESH_MS      0.20f
 #define LAND_CONFIRM_TIME_S     1.00f
 #define SPOOL_UP_MAX_THRUST     0.10f
+#define HOVER_MIN               0.15f
+#define HOVER_MAX               0.80f
+#define HOVER_LEARN_RATE        0.40f   /* 1/s: fraction of integrator migrated to t_hover per second */
+
+static float clamp_hover(float h) {
+  if (!isfinite(h)) return 0.45f;
+  if (h < HOVER_MIN) return HOVER_MIN;
+  if (h > HOVER_MAX) return HOVER_MAX;
+  return h;
+}
+
+void altitude_control_set_gains(altitude_controller_t *ctrl, float p_pos,
+                                float p_vel, float i_vel, float d_vel) {
+  if (ctrl == NULL) return;
+  if (isfinite(p_pos) && p_pos > 0.0f) ctrl->p_pos = p_pos;
+  if (isfinite(p_vel) && p_vel > 0.0f) ctrl->p_vel = p_vel;
+  if (isfinite(i_vel) && i_vel >= 0.0f) ctrl->i_vel = i_vel;
+  if (isfinite(d_vel) && d_vel >= 0.0f) ctrl->d_vel = d_vel;
+}
+
+void altitude_control_set_hover(altitude_controller_t *ctrl, float t_hover, bool learn) {
+  if (ctrl == NULL) return;
+  ctrl->t_hover = clamp_hover(t_hover);
+  ctrl->hover_learn = learn;
+}
+
+float altitude_control_get_hover(const altitude_controller_t *ctrl) {
+  return (ctrl != NULL) ? ctrl->t_hover : 0.45f;
+}
 
 void altitude_control_init(altitude_controller_t *ctrl) {
   if (ctrl == NULL) return;
 
-  /* Tuning Gains */
+  /* Tuning Gains (PX4 defaults: MPC_Z_P=1.0, MPC_Z_VEL_P_ACC=4.0, MPC_Z_VEL_I_ACC=2.0) */
   ctrl->p_pos          = 1.0f;
-  ctrl->p_vel          = 1.5f;
-  ctrl->i_vel          = 0.4f;
-  ctrl->d_vel          = 0.05f;
+  ctrl->p_vel          = 4.0f;
+  ctrl->i_vel          = 2.0f;
+  ctrl->d_vel          = 0.0f;
   ctrl->t_hover        = 0.45f;
+  ctrl->hover_learn    = true;
 
   /* Constraints */
   ctrl->max_climb_ms   = 2.5f;
@@ -35,7 +65,12 @@ void altitude_control_init(altitude_controller_t *ctrl) {
   ctrl->deadband       = 0.10f;
   ctrl->thrust_min     = 0.05f;
   ctrl->thrust_max     = 0.95f;
-  ctrl->integ_max      = 0.30f;
+  /*
+   * The integrator lives in vertical-acceleration units (m/s^2). The old 0.30 m/s^2
+   * clamp could only add 0.30 * 0.45 / 9.81 = 1.4 % throttle, so any airframe whose
+   * real hover throttle differed from 45 % sank (or climbed) forever in ALT_HOLD.
+   */
+  ctrl->integ_max      = 6.0f;
 
   /* States */
   ctrl->target_height_m = 0.0f;
@@ -208,6 +243,22 @@ float altitude_control_update(altitude_controller_t *ctrl,
   float alpha = dt / (dt + (1.0f / (M_TWOPI_F * D_LPF_CUTOFF_HZ)));
   ctrl->d_lpf += alpha * (d_raw - ctrl->d_lpf);
   ctrl->prev_vel_error = vel_error;
+
+  /*
+   * Hover-throttle learning (PX4 hover thrust estimator, simplified):
+   * while holding height, slowly move the steady-state integrator into the
+   * t_hover feedforward. The output is kept continuous because the same thrust
+   * is removed from the integrator. The learned value seeds STABILIZE throttle
+   * scaling, the next ALT_HOLD entry and is saved to FRAM on disarm.
+   */
+  if (ctrl->in_air && ctrl->hover_learn && ctrl->height_locked && fabsf(vel_error) < 0.5f) {
+    float thrust_from_integ = ctrl->integrator * (ctrl->t_hover / CONST_GRAVITY_MSS);
+    float delta = HOVER_LEARN_RATE * dt * thrust_from_integ;
+    float new_hover = clamp_hover(ctrl->t_hover + delta);
+    delta = new_hover - ctrl->t_hover;
+    ctrl->t_hover = new_hover;
+    ctrl->integrator -= delta * (CONST_GRAVITY_MSS / ctrl->t_hover);
+  }
 
   /* Demanded vertical acceleration az_sp in m/s^2 */
   float az_sp = p_term + ctrl->integrator + ctrl->d_lpf;

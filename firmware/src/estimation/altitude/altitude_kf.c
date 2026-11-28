@@ -124,7 +124,7 @@ void altitude_kf_set_home(float home_alt_m) {
 void altitude_kf_predict_imu(float ax, float ay, float az,
                              const quaternion_t *q,
                              float dt) {
-  if (dt <= 0.0f || dt > 0.05f) {
+  if (q == NULL || dt <= 0.0f || dt > 0.05f) {
     return;
   }
 

@@ -21,6 +21,7 @@
 #define MAVLINK_MSG_ID_PARAM_VALUE          22U
 #define MAVLINK_MSG_ID_PARAM_SET            23U
 #define MAVLINK_MSG_ID_RAW_IMU              27U
+#define MAVLINK_MSG_ID_SERVO_OUTPUT_RAW     36U
 #define MAVLINK_MSG_ID_SCALED_PRESSURE      29U
 #define MAVLINK_MSG_ID_ATTITUDE             30U
 #define MAVLINK_MSG_ID_RC_CHANNELS          65U
@@ -38,6 +39,7 @@
 #define MAV_CRC_EXTRA_PARAM_VALUE           220U
 #define MAV_CRC_EXTRA_PARAM_SET             168U
 #define MAV_CRC_EXTRA_RAW_IMU               144U
+#define MAV_CRC_EXTRA_SERVO_OUTPUT_RAW      222U
 #define MAV_CRC_EXTRA_SCALED_PRESSURE       115U
 #define MAV_CRC_EXTRA_ATTITUDE              39U
 #define MAV_CRC_EXTRA_RC_CHANNELS           118U
@@ -51,6 +53,8 @@
 #define MAV_TYPE_QUADROTOR                  2U
 #define MAV_AUTOPILOT_GENERIC               0U
 #define MAV_MODE_FLAG_CUSTOM_MODE_ENABLED   1U
+#define MAV_MODE_FLAG_STABILIZE_ENABLED     16U
+#define MAV_MODE_FLAG_MANUAL_INPUT_ENABLED  64U
 #define MAV_MODE_FLAG_SAFETY_ARMED          128U
 #define MAV_STATE_STANDBY                   3U
 #define MAV_STATE_ACTIVE                    4U
@@ -58,6 +62,7 @@
 #define MAV_CMD_PREFLIGHT_STORAGE           245U
 #define MAV_CMD_COMPONENT_ARM_DISARM        400U
 #define MAV_RESULT_ACCEPTED                 0U
+#define MAV_RESULT_DENIED                   2U
 #define MAV_RESULT_UNSUPPORTED              3U
 #define MAV_RESULT_FAILED                   4U
 
@@ -65,7 +70,7 @@
 #define RAD2DEG_F                           57.295779513f
 #define RC_OVERRIDE_TIMEOUT_MS              1500U
 
-/* USART2 Configuration: 115200 8N1 for ESP32S DroneBridge */
+/* USART2 Configuration: 57600 8N1 for ESP32S DroneBridge */
 static const SerialConfig telem1_cfg = {
   TELEM1_BAUDRATE,
   0,
@@ -78,6 +83,9 @@ static telem_state_t shared_state;
 static telem_stats_t link_stats;
 static uint8_t tx_seq = 0;
 static volatile bool vehicle_armed = false;
+_Static_assert(PARAM_COUNT <= 64, "changed_params bitmask holds at most 64 parameters");
+static uint64_t changed_params = 0U;
+static volatile bool disarm_requested = false;
 
 /* Parameter list streaming cursor (-1 = idle) */
 static volatile int16_t param_stream_idx = -1;
@@ -188,7 +196,26 @@ static void mavlink_send_msg(uint32_t msgid, const uint8_t *payload, uint8_t len
   buf[MAVLINK_HEADER_LEN_V2 + trimmed_len]      = (uint8_t)(crc & 0xFFU);
   buf[MAVLINK_HEADER_LEN_V2 + trimmed_len + 1U] = (uint8_t)((crc >> 8) & 0xFFU);
 
-  sdWriteTimeout(&SD2, buf, (size_t)(MAVLINK_HEADER_LEN_V2 + trimmed_len + 2U), TIME_MS2I(10));
+  size_t total = (size_t)(MAVLINK_HEADER_LEN_V2 + trimmed_len + 2U);
+
+  /*
+   * Never write a partial frame. At 57600 baud the link moves only ~115 bytes per
+   * 20 ms tick; the old code used sdWriteTimeout(10 ms), which returned after a
+   * partial write whenever the 256-byte TX queue was full (e.g. during the
+   * parameter list burst). The ESP32S then received truncated frames, lost sync
+   * and dropped/garbled everything that followed. Now a frame is either queued
+   * completely or skipped and counted in tx_dropped.
+   */
+  chSysLock();
+  size_t room = (size_t)oqGetEmptyI(&SD2.oqueue);
+  chSysUnlock();
+  if (room < total) {
+    link_stats.tx_dropped++;
+    tx_seq--; /* frame not sent: reuse its sequence number */
+    return;
+  }
+  /* tx_seq only advances for frames really sent, so the receiver sees no false gaps */
+  (void)sdWriteTimeout(&SD2, buf, total, TIME_MS2I(5));
   link_stats.tx_packets++;
 }
 
@@ -217,10 +244,14 @@ static void euler_to_quat(float roll, float pitch, float yaw, float q[4]) {
  * @brief   Sends MAVLink HEARTBEAT (#0) message.
  * @param[in] armed  Current vehicle armed state.
  */
-static void send_heartbeat(bool armed) {
+static void send_heartbeat(const telem_state_t *st) {
   uint8_t p[9];
-  uint32_t custom_mode = 0U;
-  uint8_t base_mode = MAV_MODE_FLAG_CUSTOM_MODE_ENABLED | (armed ? MAV_MODE_FLAG_SAFETY_ARMED : 0U);
+  bool armed = st->armed;
+  uint32_t custom_mode = (uint32_t)st->flight_mode;
+  uint8_t base_mode = MAV_MODE_FLAG_CUSTOM_MODE_ENABLED |
+                      MAV_MODE_FLAG_MANUAL_INPUT_ENABLED |
+                      ((st->flight_mode != 2U) ? MAV_MODE_FLAG_STABILIZE_ENABLED : 0U) |
+                      (armed ? MAV_MODE_FLAG_SAFETY_ARMED : 0U);
   uint8_t sys_status = armed ? MAV_STATE_ACTIVE : MAV_STATE_STANDBY;
 
   memcpy(&p[0], &custom_mode, 4);
@@ -241,14 +272,16 @@ static void send_sys_status(const telem_state_t *s) {
   uint8_t p[43];
   memset(p, 0, sizeof(p));
 
-  uint32_t present = 0x07U; /* Gyro + Accel + Mag */
-  uint32_t enabled = 0x07U;
-  uint32_t health = (s->gyro_rad_s[0] || s->imu_healthy ? 0x03U : 0U) |
+  /* MAV_SYS_STATUS_SENSOR: 1=gyro 2=accel 4=mag 8=abs_pressure 0x10000=RC */
+  uint32_t present = 0x0FU | 0x10000U;
+  uint32_t enabled = present;
+  uint32_t health = (s->imu_healthy ? 0x03U : 0U) |
                     (s->mag_healthy ? 0x04U : 0U) |
-                    (s->baro_healthy ? 0x08U : 0U);
+                    (s->baro_healthy ? 0x08U : 0U) |
+                    (s->rc_active ? 0x10000U : 0U);
   uint16_t load = 150U; /* 15.0% */
-  uint16_t vbat = (s->battery_mv > 0U) ? s->battery_mv : 12000U;
-  int16_t ibat = -1;
+  uint16_t vbat = (s->battery_mv > 0U) ? s->battery_mv : UINT16_MAX;
+  int16_t ibat = s->battery_current_ca;
   uint16_t drop = (uint16_t)(link_stats.rx_crc_errors & 0xFFFFU);
 
   memcpy(&p[0], &present, 4);
@@ -258,7 +291,7 @@ static void send_sys_status(const telem_state_t *s) {
   memcpy(&p[14], &vbat, 2);
   memcpy(&p[16], &ibat, 2);
   memcpy(&p[18], &drop, 2);
-  p[30] = 100U; /* battery_remaining */
+  p[30] = (uint8_t)s->battery_remaining; /* battery_remaining (-1 = unknown) */
 
   mavlink_send_msg(MAVLINK_MSG_ID_SYS_STATUS, p, sizeof(p), MAV_CRC_EXTRA_SYS_STATUS);
 }
@@ -381,6 +414,22 @@ static void send_rc_channels(const telem_state_t *s) {
   p[41] = s->rc_rssi; /* rssi */
 
   mavlink_send_msg(MAVLINK_MSG_ID_RC_CHANNELS, p, sizeof(p), MAV_CRC_EXTRA_RC_CHANNELS);
+}
+
+/**
+ * @brief   Sends MAVLink SERVO_OUTPUT_RAW (#36) with motor outputs M1..M4.
+ * @param[in] s  Pointer to current telemetry state.
+ */
+static void send_servo_output_raw(const telem_state_t *s) {
+  uint8_t p[21];
+  memset(p, 0, sizeof(p));
+  uint32_t time_usec = s->time_boot_ms * 1000U;
+  memcpy(&p[0], &time_usec, 4);
+  for (uint8_t i = 0U; i < 4U; i++) {
+    memcpy(&p[4U + (i * 2U)], &s->motor_pwm[i], 2);
+  }
+  p[20] = 0U; /* port */
+  mavlink_send_msg(MAVLINK_MSG_ID_SERVO_OUTPUT_RAW, p, sizeof(p), MAV_CRC_EXTRA_SERVO_OUTPUT_RAW);
 }
 
 /**
@@ -507,6 +556,9 @@ static void handle_rx_packet(uint32_t msgid, const uint8_t *payload) {
       if (id < PARAM_COUNT) {
         param_set(id, new_val);
         param_save_all(); /* Persist hot-tuned PID parameter to FRAM */
+        chSysLock();
+        changed_params |= (1ULL << (uint32_t)id); /* applied by main loop (cli_apply_param) */
+        chSysUnlock();
         link_stats.param_updates++;
         send_param_value(id);
       }
@@ -540,8 +592,16 @@ static void handle_rx_packet(uint32_t msgid, const uint8_t *payload) {
         bool ok = ((int)param1 == 1) ? param_save_all() : true;
         send_command_ack(cmd, ok ? MAV_RESULT_ACCEPTED : MAV_RESULT_FAILED);
       } else if (cmd == MAV_CMD_COMPONENT_ARM_DISARM) {
-        vehicle_armed = (param1 > 0.5f);
-        send_command_ack(cmd, MAV_RESULT_ACCEPTED);
+        /*
+         * Arming stays on the RC transmitter (pre-arm checks + physical switch).
+         * DISARM over the WiFi/BT link is accepted as an emergency motor stop.
+         */
+        if (param1 < 0.5f) {
+          disarm_requested = true;
+          send_command_ack(cmd, MAV_RESULT_ACCEPTED);
+        } else {
+          send_command_ack(cmd, MAV_RESULT_DENIED);
+        }
       } else {
         send_command_ack(cmd, MAV_RESULT_UNSUPPORTED);
       }
@@ -671,35 +731,48 @@ static THD_FUNCTION(TelemetryThread, arg) {
     snap = shared_state;
     chSysUnlock();
 
-    /* 3. High-rate streams (25 Hz = every 2nd 50 Hz tick) for smooth Roll/Pitch/Yaw plots */
+    /*
+     * Link budget @ 57600 baud = ~5760 B/s (frame = payload + 12 bytes):
+     *   25 Hz ATTITUDE(40) + ATTITUDE_TARGET(49)          ~2225 B/s
+     *   10 Hz RAW_IMU(41) + RC_CHANNELS(54) + VFR_HUD(32)  ~1270 B/s
+     *    5 Hz SCALED_PRESSURE(28) + SERVO_OUTPUT_RAW(33)    ~305 B/s
+     *    1 Hz HEARTBEAT(21) + SYS_STATUS(55)                  ~76 B/s
+     *   param list: 1 PARAM_VALUE(37) per tick (50 Hz)    ~1850 B/s (only while listing)
+     *   total ~5730 B/s worst case; anything that would not fit is skipped whole.
+     */
+    /* 3. Heartbeat first so the bridge/GCS always sees the vehicle (1 Hz) */
+    if ((tick % 50U) == 0U) {
+      send_heartbeat(&snap);
+      send_sys_status(&snap);
+    }
+
+    /* 4. High-rate streams (25 Hz = every 2nd 50 Hz tick) */
     if ((tick % 2U) == 0U) {
       send_attitude(&snap);
       send_attitude_target(&snap);
     }
 
-    /* 4. Medium-rate streams (10 Hz = every 5th tick) */
-    if ((tick % 5U) == 0U) {
+    /* 5. Medium-rate streams (10 Hz = every 5th tick, phase-shifted from 25 Hz bursts) */
+    if ((tick % 5U) == 1U) {
       send_raw_imu(&snap);
       send_rc_channels(&snap);
       send_vfr_hud(&snap);
     }
 
-    /* 5. Barometer pressure stream (5 Hz = every 10th tick) */
-    if ((tick % 10U) == 0U) {
+    /* 6. Low-rate streams (5 Hz) */
+    if ((tick % 10U) == 3U) {
       send_scaled_pressure(&snap);
+      send_servo_output_raw(&snap);
     }
 
-    /* 6. Low-rate heartbeat & system status (1 Hz = every 50th tick) */
-    if ((tick % 50U) == 0U) {
-      send_heartbeat(vehicle_armed);
-      send_sys_status(&snap);
-    }
-
-    /* 7. Stream queued parameter list (2 params per tick to avoid saturating 115200 UART) */
-    for (uint8_t n = 0U; n < 2U && param_stream_idx >= 0; n++) {
+    /* 7. Stream queued parameter list (1 per tick, only when the TX queue has room) */
+    if (param_stream_idx >= 0) {
       if (param_stream_idx < PARAM_COUNT) {
+        uint32_t dropped_before = link_stats.tx_dropped;
         send_param_value((param_id_t)param_stream_idx);
-        param_stream_idx++;
+        if (link_stats.tx_dropped == dropped_before) {
+          param_stream_idx++; /* advance only if it was actually queued */
+        }
       } else {
         param_stream_idx = -1;
       }
@@ -730,6 +803,7 @@ void mavlink_telem_update_state(const telem_state_t *state) {
   chSysLock();
   shared_state = *state;
   chSysUnlock();
+  vehicle_armed = state->armed;
 }
 
 void mavlink_telem_get_rc_setpoints(float *roll_rad, float *pitch_rad, float *yaw_rad,
@@ -782,6 +856,20 @@ void mavlink_telem_get_rc_setpoints(float *roll_rad, float *pitch_rad, float *ya
 
 bool mavlink_telem_is_armed(void) {
   return vehicle_armed;
+}
+
+uint64_t mavlink_telem_take_param_changes(void) {
+  chSysLock();
+  uint64_t c = changed_params;
+  changed_params = 0U;
+  chSysUnlock();
+  return c;
+}
+
+bool mavlink_telem_take_disarm_request(void) {
+  bool r = disarm_requested;
+  disarm_requested = false;
+  return r;
 }
 
 void mavlink_telem_get_stats(telem_stats_t *out_stats) {

@@ -352,9 +352,41 @@ int main(void) {
     safety_update();
 
     /*
-     * Update Master Flight Controller Outer Loop (50Hz):
-     * Reads RC sticks, runs Angle/Attitude P loop & Altitude Hold -> generates rates & thrust
+     * Apply parameters hot-tuned over MAVLink (ESP32S Web UI / QGC) in THIS thread,
+     * so PID gains, ALT_HOLD gains, trims and calibrations take effect immediately
+     * without racing the outer loop state.
      */
+    {
+      uint64_t changed = mavlink_telem_take_param_changes();
+      for (int id = 0; changed != 0U && id < PARAM_COUNT; id++) {
+        if ((changed & (1ULL << (uint32_t)id)) != 0U) {
+          cli_apply_param(id);
+          changed &= ~(1ULL << (uint32_t)id);
+        }
+      }
+      if (mavlink_telem_take_disarm_request() && safety_is_armed()) {
+        safety_disarm();
+      }
+    }
+
+    /*
+     * Update Master Flight Controller Outer Loop (50Hz):
+     * Reads RC sticks, runs Angle/Attitude P loop & Altitude Hold -> generates rates & thrust.
+     * dt is measured: this loop also formats/prints telemetry and polls I2C, so its real
+     * period is longer than the 20 ms sleep and a hard-coded 0.02 s skews yaw-rate
+     * integration and the ALT_HOLD integrator.
+     */
+    static systime_t last_outer_time = 0;
+    systime_t outer_now = chVTGetSystemTime();
+    float outer_dt = 0.02f;
+    if (last_outer_time != 0) {
+      outer_dt = (float)TIME_I2US(chTimeDiffX(last_outer_time, outer_now)) * 1e-6f;
+      if (outer_dt < 0.005f || outer_dt > 0.1f) {
+        outer_dt = 0.02f;
+      }
+    }
+    last_outer_time = outer_now;
+
     rc_input_data_t rc_cur;
     rc_input_get_data(&rc_cur);
     ahrs_state_t ahrs_cur;
@@ -365,7 +397,7 @@ int main(void) {
                                         ahrs_cur_ok ? &ahrs_cur : NULL,
                                         alt_cur_ok ? &alt_cur : NULL,
                                         safety_is_armed(),
-                                        0.02f);
+                                        outer_dt);
 
     if (mpu_status == MSG_OK) {
       /* Thread-safe atomic snapshot retrieval (< 100ns) */
@@ -430,76 +462,74 @@ int main(void) {
 
     /*
      * Update MAVLink v2 Telemetry Snapshot for ESP32S (TELEM1 @ 50 Hz):
-     * - Complementary attitude estimation from IMU + Mag (for live Roll/Pitch/Yaw tracking)
-     * - RC Setpoints & Outer-Loop PID target rates (hot-tunable via MAVLink PARAM_SET)
+     * Streams the SAME state the flight controller uses (Mahony AHRS @ 1 kHz,
+     * altitude KF, real RC receiver, controller setpoints, motor outputs, battery),
+     * so the Web UI shows what the drone is actually doing.
      */
     {
-      static float est_roll_rad = 0.0f;
-      static float est_pitch_rad = 0.0f;
-      static float est_yaw_rad = 0.0f;
-      static float prev_alt_m = 0.0f;
-      const float dt = 0.02f;
-
-      if (mpu_status == MSG_OK && health.is_healthy) {
-        float acc_roll = atan2f(imu.accel_m_s2[1], imu.accel_m_s2[2]);
-        float acc_pitch = atan2f(-imu.accel_m_s2[0],
-                                 sqrtf(imu.accel_m_s2[1] * imu.accel_m_s2[1] +
-                                       imu.accel_m_s2[2] * imu.accel_m_s2[2]));
-        est_roll_rad  = 0.98f * (est_roll_rad  + imu.gyro_rad_s[0] * dt) + 0.02f * acc_roll;
-        est_pitch_rad = 0.98f * (est_pitch_rad + imu.gyro_rad_s[1] * dt) + 0.02f * acc_pitch;
-      }
-
-      if (ist_status == MSG_OK && mag_data.healthy) {
-        float mag_yaw = atan2f(-mag_data.mag_gauss[1], mag_data.mag_gauss[0]);
-        est_yaw_rad += imu.gyro_rad_s[2] * dt;
-        float yaw_err = mag_yaw - est_yaw_rad;
-        if (yaw_err > 3.14159265f)  yaw_err -= 6.28318530f;
-        if (yaw_err < -3.14159265f) yaw_err += 6.28318530f;
-        est_yaw_rad += 0.02f * yaw_err;
-      } else if (mpu_status == MSG_OK && health.is_healthy) {
-        est_yaw_rad += imu.gyro_rad_s[2] * dt;
-      }
-      if (est_yaw_rad > 3.14159265f)  est_yaw_rad -= 6.28318530f;
-      if (est_yaw_rad < -3.14159265f) est_yaw_rad += 6.28318530f;
-
-      float tgt_roll = 0.0f, tgt_pitch = 0.0f, tgt_yaw = 0.0f, thr = 0.0f;
-      uint16_t rc_raw[8];
-      mavlink_telem_get_rc_setpoints(&tgt_roll, &tgt_pitch, &tgt_yaw, &thr, rc_raw);
+      flight_controller_status_t fc_st;
+      flight_controller_get_status(&fc_st);
+      battery_data_t batt_t;
+      battery_get_data(&batt_t);
 
       telem_state_t tstate;
       memset(&tstate, 0, sizeof(tstate));
-      tstate.time_boot_ms     = (uint32_t)(hrt_micros64() / 1000ULL);
-      tstate.roll_rad         = est_roll_rad;
-      tstate.pitch_rad        = est_pitch_rad;
-      tstate.yaw_rad          = est_yaw_rad;
-      tstate.rollspeed_rad_s  = imu.gyro_rad_s[0];
-      tstate.pitchspeed_rad_s = imu.gyro_rad_s[1];
-      tstate.yawspeed_rad_s   = imu.gyro_rad_s[2];
+      tstate.time_boot_ms = (uint32_t)(hrt_micros64() / 1000ULL);
 
-      tstate.target_roll_rad  = tgt_roll;
-      tstate.target_pitch_rad = tgt_pitch;
-      tstate.target_yaw_rad   = tgt_yaw;
-      tstate.target_roll_rate  = (tgt_roll  - est_roll_rad)  * param_get(PARAM_MC_ROLL_P);
-      tstate.target_pitch_rate = (tgt_pitch - est_pitch_rad) * param_get(PARAM_MC_PITCH_P);
-      tstate.target_yaw_rate   = (tgt_yaw   - est_yaw_rad)   * param_get(PARAM_MC_YAW_P);
-      tstate.throttle_norm    = thr;
+      if (ahrs_cur_ok) {
+        tstate.roll_rad         = ahrs_cur.euler.roll;
+        tstate.pitch_rad        = ahrs_cur.euler.pitch;
+        tstate.yaw_rad          = ahrs_cur.euler.yaw;
+        tstate.rollspeed_rad_s  = ahrs_cur.rates_body[0];
+        tstate.pitchspeed_rad_s = ahrs_cur.rates_body[1];
+        tstate.yawspeed_rad_s   = ahrs_cur.rates_body[2];
+      }
+
+      tstate.target_roll_rad   = fc_st.target_roll_deg * (3.14159265f / 180.0f);
+      tstate.target_pitch_rad  = fc_st.target_pitch_deg * (3.14159265f / 180.0f);
+      tstate.target_yaw_rad    = fc_st.target_yaw_deg * (3.14159265f / 180.0f);
+      tstate.target_roll_rate  = fc_st.target_rate_sp[0];
+      tstate.target_pitch_rate = fc_st.target_rate_sp[1];
+      tstate.target_yaw_rate   = fc_st.target_rate_sp[2];
+      tstate.throttle_norm     = fc_st.target_thrust;
 
       memcpy(tstate.accel_m_s2, imu.accel_m_s2, sizeof(tstate.accel_m_s2));
       memcpy(tstate.gyro_rad_s, imu.gyro_rad_s, sizeof(tstate.gyro_rad_s));
-      memcpy(tstate.mag_gauss,  mag_data.mag_gauss, sizeof(tstate.mag_gauss));
-      tstate.imu_temp_c       = imu.temp_deg_c;
-      tstate.pressure_hpa     = baro_data.pressure_hpa;
-      tstate.altitude_m       = baro_data.altitude_m;
-      tstate.baro_temp_c      = baro_data.temperature_c;
-      tstate.climb_rate_m_s   = (baro_data.altitude_m - prev_alt_m) / dt;
-      prev_alt_m              = baro_data.altitude_m;
+      if (hmc_status == MSG_OK && hmc_data.healthy) {
+        memcpy(tstate.mag_gauss, hmc_data.mag_gauss, sizeof(tstate.mag_gauss));
+      } else {
+        memcpy(tstate.mag_gauss, mag_data.mag_gauss, sizeof(tstate.mag_gauss));
+      }
+      tstate.imu_temp_c   = imu.temp_deg_c;
+      tstate.pressure_hpa = baro_data.pressure_hpa;
+      tstate.baro_temp_c  = baro_data.temperature_c;
+      if (alt_cur_ok) {
+        tstate.altitude_m     = alt_cur.height_m;
+        tstate.climb_rate_m_s = alt_cur.climb_rate_ms;
+      } else {
+        tstate.altitude_m     = baro_data.altitude_m;
+      }
 
-      memcpy(tstate.rc_chan, rc_raw, sizeof(tstate.rc_chan));
-      tstate.rc_rssi          = 100U;
-      tstate.armed            = mavlink_telem_is_armed();
-      tstate.imu_healthy      = (mpu_status == MSG_OK && health.is_healthy);
-      tstate.baro_healthy     = (baro_status == MSG_OK && baro_data.healthy);
-      tstate.mag_healthy      = (ist_status == MSG_OK && mag_data.healthy);
+      for (int i = 0; i < 8; i++) {
+        tstate.rc_chan[i] = rc_cur.active ? rc_cur.raw_pwm[i] : 0U;
+      }
+      tstate.rc_rssi   = rc_cur.active ? (uint8_t)((rc_cur.rssi > 254U) ? 254U : rc_cur.rssi) : 0U;
+      tstate.rc_active = rc_cur.active;
+
+      tstate.battery_mv         = batt_t.connected ? (uint16_t)(batt_t.voltage_v * 1000.0f) : 0U;
+      tstate.battery_current_ca = batt_t.connected ? (int16_t)(batt_t.current_a * 100.0f) : -1;
+      tstate.battery_remaining  = batt_t.connected ? (int8_t)batt_t.percentage : -1;
+
+      tstate.armed        = safety_is_armed();
+      tstate.in_air       = fc_st.in_air;
+      tstate.flight_mode  = (uint8_t)fc_st.mode;
+      memcpy(tstate.motor_pwm, fc_st.motor_pwm, sizeof(tstate.motor_pwm));
+      tstate.hover_thrust = param_get(PARAM_MPC_THR_HOVER);
+
+      tstate.imu_healthy  = (mpu_status == MSG_OK && health.is_healthy);
+      tstate.baro_healthy = (baro_status == MSG_OK && baro_data.healthy);
+      tstate.mag_healthy  = (ist_status == MSG_OK && mag_data.healthy) ||
+                            (hmc_status == MSG_OK && hmc_data.healthy);
 
       mavlink_telem_update_state(&tstate);
     }

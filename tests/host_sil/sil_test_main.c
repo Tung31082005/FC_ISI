@@ -595,6 +595,152 @@ static void test_gps_no_runaway_regression(void) {
   TEST_PASS("GPS / Position KF Zero-Runaway & Failsafe Damping Regression");
 }
 
+/* =========================================================================
+ * TEST 9: ALT_HOLD Hands-Off Hold with Unknown Hover Throttle + Board Tilt
+ * Reproduces field report: "STABILIZE flies but height is not held and the
+ * pilot must keep correcting throttle". The plant hovers at 62% motor command
+ * (heavier than the 45% default). Pilot flies STABILIZE to ~2 m, then flips to
+ * ALT_HOLD with the throttle stick centred and lets go for 14 s.
+ * ========================================================================= */
+static void test_alt_hold_hover_mismatch(void) {
+  sil_fram_reset();
+  param_mgr_init();
+  mahony_ahrs_init(NULL);
+  altitude_kf_init(NULL);
+  flight_controller_init();
+
+  const float dt = 0.001f;
+  const float g = 9.80665f;
+  const float plant_hover_cmd = 0.62f; /* normalized PWM (above 1000us) needed to hover */
+  float z_ned = 0.0f, vz_ned = 0.0f;
+  float roll_rad = 0.0f, pitch_rad = 0.0f, roll_rate = 0.0f, pitch_rate = 0.0f;
+  bool nan_detected = false;
+  float thrust_acc_prev = 0.0f; /* accelerometer measures specific force (thrust / mass) */
+
+  rc_input_data_t rc;
+  memset(&rc, 0, sizeof(rc));
+  rc.active = true;
+  rc.status = RC_STATUS_OK;
+  rc.mode_switch = RC_SWITCH_LOW; /* STABILIZE */
+  float stick = 0.0f;
+
+  float entry_alt = 0.0f, max_dev = 0.0f;
+  for (int step = 0; step < 20000; step++) {
+    float t = step * dt;
+    sil_advance_time_ms(1);
+    float h = -z_ned;
+
+    if (t < 6.0f) {
+      /* Human pilot model in STABILIZE: chase 2.0 m with throttle stick */
+      if (step % 20 == 0) {
+        stick += (0.04f * (2.0f - h) + 0.08f * (0.0f - (-vz_ned))) * 0.2f;
+        if (stick < 0.0f) stick = 0.0f;
+        if (stick > 1.0f) stick = 1.0f;
+      }
+      rc.throttle = (t < 0.3f) ? 0.0f : stick;
+    } else {
+      rc.mode_switch = RC_SWITCH_MID; /* ALT_HOLD, hands off */
+      rc.throttle = 0.50f;
+      if (entry_alt == 0.0f) entry_alt = h;
+      if (t > 8.0f) {
+        float dev = fabsf(h - entry_alt);
+        if (dev > max_dev) max_dev = dev;
+      }
+    }
+
+    /* On the ground the IMU reads -1 g; in the air it reads the rotor thrust along body -Z */
+    float acc_b[3] = { 0.0f, 0.0f, (z_ned >= 0.0f && thrust_acc_prev < g) ? -g : -thrust_acc_prev };
+    float gyro_b[3] = { roll_rate, pitch_rate, 0.0f };
+
+    mahony_ahrs_update_imu(gyro_b[0], gyro_b[1], gyro_b[2], acc_b[0], acc_b[1], acc_b[2], dt);
+    ahrs_state_t ahrs;
+    mahony_ahrs_get_state(&ahrs);
+    altitude_kf_predict_imu(acc_b[0], acc_b[1], acc_b[2], &ahrs.q, dt);
+    if (step % 20 == 0) {
+      altitude_kf_update_baro(-z_ned, 0.02f, false);
+    }
+    altitude_state_t alt;
+    altitude_kf_get_state(&alt);
+    if (step % 20 == 0) {
+      flight_controller_update_outer_loop(&rc, &ahrs, &alt, true, 0.02f);
+    }
+
+    uint16_t motor_pwm[4] = {900, 900, 900, 900};
+    flight_controller_update_fast_loop(gyro_b, motor_pwm);
+    for (int m = 0; m < 4; m++) {
+      if (motor_pwm[m] < 900 || motor_pwm[m] > 2000) nan_detected = true;
+    }
+
+    float avg_norm = ((motor_pwm[0] + motor_pwm[1] + motor_pwm[2] + motor_pwm[3]) * 0.25f - 1000.0f) / 1000.0f;
+    float thrust_acc = (avg_norm / plant_hover_cmd) * g;
+    thrust_acc_prev = thrust_acc;
+    float roll_torque  = ((float)(motor_pwm[1] + motor_pwm[2]) - (float)(motor_pwm[0] + motor_pwm[3])) * 0.02f;
+    float pitch_torque = ((float)(motor_pwm[0] + motor_pwm[2]) - (float)(motor_pwm[1] + motor_pwm[3])) * 0.02f;
+    roll_rate  += (roll_torque - 2.0f * roll_rate) * dt;
+    pitch_rate += (pitch_torque - 2.0f * pitch_rate) * dt;
+    roll_rad   += roll_rate * dt;
+    pitch_rad  += pitch_rate * dt;
+
+    float az_true = g - thrust_acc * cosf(roll_rad) * cosf(pitch_rad);
+    vz_ned += az_true * dt;
+    z_ned  += vz_ned * dt;
+    if (z_ned > 0.0f) { z_ned = 0.0f; vz_ned = 0.0f; }
+  }
+
+  float final_alt = -z_ned;
+  /* Disarm -> learned hover throttle must be persisted (PX4 MPC_THR_HOVER behaviour) */
+  flight_controller_update_outer_loop(&rc, NULL, NULL, false, 0.02f);
+  printf("    [INFO] ALT_HOLD entry %.2fm -> final %.2fm | max dev %.2fm | learned MPC_THR_HOVER %.3f\n",
+         entry_alt, final_alt, max_dev, param_get(PARAM_MPC_THR_HOVER));
+  TEST_ASSERT(param_get(PARAM_MPC_THR_HOVER) > 0.52f && param_get(PARAM_MPC_THR_HOVER) < 0.66f,
+              "Hover throttle was not learned/saved on disarm");
+  TEST_ASSERT(!nan_detected, "Out-of-range PWM in ALT_HOLD hover-mismatch sim");
+  TEST_ASSERT(entry_alt > 1.0f, "Pilot model failed to climb in STABILIZE");
+  TEST_ASSERT(max_dev < 0.5f, "ALT_HOLD failed to hold height hands-off (>0.5 m deviation)");
+  TEST_PASS("ALT_HOLD Hands-Off Hold with Unknown Hover Throttle (62%)");
+}
+
+/* =========================================================================
+ * TEST 10: FRAM Parameter Table Upgrade Keeps Existing Values
+ * Older firmware stored fewer parameters. Booting the new firmware must keep
+ * the user's tuned PID / calibration values and only default the new entries.
+ * ========================================================================= */
+static uint32_t sil_crc32(const uint8_t *p, size_t len) {
+  uint32_t crc = 0xFFFFFFFFU;
+  for (size_t i = 0; i < len; i++) {
+    crc ^= p[i];
+    for (int j = 0; j < 8; j++) crc = (crc & 1U) ? ((crc >> 1) ^ 0xEDB88320U) : (crc >> 1);
+  }
+  return ~crc;
+}
+
+static void test_param_table_upgrade(void) {
+  sil_fram_reset();
+  param_mgr_init();
+  param_set(PARAM_MC_ROLLRATE_P, 0.321f);
+  param_set(PARAM_FLT_MODE3, 1.0f);
+  param_save_all();
+
+  /* Rewrite the stored table as if written by the previous firmware (fewer entries) */
+  const uint16_t old_count = (uint16_t)PARAM_MPC_THR_HOVER;
+  uint8_t *tbl = &sil_fram_mem[FRAM_ADDR_PARAMS_TABLE];
+  memcpy(&tbl[4], &old_count, 2);
+  size_t body = 8U + (size_t)old_count * 4U;
+  uint32_t crc = sil_crc32(tbl, body);
+  memcpy(&tbl[body], &crc, 4);
+
+  param_set(PARAM_MC_ROLLRATE_P, 0.999f); /* RAM garbage that must be overwritten by FRAM */
+  param_mgr_init();
+  TEST_ASSERT(fabsf(param_get(PARAM_MC_ROLLRATE_P) - 0.321f) < 1e-5f, "Old MC_RR_P lost on upgrade");
+  TEST_ASSERT(fabsf(param_get(PARAM_FLT_MODE3) - 1.0f) < 1e-5f, "Old FLT_MODE3 lost on upgrade");
+  TEST_ASSERT(fabsf(param_get(PARAM_MPC_Z_VEL_P) - 4.0f) < 1e-5f, "New param did not take default");
+
+  /* Upgraded table must now be stored with the full count */
+  param_mgr_init();
+  TEST_ASSERT(fabsf(param_get(PARAM_MC_ROLLRATE_P) - 0.321f) < 1e-5f, "Upgraded table not persisted");
+  TEST_PASS("FRAM Param Table Upgrade (old count -> new count, values preserved)");
+}
+
 int main(void) {
   printf("================================================================\n");
   printf("  PIXHAWK 2.4.8 FIRMWARE HOST-SIL ADVERSARIAL VERIFICATION\n");
@@ -608,6 +754,8 @@ int main(void) {
   test_freeze_and_nan_regression();
   test_compass_drift_regression();
   test_gps_no_runaway_regression();
+  test_alt_hold_hover_mismatch();
+  test_param_table_upgrade();
 
   printf("================================================================\n");
   printf("  SUMMARY: %d PASSED, %d FAILED\n", g_pass, g_fail);
