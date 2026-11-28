@@ -26,7 +26,7 @@ extern "C" {
 /*
  * Default Baud Rates
  */
-#define TELEM1_DEFAULT_BAUD         57600U   /* Standard Radio Telemetry baud rate */
+#define TELEM1_DEFAULT_BAUD         921600U  /* High-speed Telemetry / WiFi Bridge baud rate */
 #define TELEM2_DEFAULT_BAUD         57600U   /* Standard OSD / Companion baud rate */
 
 /*

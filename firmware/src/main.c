@@ -23,6 +23,7 @@
 #include "px4io.h"
 #include "pwm_aux.h"
 #include "telemetry.h"
+#include "mavlink_service.h"
 #include "rc_input.h"
 #include "battery.h"
 #include "gps.h"
@@ -70,6 +71,19 @@ static const char *get_heading_direction(float yaw_deg) {
  * Application entry point.
  * Acts as the master system supervisor and telemetry monitor.
  */
+static THD_WORKING_AREA(waMavlink, 1024);
+static THD_FUNCTION(MavlinkThread, arg) {
+  (void)arg;
+  chRegSetThreadName("mavlink_telem1");
+  systime_t next_wake = chVTGetSystemTimeX();
+  while (true) {
+    next_wake = chTimeAddX(next_wake, TIME_MS2I(20)); /* 50 Hz fixed cadence */
+    uint32_t uptime_ms = (uint32_t)(hrt_micros() / 1000ULL);
+    mavlink_service_poll_50hz(uptime_ms);
+    chThdSleepUntil(next_wake);
+  }
+}
+
 int main(void) {
   /*
    * System initializations.
@@ -289,9 +303,13 @@ int main(void) {
 
   /*
    * Initialize Telemetry Ports (TELEM1 / USART2 & TELEM2 / USART3).
-   * Pure UART serial drivers for Radio Telemetry & Companion Computer.
+   * TELEM1 runs dedicated MAVLink v2 (57600 bps) in MavlinkThread @ NORMALPRIO - 1.
    */
   bool telem_status = telemetry_init();
+  if (telem_status) {
+    mavlink_service_init();
+    chThdCreateStatic(waMavlink, sizeof(waMavlink), NORMALPRIO - 1, MavlinkThread, NULL);
+  }
 
   /*
    * Initialize RC Input subsystem (decodes SBUS/PPM/DSM via PX4IO).
@@ -786,21 +804,12 @@ int main(void) {
                            gps_str);
         }
         if (len > 0) {
-          /* Stream to USB CDC at full 50 Hz rate (USB OTG FS 12 Mbps) */
+          /* Stream ASCII telemetry to USB CDC at full 50 Hz rate (USB OTG FS 12 Mbps).
+           * TELEM1 is dedicated to MAVLink v2 in MavlinkThread.
+           */
           if (SDU1.config != NULL && SDU1.config->usbp != NULL &&
               SDU1.config->usbp->state == USB_ACTIVE) {
             chnWriteTimeout(&SDU1, (const uint8_t *)msg_buf, (size_t)len, TIME_MS2I(10));
-          }
-          /* Stream to wireless Telemetry 1 (3DR/SiK Radio):
-           * Throttle to 10 Hz if at 57600 baud to prevent UART buffer saturation;
-           * or stream 50 Hz if high baudrate >= 921600.
-           */
-          if (telem_status) {
-            static uint8_t telem1_div = 0;
-            if (telemetry_get_baudrate(TELEM_PORT_1) >= 921600 || (++telem1_div >= 5)) {
-              telem1_div = 0;
-              telemetry_write(TELEM_PORT_1, (const uint8_t *)msg_buf, (size_t)len);
-            }
           }
         }
       }

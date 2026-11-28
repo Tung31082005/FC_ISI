@@ -1,11 +1,17 @@
 use crate::state::FlightState;
+use crate::telemetry::mavlink_v2::{
+    apply_mavlink_msg, encode_cli_command_to_mavlink, MavlinkV2Parser,
+};
 use crate::telemetry::parser::TelemetryParser;
 use crossbeam_channel::{Receiver, Sender};
 use std::io::Write;
+use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+pub const WIFI_UDP_PORT_LABEL: &str = "WIFI UDP (:14550)";
 
 /// Serial connection control messages
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,16 +102,21 @@ impl SerialReader {
             // Helper to scan available ports, prioritize Pixhawk, and broadcast to tx_ports
             let scan_and_broadcast = |tx: &Sender<Vec<String>>| -> Vec<String> {
                 let raw_ports = serialport::available_ports().unwrap_or_default();
-                let port_names = prioritize_serial_ports(raw_ports);
+                let mut port_names = prioritize_serial_ports(raw_ports);
+                if !port_names.iter().any(|p| p == WIFI_UDP_PORT_LABEL) {
+                    port_names.push(WIFI_UDP_PORT_LABEL.to_string());
+                }
                 let _ = tx.send(port_names.clone());
                 port_names
             };
 
+            let pick_auto_usb_port = |ports: &[String]| -> Option<String> {
+                ports.iter().find(|p| p.as_str() != WIFI_UDP_PORT_LABEL).cloned()
+            };
+
             // Initial port scan prioritizing Pixhawk USB CDC
             let initial_ports = scan_and_broadcast(&tx_ports);
-            if !initial_ports.is_empty() {
-                target_port = initial_ports.first().cloned();
-            }
+            target_port = pick_auto_usb_port(&initial_ports);
 
             // Initial disconnected state broadcast
             state.connected = false;
@@ -119,7 +130,7 @@ impl SerialReader {
                             log::info!("Connecting via control: {} @ {}", port, baud_rate);
                             if port == "AUTO" {
                                 let available = scan_and_broadcast(&tx_ports);
-                                target_port = available.first().cloned();
+                                target_port = pick_auto_usb_port(&available);
                             } else {
                                 target_port = Some(port);
                             }
@@ -138,7 +149,7 @@ impl SerialReader {
                     }
                 }
 
-                // If not manually disconnected and no target port, scan and auto-select Pixhawk
+                // If not manually disconnected and no target port, scan and auto-select Pixhawk USB
                 if !manual_disconnect && target_port.is_none() {
                     let available = scan_and_broadcast(&tx_ports);
                     // If we previously had a successful port and it still exists, re-target it
@@ -146,15 +157,129 @@ impl SerialReader {
                         if available.contains(prev) {
                             target_port = Some(prev.clone());
                         } else {
-                            target_port = available.first().cloned();
+                            target_port = pick_auto_usb_port(&available);
                         }
-                    } else if !available.is_empty() {
-                        target_port = available.first().cloned();
+                    } else {
+                        target_port = pick_auto_usb_port(&available);
                     }
                 }
 
                 // 2. Attempt connection if a target port is selected
                 if let (false, Some(port_name)) = (manual_disconnect, target_port.clone()) {
+                    if port_name == WIFI_UDP_PORT_LABEL {
+                        log::info!("Opening WiFi MAVLink v2 UDP listener on 0.0.0.0:14550");
+                        match UdpSocket::bind("0.0.0.0:14550") {
+                            Ok(socket) => {
+                                let _ = socket.set_read_timeout(Some(Duration::from_millis(50)));
+                                state.connected = true;
+                                state.port_name = port_name.clone();
+                                state.baud_rate = 921600;
+                                state.imu_rate_hz = 0;
+                                last_successful_port = Some(port_name.clone());
+                                let _ = tx_state.send(state.clone());
+                                let _ = tx_cli.send("[WIFI] Listening MAVLink v2 UDP on :14550 (ESP32 AP 192.168.4.1:14550)".to_string());
+
+                                let mut peer_addr: SocketAddr = "192.168.4.1:14550".parse().unwrap();
+                                let mut mav_parser = MavlinkV2Parser::new();
+                                let mut tx_seq: u8 = 0;
+                                let mut udp_buf = [0u8; 2048];
+                                let mut att_packets: u32 = 0;
+                                let mut rate_timer = Instant::now();
+                                let mut bcast_timer = Instant::now();
+
+                                while running.load(Ordering::Relaxed) {
+                                    let mut should_break = false;
+                                    while let Ok(ctrl) = rx_ctrl.try_recv() {
+                                        match ctrl {
+                                            SerialControl::Disconnect => {
+                                                manual_disconnect = true;
+                                                target_port = None;
+                                                should_break = true;
+                                            }
+                                            SerialControl::Connect { port, baud_rate } => {
+                                                if port != port_name {
+                                                    if port == "AUTO" {
+                                                        let available = scan_and_broadcast(&tx_ports);
+                                                        target_port = pick_auto_usb_port(&available);
+                                                    } else {
+                                                        target_port = Some(port);
+                                                    }
+                                                    current_baud = baud_rate;
+                                                    manual_disconnect = false;
+                                                    should_break = true;
+                                                }
+                                            }
+                                            SerialControl::Rescan => {
+                                                let _ = scan_and_broadcast(&tx_ports);
+                                            }
+                                        }
+                                    }
+                                    if should_break {
+                                        break;
+                                    }
+
+                                    while let Ok(cmd_str) = rx_cmd.try_recv() {
+                                        let cmd_trim = cmd_str.trim();
+                                        if let Some(pkt) = encode_cli_command_to_mavlink(cmd_trim, &mut tx_seq) {
+                                            let _ = socket.send_to(&pkt, peer_addr);
+                                        } else if !cmd_trim.eq_ignore_ascii_case("act_list") {
+                                            let _ = tx_cli.send(format!(
+                                                "[WIFI] Unsupported over MAVLink UDP: '{}' (supported: param_list, param_set, arm, disarm)",
+                                                cmd_trim
+                                            ));
+                                        }
+                                    }
+
+                                    let mut state_dirty = false;
+                                    match socket.recv_from(&mut udp_buf) {
+                                        Ok((n, src_addr)) => {
+                                            peer_addr = src_addr;
+                                            for &b in &udp_buf[..n] {
+                                                if let Some(msg) = mav_parser.parse_char(b) {
+                                                    apply_mavlink_msg(&msg, &mut state, &tx_cli, &mut att_packets);
+                                                    state_dirty = true;
+                                                }
+                                            }
+                                        }
+                                        Err(ref e)
+                                            if e.kind() == std::io::ErrorKind::WouldBlock
+                                                || e.kind() == std::io::ErrorKind::TimedOut => {}
+                                        Err(e) => {
+                                            log::warn!("UDP recv error: {}", e);
+                                            break;
+                                        }
+                                    }
+
+                                    let elapsed = rate_timer.elapsed();
+                                    if elapsed >= Duration::from_secs(1) {
+                                        let secs = elapsed.as_secs_f32().max(0.1);
+                                        state.imu_rate_hz = ((att_packets as f32) / secs).round() as u32;
+                                        att_packets = 0;
+                                        rate_timer = Instant::now();
+                                        state_dirty = true;
+                                    }
+
+                                    if state_dirty || bcast_timer.elapsed() >= Duration::from_millis(200) {
+                                        let _ = tx_state.send(state.clone());
+                                        bcast_timer = Instant::now();
+                                    }
+                                }
+
+                                state.connected = false;
+                                state.imu_rate_hz = 0;
+                                let _ = tx_state.send(state.clone());
+                                continue;
+                            }
+                            Err(e) => {
+                                log::warn!("Failed to bind UDP 0.0.0.0:14550: {}", e);
+                                state.connected = false;
+                                let _ = tx_state.send(state.clone());
+                            }
+                        }
+                        thread::sleep(Duration::from_millis(500));
+                        continue;
+                    }
+
                     log::info!("Attempting connection to {} @ {} baud", port_name, current_baud);
                     state.port_name = port_name.clone();
                     state.baud_rate = current_baud;
