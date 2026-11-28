@@ -180,6 +180,9 @@ bool param_mgr_init(void) {
     set_default_params();
     set_default_actuator();
 
+    /* Mark healthy before persisting initial factory defaults */
+    param_healthy = true;
+
     /* Write everything to FRAM */
     param_healthy = true;
     fram_write(FRAM_ADDR_SYS_HEADER, &cached_header, sizeof(cached_header));
