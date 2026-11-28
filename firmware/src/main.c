@@ -19,6 +19,7 @@
 #include "param_mgr.h"
 #include "logger.h"
 #include "cli.h"
+#include "mavlink_telem.h"
 #include "hrt.h"
 
 /*
@@ -194,6 +195,13 @@ int main(void) {
   cli_init();
 
   /*
+   * Initialize MAVLink v2 Telemetry & PID Hot-Tuning over TELEM1 (USART2 @ 115200)
+   * for bidirectional communication with ESP32S DroneBridge.
+   */
+  mavlink_telem_init();
+  mavlink_telem_start_thread();
+
+  /*
    * Main Supervisor & Telemetry Loop (50 Hz / 20ms):
    * - At 50 Hz: Retrieves atomic snapshots from sensors and pushes 60-byte packets to Blackbox Logger.
    * - At 10 Hz (divided by 5): Streams human-readable telemetry over USB CDC.
@@ -245,6 +253,76 @@ int main(void) {
     /* Read ST L3GD20 / L3GD20H Auxiliary Gyroscope on SPI1 if populated */
     if (l3g_status == MSG_OK) {
       l3gd20_read(&l3g_data);
+    }
+
+    /*
+     * Update MAVLink v2 Telemetry Snapshot for ESP32S (TELEM1 @ 50 Hz):
+     * - Complementary attitude estimation from IMU + Mag (for live Roll/Pitch/Yaw tracking)
+     * - RC Setpoints & Outer-Loop PID target rates (hot-tunable via MAVLink PARAM_SET)
+     */
+    {
+      static float est_roll_rad = 0.0f;
+      static float est_pitch_rad = 0.0f;
+      static float est_yaw_rad = 0.0f;
+      static float prev_alt_m = 0.0f;
+      const float dt = 0.02f;
+
+      if (mpu_status == MSG_OK && health.is_healthy) {
+        float acc_roll = atan2f(imu.accel_m_s2[1], imu.accel_m_s2[2]);
+        float acc_pitch = atan2f(-imu.accel_m_s2[0],
+                                 sqrtf(imu.accel_m_s2[1] * imu.accel_m_s2[1] +
+                                       imu.accel_m_s2[2] * imu.accel_m_s2[2]));
+        est_roll_rad  = 0.98f * (est_roll_rad  + imu.gyro_rad_s[0] * dt) + 0.02f * acc_roll;
+        est_pitch_rad = 0.98f * (est_pitch_rad + imu.gyro_rad_s[1] * dt) + 0.02f * acc_pitch;
+      }
+
+      if (ist_status == MSG_OK && mag_data.healthy) {
+        float mag_yaw = atan2f(-mag_data.mag_gauss[1], mag_data.mag_gauss[0]);
+        est_yaw_rad = 0.98f * (est_yaw_rad + imu.gyro_rad_s[2] * dt) + 0.02f * mag_yaw;
+      } else if (mpu_status == MSG_OK && health.is_healthy) {
+        est_yaw_rad += imu.gyro_rad_s[2] * dt;
+      }
+
+      float tgt_roll = 0.0f, tgt_pitch = 0.0f, tgt_yaw = 0.0f, thr = 0.0f;
+      uint16_t rc_raw[8];
+      mavlink_telem_get_rc_setpoints(&tgt_roll, &tgt_pitch, &tgt_yaw, &thr, rc_raw);
+
+      telem_state_t tstate;
+      memset(&tstate, 0, sizeof(tstate));
+      tstate.time_boot_ms     = (uint32_t)(hrt_micros64() / 1000ULL);
+      tstate.roll_rad         = est_roll_rad;
+      tstate.pitch_rad        = est_pitch_rad;
+      tstate.yaw_rad          = est_yaw_rad;
+      tstate.rollspeed_rad_s  = imu.gyro_rad_s[0];
+      tstate.pitchspeed_rad_s = imu.gyro_rad_s[1];
+      tstate.yawspeed_rad_s   = imu.gyro_rad_s[2];
+
+      tstate.target_roll_rad  = tgt_roll;
+      tstate.target_pitch_rad = tgt_pitch;
+      tstate.target_yaw_rad   = tgt_yaw;
+      tstate.target_roll_rate  = (tgt_roll  - est_roll_rad)  * param_get(PARAM_MC_ROLL_P);
+      tstate.target_pitch_rate = (tgt_pitch - est_pitch_rad) * param_get(PARAM_MC_PITCH_P);
+      tstate.target_yaw_rate   = (tgt_yaw   - est_yaw_rad)   * param_get(PARAM_MC_YAW_P);
+      tstate.throttle_norm    = thr;
+
+      memcpy(tstate.accel_m_s2, imu.accel_m_s2, sizeof(tstate.accel_m_s2));
+      memcpy(tstate.gyro_rad_s, imu.gyro_rad_s, sizeof(tstate.gyro_rad_s));
+      memcpy(tstate.mag_gauss,  mag_data.mag_gauss, sizeof(tstate.mag_gauss));
+      tstate.imu_temp_c       = imu.temp_deg_c;
+      tstate.pressure_hpa     = baro_data.pressure_hpa;
+      tstate.altitude_m       = baro_data.altitude_m;
+      tstate.baro_temp_c      = baro_data.temperature_c;
+      tstate.climb_rate_m_s   = (baro_data.altitude_m - prev_alt_m) / dt;
+      prev_alt_m              = baro_data.altitude_m;
+
+      memcpy(tstate.rc_chan, rc_raw, sizeof(tstate.rc_chan));
+      tstate.rc_rssi          = 100U;
+      tstate.armed            = mavlink_telem_is_armed();
+      tstate.imu_healthy      = (mpu_status == MSG_OK && health.is_healthy);
+      tstate.baro_healthy     = (baro_status == MSG_OK && baro_data.healthy);
+      tstate.mag_healthy      = (ist_status == MSG_OK && mag_data.healthy);
+
+      mavlink_telem_update_state(&tstate);
     }
 
     /*

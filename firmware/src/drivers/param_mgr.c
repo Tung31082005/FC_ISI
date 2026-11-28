@@ -120,12 +120,14 @@ bool param_mgr_init(void) {
     set_default_calib();
     set_default_params();
 
+    /* Mark healthy before persisting initial factory defaults */
+    param_healthy = true;
+
     /* Write everything to FRAM */
     fram_write(FRAM_ADDR_SYS_HEADER, &cached_header, sizeof(cached_header));
     param_save_calib(&cached_calib);
     param_save_all();
 
-    param_healthy = true;
     return true;
   }
 

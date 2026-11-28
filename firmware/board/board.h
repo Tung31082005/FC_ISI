@@ -238,21 +238,29 @@
 /*
  * GPIOD setup:
  * PD2  - SDIO_CMD       (Alternate 12, Pull-up)
+ * PD5  - USART2_TX      (Alternate 7, Pull-up, TELEM1 TX)
+ * PD6  - USART2_RX      (Alternate 7, Pull-up, TELEM1 RX)
  * PD7  - MS5611 BARO CS (Output Push-Pull, starts HIGH / De-asserted)
  * PD10 - FM25V FRAM CS  (Output Push-Pull, starts HIGH / De-asserted)
  * PD15 - MPU-6000 DRDY  (Input Pull-down)
  */
 #define VAL_GPIOD_MODER             (PIN_MODE_ALTERNATE(2) | \
+                                     PIN_MODE_ALTERNATE(5) | \
+                                     PIN_MODE_ALTERNATE(6) | \
                                      PIN_MODE_OUTPUT(7) | \
                                      PIN_MODE_OUTPUT(10) | \
                                      PIN_MODE_INPUT(15))
 #define VAL_GPIOD_OTYPER            0x00000000
 #define VAL_GPIOD_OSPEEDR           0xFFFFFFFF
 #define VAL_GPIOD_PUPDR             (PIN_PUPDR_PULLUP(2) | \
+                                     PIN_PUPDR_PULLUP(5) | \
+                                     PIN_PUPDR_PULLUP(6) | \
                                      PIN_PUPDR_PULLDOWN(15))
 #define VAL_GPIOD_ODR               (PIN_ODR_HIGH(7) | \
                                      PIN_ODR_HIGH(10))
-#define VAL_GPIOD_AFRL              (PIN_AFIO_AF(2, 12))
+#define VAL_GPIOD_AFRL              (PIN_AFIO_AF(2, 12) | \
+                                     PIN_AFIO_AF(5, 7) | \
+                                     PIN_AFIO_AF(6, 7))
 #define VAL_GPIOD_AFRH              0x00000000
 
 /*
