@@ -178,7 +178,7 @@
 
 - [x] **Nhánh `dev/thinh` (từ `base_dev` @ `f238eb4`): Lưu tham số MAVLink, đồng bộ baud, ALT_HOLD, tab TUN** - Chi tiết: [MAVLINK_PARAM_PERSISTENCE_AND_LINK.md](docs/MAVLINK_PARAM_PERSISTENCE_AND_LINK.md):
   - [x] **PARAM_SET bền vững:** RAM ngay lập tức, áp hiệu lực trong luồng main qua `mavlink_service_take_param_changes()` → `cli_apply_param()`, ghi FRAM trễ 500 ms gộp nhiều lệnh; `MAV_CMD_PREFLIGHT_STORAGE` 0=đọc lại (`param_reload()`), 1=ghi, 2=mặc định (0/2 bị DENIED khi ARMED).
-  - [x] **Baud TELEM1 một nguồn duy nhất:** `shared/telem1_link.h` (`TELEM1_LINK_BAUD = 115200`) dùng chung cho firmware, `esp32_mavlink_wifi`, `esp32_diag`; ESP32 WiFi auto-baud khóa theo CRC MAVLink hợp lệ; `send_pkt()` không bao giờ gửi frame cụt (`tx_dropped`).
+  - [x] **Baud TELEM1 một nguồn duy nhất:** `shared/telem1_link.h` (`TELEM1_LINK_BAUD = 921600`, ESP32 RX buffer 4 KB) dùng chung cho firmware, `esp32_mavlink_wifi`, `esp32_diag`; ESP32 WiFi auto-baud khóa theo CRC MAVLink hợp lệ; `send_pkt()` không bao giờ gửi frame cụt (`tx_dropped`).
   - [x] **ALT_HOLD (port từ `fix/althold-telemetry`):** tích phân 6 m/s², gain PX4 `MPC_Z_*`, học `MPC_THR_HOVER`, đường cong ga, trim `SENS_BOARD_X/Y_OFF` + CLI `cal_level`, dt vòng ngoài đo thực, nâng cấp bảng FRAM giữ giá trị cũ.
   - [x] **GCS tab `TUN`:** đồ thị thời gian thực Roll/Pitch/Yaw (setpoint vs đáp ứng), p/q/r, motor M1-M4 (egui_plot), thanh chỉnh PID theo trục (Roll/Pitch/Yaw/Altitude) gửi `param_set` + `param_save`; dữ liệu từ USB `CTL:[...]` hoặc MAVLink `ATTITUDE_TARGET`/`SERVO_OUTPUT_RAW`.
   - [x] **Kiểm định:** build ARM sạch (170,760 B Flash), Host-SIL **11/11**, `cargo test` **25/25**, test auto-baud ESP32 (host stub) PASS.

@@ -316,7 +316,7 @@ static const char INDEX_HTML[] PROGMEM = R"rawliteral(
       <div><label>MAVLink UDP Port</label><input name="port" id="port" type="number" min="1024" max="65535" required></div>
       <div><label>TELEM1 Baudrate</label>
         <select name="baud" id="baud">
-          <option value="0">AUTO (khuyến nghị, mặc định 115200)</option>
+          <option value="0">AUTO (khuyến nghị, mặc định 921600)</option>
           <option value="57600">57600 (cố định)</option>
           <option value="115200">115200 (cố định)</option>
           <option value="921600">921600 (cố định)</option>
@@ -440,7 +440,7 @@ void setup() {
   Serial.begin(115200);
   load_config();
 
-  Serial2.setRxBufferSize(2048);   /* must precede begin(); absorbs WiFi/web latency */
+  Serial2.setRxBufferSize(4096);   /* must precede begin(); ~44 ms of 921600 data absorbs WiFi/web latency */
   link_baud = cfg.baudrate ? cfg.baudrate : TELEM1_LINK_BAUD;
   Serial2.begin(link_baud, SERIAL_8N1, cfg.rx_pin, cfg.tx_pin);
   baud_try_start_ms = millis();

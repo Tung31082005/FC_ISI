@@ -80,7 +80,7 @@ Test chạy **code C thật** của `mavlink_service.c`, `mavlink_v2.c` và `par
 `shared/telem1_link.h`:
 
 ```c
-#define TELEM1_LINK_BAUD  115200UL
+#define TELEM1_LINK_BAUD  921600UL
 ```
 
 Các nơi dùng hằng số này:
@@ -89,26 +89,25 @@ Các nơi dùng hằng số này:
 
 Muốn đổi tốc độ thì **chỉ sửa một chỗ**, rồi build lại cả firmware lẫn ESP32.
 
-### 2.3. Vì sao 115200 an toàn hơn 921600
+### 2.3. Tốc độ chuẩn 921600 và điều kiện để chạy an toàn
 
-- **Băng thông đủ dùng:** dịch vụ MAVLink cần khoảng 5 kB/s, cộng thêm 3.7 kB/s lúc gửi danh sách tham số. Tổng khoảng 75% của 11.5 kB/s.
-- **Sai số clock của STM32** (USART2, APB1 = 42 MHz):
-  - 115200 → USARTDIV 22.8125 → **−0.11%**
-  - 921600 → USARTDIV 2.875 → **−0.93%**
-- **Hàng đợi phần cứng của ESP32** chỉ 128 byte:
-  - Ở 921600 đầy sau khoảng 1.4 ms; ngắt WiFi kéo dài hơn thế là mất byte.
-  - Ở 115200 mất khoảng 11 ms mới đầy.
-- **Dây nối:** dây cắm DF13/JST dài chịu được tốc độ thấp tốt hơn nhiều.
+Nhóm chọn **921600**, cũng là tốc độ chuẩn cho bridge WiFi của ArduPilot/PX4.
+
+- **Băng thông:** dịch vụ MAVLink cần khoảng 5 kB/s, cộng thêm 3.7 kB/s lúc gửi danh sách tham số. Tổng **dưới 10%** của 92 kB/s, dư rất nhiều.
+- **Sai số clock của STM32** (USART2, APB1 = 42 MHz): 921600 → USARTDIV 2.875 → 913043 bps, lệch **−0.93%**. Vẫn dưới ngưỡng 2% mà UART chịu được. ESP32 tạo 921600 gần như chính xác.
+- **Hàng đợi phần cứng của ESP32** chỉ 128 byte, ở 921600 đầy sau khoảng 1.4 ms. Vì vậy cả hai chương trình ESP32 dùng **bộ đệm vòng 4 KB** (`Serial2.setRxBufferSize(4096)`, khoảng 44 ms dữ liệu): ngắt WiFi hoặc web có trễ cũng không mất byte.
+- **Dây nối:** giữ dây TELEM1 ↔ ESP32 **ngắn (dưới 20 cm)**, xoắn chung với GND.
+- **Nếu lỗi CRC tăng đều** (dây dài, nhiễu motor): đổi `TELEM1_LINK_BAUD` thành `115200UL` trong `shared/telem1_link.h` rồi build lại cả firmware lẫn ESP32. 115200 vẫn đủ băng thông, dùng khoảng 75%.
 
 ### 2.4. Lưới an toàn: auto-baud dựa trên CRC (ESP32 WiFi bridge)
 
 - Mặc định web để **AUTO** (khóa NVS mới là `baud2`, giá trị 0 nghĩa là AUTO; giá trị 921600 cũ trong NVS bị bỏ qua).
 - ESP32 bắt đầu ở `TELEM1_LINK_BAUD`.
-- Nếu sau 2.5 s chưa có **gói MAVLink nào đúng CRC**, ESP32 thử lần lượt `{115200, 921600, 57600, 230400}`.
+- Nếu sau 2.5 s chưa có **gói MAVLink nào đúng CRC**, ESP32 thử lần lượt `{921600, 115200, 57600, 230400}`.
 - Có gói đúng CRC thì **khóa** tốc độ đó. Nếu mất link quá 5 s (ví dụ FC vừa nạp firmware khác tốc độ) thì dò lại từ đầu.
 - Khóa dựa trên **CRC hợp lệ**, không dựa trên "có byte đến". Sai baud vẫn sinh ra byte, nhưng gần như không thể ra đúng CRC X.25.
-- Web hiển thị "TELEM1 Baud: 115200 (auto, khóa)".
-- Đã test giả lập: FC ở 115200 khóa ngay; FC ở 921600 hoặc 57600 khóa sau khoảng 2.5 s.
+- Web hiển thị "TELEM1 Baud: 921600 (auto, khóa)".
+- Đã test giả lập: FC ở 921600 khóa ngay; FC ở 115200 hoặc 57600 (ví dụ firmware cũ hoặc đã đổi bằng `telem_baud`) khóa sau khoảng 2.5–5 s.
 
 ### 2.5. Chống gói bị cắt cụt
 

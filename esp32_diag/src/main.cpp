@@ -204,6 +204,7 @@ static void parse_byte(uint8_t b) {
 
 void setup() {
   Serial.begin(115200);
+  Serial2.setRxBufferSize(4096);   /* 921600 link: avoid UART FIFO overflow */
   Serial2.begin(TELEM_BAUD, SERIAL_8N1, TELEM_RX_PIN, TELEM_TX_PIN);
   delay(500);
   Serial.println("============================================================");

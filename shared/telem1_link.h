@@ -8,16 +8,17 @@
  *   - esp32_diag/src/main.cpp             (ESP32 USB diagnostic bridge, UART2)
  * Change the speed HERE only; both sides are rebuilt with the same value.
  *
- * Why 115200 (not 921600):
+ * Speed: 921600 (team standard, same as ArduPilot/PX4 for WiFi telemetry bridges).
  *   - Bandwidth: the MAVLink service needs ~5 kB/s (+3.7 kB/s while streaming
- *     the parameter list) -> ~75 % of 115200 (11.5 kB/s) worst case.
+ *     the parameter list) -> < 10 % of 921600 (92 kB/s); plenty of headroom.
  *   - Clock error: STM32F427 USART2 on APB1 = 42 MHz, OVER8 = 0:
+ *       921600 -> USARTDIV 2.875 -> 913043 bps (-0.93 %)  (< 2 % limit, OK)
  *       115200 -> USARTDIV 22.8125 -> 115068 bps (-0.11 %)
- *       921600 -> USARTDIV  2.875  -> 913043 bps (-0.93 %)
- *   - Margin: the ESP32 UART HW FIFO is 128 bytes. At 921600 it fills in
- *     ~1.4 ms, so a WiFi interrupt burst can overflow it and lose bytes;
- *     at 115200 it takes ~11 ms. Jumper wires / DF13 leads also tolerate the
- *     lower edge rate much better.
+ *   - Hardware rules at 921600:
+ *       * keep TELEM1 <-> ESP32 wires short (< 20 cm), twisted with GND;
+ *       * the ESP32 bridge uses a 4 KB UART RX ring buffer so WiFi/web
+ *         interrupts cannot overflow the 128-byte UART FIFO for long;
+ *       * if CRC errors grow on long leads, set 115200 here and rebuild both sides.
  *
  * Safety net: the ESP32 bridge auto-detects the baud from valid MAVLink CRCs
  * (TELEM1_LINK_BAUD first, then the fallbacks) so a firmware changed at runtime
@@ -27,10 +28,10 @@
 #ifndef TELEM1_LINK_H
 #define TELEM1_LINK_H
 
-#define TELEM1_LINK_BAUD            115200UL
+#define TELEM1_LINK_BAUD            921600UL
 
 /* Candidates tried by the ESP32 auto-baud (first = TELEM1_LINK_BAUD) */
-#define TELEM1_LINK_BAUD_CANDIDATES { TELEM1_LINK_BAUD, 921600UL, 57600UL, 230400UL }
+#define TELEM1_LINK_BAUD_CANDIDATES { TELEM1_LINK_BAUD, 115200UL, 57600UL, 230400UL }
 #define TELEM1_LINK_BAUD_NUM        4
 
 /* ESP32 UART2 default pins (Pixhawk TELEM1: pin2 TX -> RX pin, pin3 RX <- TX pin, pin6 GND) */

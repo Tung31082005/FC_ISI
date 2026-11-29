@@ -34,14 +34,15 @@
 
 | | Trước | Sau |
 |---|---|---|
-| Firmware | 921600 | `TELEM1_LINK_BAUD` = **115200** |
-| `esp32_mavlink_wifi` | 921600 (NVS) | **AUTO**: bắt đầu ở 115200, chỉ khóa tốc độ khi nhận gói MAVLink **đúng CRC** |
-| `esp32_diag` | 57600, **không bao giờ khớp** | `TELEM1_LINK_BAUD` |
+| Firmware | 921600 (hằng số cứng) | `TELEM1_LINK_BAUD` = **921600** (một nguồn duy nhất) |
+| `esp32_mavlink_wifi` | 921600 (NVS) | **AUTO**: bắt đầu ở 921600, chỉ khóa tốc độ khi nhận gói MAVLink **đúng CRC** |
+| `esp32_diag` | 57600, **không bao giờ khớp** | `TELEM1_LINK_BAUD` (921600) |
 
 - Nguồn duy nhất của tốc độ là **`shared/telem1_link.h`**.
 - Firmware đọc file này qua `firmware/Makefile` (`UINCDIR = ../shared`).
 - Hai project ESP32 đọc qua `platformio.ini` (`-I${PROJECT_DIR}/../shared`).
-- Lý do chọn 115200: xem tài liệu kỹ thuật, mục 2.3.
+- Tốc độ chuẩn **921600**, ESP32 dùng bộ đệm 4 KB. Điều kiện an toàn và phương án lùi về 115200: xem tài liệu kỹ thuật, mục 2.3.
+- Giữ dây TELEM1 ↔ ESP32 **ngắn (dưới 20 cm)**.
 
 ### 1.3. ALT_HOLD không giữ độ cao, drone trôi
 Port phần điều khiển bay từ nhánh `fix/althold-telemetry`:
@@ -169,7 +170,7 @@ Các test mới trong Host-SIL:
 ### 4.1. Firmware & tham số (USB)
 1. Nạp firmware, mở GCS, kết nối USB (port AUTO).
 2. Tab **CLI**, gõ `param_list`. Phải thấy 53 tham số, gồm các ID 44–52, và giá trị PID cũ **không bị reset**.
-3. Gõ `telem_info`. TELEM1 phải là **115200**.
+3. Gõ `telem_info`. TELEM1 phải là **921600**.
 
 ### 4.2. Link TELEM1 ↔ ESP32
 1. Nạp `esp32_diag`, đấu dây theo mục 2.4, mở Serial Monitor.
@@ -177,8 +178,8 @@ Các test mới trong Host-SIL:
    - Không có byte nào: đấu dây sai (TX/RX phải chéo nhau) hoặc thiếu GND.
    - Có byte nhưng toàn lỗi CRC: sai baud; kiểm tra firmware có đúng bản mới không.
 2. Nạp `esp32_mavlink_wifi`, nối máy tính vào WiFi `Pixhawk_MAVLink`, mở `http://192.168.4.1`.
-   - **Đạt:** "TELEM1 Baud: 115200 (auto, khóa)", MAVLink RX khoảng 100+ pkt/s, CRC Errors gần như đứng yên.
-   - Thử đổi tốc độ firmware bằng `telem_baud 1 921600` (CLI USB). Trong vòng khoảng 10 s web phải tự chuyển sang 921600 và khóa. Đổi lại bằng `telem_baud 1 115200`.
+   - **Đạt:** "TELEM1 Baud: 921600 (auto, khóa)", MAVLink RX khoảng 100+ pkt/s, CRC Errors gần như đứng yên.
+   - Thử đổi tốc độ firmware bằng `telem_baud 1 115200` (CLI USB). Trong vòng khoảng 10 s web phải tự chuyển sang 115200 và khóa. Đổi lại bằng `telem_baud 1 921600`.
 
 ### 4.3. PARAM_SET qua WiFi được lưu thật
 1. GCS chọn port **WIFI UDP (:14550)** và bấm CONNECT.
