@@ -1,6 +1,6 @@
 use crate::state::FlightState;
 use crate::telemetry::mavlink_v2::{
-    apply_mavlink_msg, encode_cli_command_to_mavlink, MavlinkV2Parser,
+    apply_mavlink_msg, encode_cli_command_to_mavlink, encode_heartbeat, MavlinkV2Parser,
 };
 use crate::telemetry::parser::TelemetryParser;
 use crossbeam_channel::{Receiver, Sender};
@@ -21,6 +21,28 @@ pub enum SerialControl {
     Rescan,
 }
 
+/// Returns true if the serial port belongs to a Pixhawk / PX4 / STM32 Virtual COM device.
+pub fn is_pixhawk_port(p: &serialport::SerialPortInfo) -> bool {
+    if let serialport::SerialPortType::UsbPort(usb) = &p.port_type {
+        if usb.vid == 0x26AC || usb.vid == 0x0483 {
+            return true;
+        }
+        if let Some(ref prod) = usb.product {
+            let l = prod.to_lowercase();
+            if l.contains("pixhawk")
+                || l.contains("px4")
+                || l.contains("fmu")
+                || l.contains("stm32 virtual com")
+                || l.contains("stmicroelectronics")
+            {
+                return true;
+            }
+        }
+    }
+    let name_lower = p.port_name.to_lowercase();
+    name_lower.contains("stm32") || name_lower.contains("pixhawk")
+}
+
 /// Helper function to intelligently prioritize Pixhawk / USB serial ports over legacy motherboard headers
 pub fn prioritize_serial_ports(ports: Vec<serialport::SerialPortInfo>) -> Vec<String> {
     // Only auto-detect real USB serial/CDC adapters (excludes Windows Bluetooth/legacy COM ports)
@@ -29,27 +51,8 @@ pub fn prioritize_serial_ports(ports: Vec<serialport::SerialPortInfo>) -> Vec<St
         .filter(|p| matches!(p.port_type, serialport::SerialPortType::UsbPort(_)))
         .collect();
     candidates.sort_by(|a, b| {
-        let is_pixhawk = |p: &serialport::SerialPortInfo| -> bool {
-            if let serialport::SerialPortType::UsbPort(usb) = &p.port_type {
-                if usb.vid == 0x26AC || (usb.vid == 0x0483 && usb.pid == 0x5740) {
-                    return true;
-                }
-                if let Some(ref prod) = usb.product {
-                    let l = prod.to_lowercase();
-                    if l.contains("pixhawk") || l.contains("px4") || l.contains("fmu") || l.contains("stm32 virtual com") || l.contains("stmicroelectronics") {
-                        return true;
-                    }
-                }
-                if usb.vid == 0x0483 {
-                    return true;
-                }
-            }
-            let name_lower = p.port_name.to_lowercase();
-            name_lower.contains("stm32") || name_lower.contains("pixhawk")
-        };
-
-        let a_is_pixhawk = is_pixhawk(a);
-        let b_is_pixhawk = is_pixhawk(b);
+        let a_is_pixhawk = is_pixhawk_port(a);
+        let b_is_pixhawk = is_pixhawk_port(b);
 
         let a_is_usb = matches!(&a.port_type, serialport::SerialPortType::UsbPort(_));
         let b_is_usb = matches!(&b.port_type, serialport::SerialPortType::UsbPort(_));
@@ -95,7 +98,7 @@ impl SerialReader {
         thread::spawn(move || {
             let mut state = FlightState::default();
             let mut current_baud: u32 = 57600;
-            let mut target_port: Option<String> = None;
+            let mut target_port: Option<String>;
             let mut last_successful_port: Option<String> = None;
             let mut manual_disconnect = false;
 
@@ -111,7 +114,14 @@ impl SerialReader {
             };
 
             let pick_auto_usb_port = |ports: &[String]| -> Option<String> {
-                ports.iter().find(|p| p.as_str() != WIFI_UDP_PORT_LABEL).cloned()
+                let raw = serialport::available_ports().unwrap_or_default();
+                let mut pixhawk_names: Vec<String> = raw
+                    .into_iter()
+                    .filter(|p| is_pixhawk_port(p))
+                    .map(|p| p.port_name)
+                    .collect();
+                pixhawk_names.retain(|name| ports.contains(name));
+                pixhawk_names.into_iter().next()
             };
 
             // Initial port scan prioritizing Pixhawk USB CDC
@@ -186,6 +196,7 @@ impl SerialReader {
                                 let mut att_packets: u32 = 0;
                                 let mut rate_timer = Instant::now();
                                 let mut bcast_timer = Instant::now();
+                                let mut hb_timer = Instant::now() - Duration::from_secs(2);
 
                                 while running.load(Ordering::Relaxed) {
                                     let mut should_break = false;
@@ -228,6 +239,12 @@ impl SerialReader {
                                                 cmd_trim
                                             ));
                                         }
+                                    }
+
+                                    if hb_timer.elapsed() >= Duration::from_secs(1) {
+                                        let hb = encode_heartbeat(255, 190, &mut tx_seq);
+                                        let _ = socket.send_to(&hb, peer_addr);
+                                        hb_timer = Instant::now();
                                     }
 
                                     let mut state_dirty = false;

@@ -244,6 +244,18 @@ pub fn pack_message(
     out
 }
 
+pub fn encode_heartbeat(
+    sysid: u8,
+    compid: u8,
+    seq: &mut u8,
+) -> Vec<u8> {
+    let mut p = [0u8; 9];
+    p[4] = 6; // MAV_TYPE_GCS
+    p[5] = 8; // MAV_AUTOPILOT_INVALID
+    p[8] = 3; // mavlink_version = 3
+    pack_message(sysid, compid, seq, MAV_MSG_ID_HEARTBEAT, &p)
+}
+
 pub fn encode_param_request_list(
     sysid: u8,
     compid: u8,

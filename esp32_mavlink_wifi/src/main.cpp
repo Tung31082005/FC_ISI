@@ -228,8 +228,10 @@ static void parse_mav_byte(uint8_t b) {
       uint8_t ex = mav_crc_extra(pkt_id);
       uint16_t exp_crc = crc_acc(ex, crc_calc);
       pst = ST_IDLE;
-      if (ex != 0 && rx_crc == exp_crc) handle_mav_msg();
-      else mav_crc_err++;
+      if (ex != 0) {
+        if (rx_crc == exp_crc) handle_mav_msg();
+        else mav_crc_err++;
+      }
       break;
     }
   }
@@ -371,6 +373,22 @@ loadCfg(); pollStatus(); setInterval(pollStatus, 1000);
 </html>
 )rawliteral";
 
+static String json_escape(const char *s) {
+  String out;
+  for (; *s; s++) {
+    if (*s == '"' || *s == '\\') out += '\\';
+    out += *s;
+  }
+  return out;
+}
+
+static bool is_valid_uart_pin(uint8_t pin, bool is_tx) {
+  if (pin > 39) return false;
+  if (pin >= 6 && pin <= 11) return false; /* SPI Flash pins */
+  if (is_tx && pin >= 34) return false;    /* Input-only pins */
+  return true;
+}
+
 static void setup_web_server() {
   server.on("/", HTTP_GET, []() {
     server.send_P(200, "text/html", INDEX_HTML);
@@ -378,8 +396,8 @@ static void setup_web_server() {
 
   server.on("/api/config", HTTP_GET, []() {
     String json = "{";
-    json += "\"ssid\":\"" + String(cfg.ssid) + "\",";
-    json += "\"pass\":\"" + String(cfg.password) + "\",";
+    json += "\"ssid\":\"" + json_escape(cfg.ssid) + "\",";
+    json += "\"pass\":\"" + json_escape(cfg.password) + "\",";
     json += "\"chan\":" + String(cfg.channel) + ",";
     json += "\"port\":" + String(cfg.udp_port) + ",";
     json += "\"baud\":" + String(cfg.baudrate) + ",";
@@ -421,8 +439,14 @@ static void setup_web_server() {
       uint32_t b = (uint32_t)server.arg("baud").toInt();
       cfg.baudrate = (b == 0 || b == 57600 || b == 115200 || b == 230400 || b == 921600) ? b : 0;
     }
-    if (server.hasArg("rx"))   cfg.rx_pin = (uint8_t)constrain(server.arg("rx").toInt(), 0, 39);
-    if (server.hasArg("tx"))   cfg.tx_pin = (uint8_t)constrain(server.arg("tx").toInt(), 0, 39);
+    if (server.hasArg("rx")) {
+      uint8_t p = (uint8_t)constrain(server.arg("rx").toInt(), 0, 39);
+      if (is_valid_uart_pin(p, false)) cfg.rx_pin = p;
+    }
+    if (server.hasArg("tx")) {
+      uint8_t p = (uint8_t)constrain(server.arg("tx").toInt(), 0, 39);
+      if (is_valid_uart_pin(p, true)) cfg.tx_pin = p;
+    }
     save_config();
     server.send(200, "text/plain", "Saved to NVS! Click Reboot ESP32 to apply changes.");
   });
@@ -437,6 +461,7 @@ static void setup_web_server() {
 }
 
 void setup() {
+  delay(300); /* Allow 3.3V LDO & USB power to stabilize before WiFi RF init */
   Serial.begin(115200);
   load_config();
 
@@ -446,10 +471,14 @@ void setup() {
   baud_try_start_ms = millis();
 
   WiFi.mode(WIFI_AP);
+  WiFi.setSleep(false);
   IPAddress ap_ip(192, 168, 4, 1);
   IPAddress subnet(255, 255, 255, 0);
   WiFi.softAPConfig(ap_ip, ap_ip, subnet);
-  WiFi.softAP(cfg.ssid, cfg.password, cfg.channel, 0, 4);
+  if (!WiFi.softAP(cfg.ssid, cfg.password, cfg.channel, 0, 4)) {
+    delay(500);
+    WiFi.softAP(cfg.ssid, cfg.password, cfg.channel, 0, 4);
+  }
 
   udp.begin(cfg.udp_port);
   setup_web_server();
@@ -498,7 +527,7 @@ void loop() {
       clients[slot].last_seen_ms = now;
     }
 
-    uint8_t rx_pkt[256];
+    uint8_t rx_pkt[288];
     int n = udp.read(rx_pkt, sizeof(rx_pkt));
     if (n > 0) {
       udp_rx_bytes += (uint32_t)n;
