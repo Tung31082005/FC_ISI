@@ -131,6 +131,83 @@ bool altitude_control_is_airborne(const altitude_controller_t *ctrl) {
   return ctrl->takeoff_state != ALT_STATE_GROUNDED;
 }
 
+static float run_velocity_loop(altitude_controller_t *ctrl,
+                               float vz_sp,
+                               float current_climb_rate_ms,
+                               float tilt_cos,
+                               bool allow_hover_learn,
+                               float dt) {
+  ctrl->last_vz_sp = vz_sp;
+
+  /*
+   * Inner Loop: Velocity PID -> Vertical Acceleration Setpoint
+   */
+  float vel_error = vz_sp - current_climb_rate_ms;
+  float p_term = ctrl->p_vel * vel_error;
+
+  if (ctrl->in_air) {
+    ctrl->integrator += ctrl->i_vel * vel_error * dt;
+    if (ctrl->integrator > ctrl->integ_max) {
+      ctrl->integrator = ctrl->integ_max;
+    } else if (ctrl->integrator < -ctrl->integ_max) {
+      ctrl->integrator = -ctrl->integ_max;
+    }
+  } else {
+    ctrl->integrator = 0.0f;
+  }
+
+  float d_raw = ctrl->d_vel * (vel_error - ctrl->prev_vel_error) / dt;
+  float alpha = dt / (dt + (1.0f / (M_TWOPI_F * D_LPF_CUTOFF_HZ)));
+  ctrl->d_lpf += alpha * (d_raw - ctrl->d_lpf);
+  ctrl->prev_vel_error = vel_error;
+
+  if (allow_hover_learn && ctrl->in_air && ctrl->hover_learn &&
+      ctrl->height_locked && fabsf(vel_error) < 0.5f) {
+    float thrust_from_integ = ctrl->integrator * (ctrl->t_hover / CONST_GRAVITY_MSS);
+    float delta = HOVER_LEARN_RATE * dt * thrust_from_integ;
+    float new_hover = clamp_hover(ctrl->t_hover + delta);
+    delta = new_hover - ctrl->t_hover;
+    ctrl->t_hover = new_hover;
+    ctrl->integrator -= delta * (CONST_GRAVITY_MSS / ctrl->t_hover);
+  }
+
+  float az_sp = p_term + ctrl->integrator + ctrl->d_lpf;
+  float delta_thrust = az_sp * (ctrl->t_hover / CONST_GRAVITY_MSS);
+  float thrust_raw = ctrl->t_hover + delta_thrust;
+
+  if (thrust_raw < ctrl->thrust_min) {
+    thrust_raw = ctrl->thrust_min;
+  } else if (thrust_raw > ctrl->thrust_max) {
+    thrust_raw = ctrl->thrust_max;
+  }
+
+  float tilt_cos_clamped = tilt_cos;
+  if (tilt_cos_clamped < COS_45_DEG) {
+    tilt_cos_clamped = COS_45_DEG;
+  } else if (tilt_cos_clamped > 1.0f) {
+    tilt_cos_clamped = 1.0f;
+  }
+
+  float thrust_eff = thrust_raw / tilt_cos_clamped;
+
+  if (!isfinite(thrust_eff) || !isfinite(ctrl->integrator) || !isfinite(ctrl->d_lpf)) {
+    ctrl->integrator = 0.0f;
+    ctrl->prev_vel_error = 0.0f;
+    ctrl->d_lpf = 0.0f;
+    ctrl->last_thrust_eff = 0.0f;
+    return 0.0f;
+  }
+
+  if (thrust_eff < 0.0f) {
+    thrust_eff = 0.0f;
+  } else if (thrust_eff > 1.0f) {
+    thrust_eff = 1.0f;
+  }
+
+  ctrl->last_thrust_eff = thrust_eff;
+  return thrust_eff;
+}
+
 float altitude_control_update(altitude_controller_t *ctrl,
                               float stick_throttle,
                               float current_height_m,
@@ -216,95 +293,34 @@ float altitude_control_update(altitude_controller_t *ctrl,
     ctrl->target_height_m = current_height_m;
   }
 
-  ctrl->last_vz_sp = vz_sp;
+  return run_velocity_loop(ctrl, vz_sp, current_climb_rate_ms, tilt_cos, true, dt);
+}
 
-  /*
-   * 3. Inner Loop: Velocity PID -> Vertical Acceleration Setpoint
-   */
-  float vel_error = vz_sp - current_climb_rate_ms;
-
-  /* P term */
-  float p_term = ctrl->p_vel * vel_error;
-
-  /* I term with anti-windup clamping */
-  if (ctrl->in_air) {
-    ctrl->integrator += ctrl->i_vel * vel_error * dt;
-    if (ctrl->integrator > ctrl->integ_max) {
-      ctrl->integrator = ctrl->integ_max;
-    } else if (ctrl->integrator < -ctrl->integ_max) {
-      ctrl->integrator = -ctrl->integ_max;
-    }
-  } else {
-    ctrl->integrator = 0.0f;
-  }
-
-  /* D term with 10Hz 1st-order low-pass filter */
-  float d_raw = ctrl->d_vel * (vel_error - ctrl->prev_vel_error) / dt;
-  float alpha = dt / (dt + (1.0f / (M_TWOPI_F * D_LPF_CUTOFF_HZ)));
-  ctrl->d_lpf += alpha * (d_raw - ctrl->d_lpf);
-  ctrl->prev_vel_error = vel_error;
-
-  /*
-   * Hover-throttle learning (PX4 hover thrust estimator, simplified):
-   * while holding height, slowly move the steady-state integrator into the
-   * t_hover feedforward. The output is kept continuous because the same thrust
-   * is removed from the integrator. The learned value seeds STABILIZE throttle
-   * scaling, the next ALT_HOLD entry and is saved to FRAM on disarm.
-   */
-  if (ctrl->in_air && ctrl->hover_learn && ctrl->height_locked && fabsf(vel_error) < 0.5f) {
-    float thrust_from_integ = ctrl->integrator * (ctrl->t_hover / CONST_GRAVITY_MSS);
-    float delta = HOVER_LEARN_RATE * dt * thrust_from_integ;
-    float new_hover = clamp_hover(ctrl->t_hover + delta);
-    delta = new_hover - ctrl->t_hover;
-    ctrl->t_hover = new_hover;
-    ctrl->integrator -= delta * (CONST_GRAVITY_MSS / ctrl->t_hover);
-  }
-
-  /* Demanded vertical acceleration az_sp in m/s^2 */
-  float az_sp = p_term + ctrl->integrator + ctrl->d_lpf;
-
-  /*
-   * 4. Thrust Generation with Hover Feedforward
-   * 1.0g acceleration corresponds to t_hover
-   */
-  float delta_thrust = az_sp * (ctrl->t_hover / CONST_GRAVITY_MSS);
-  float thrust_raw = ctrl->t_hover + delta_thrust;
-
-  if (thrust_raw < ctrl->thrust_min) {
-    thrust_raw = ctrl->thrust_min;
-  } else if (thrust_raw > ctrl->thrust_max) {
-    thrust_raw = ctrl->thrust_max;
-  }
-
-  /*
-   * 5. Aerodynamic Tilt Angle Compensation:
-   * Total required collective thrust = thrust_raw / max(cos(tilt), cos(45 deg))
-   */
-  float tilt_cos_clamped = tilt_cos;
-  if (tilt_cos_clamped < COS_45_DEG) {
-    tilt_cos_clamped = COS_45_DEG;
-  } else if (tilt_cos_clamped > 1.0f) {
-    tilt_cos_clamped = 1.0f;
-  }
-
-  float thrust_eff = thrust_raw / tilt_cos_clamped;
-
-  if (!isfinite(thrust_eff) || !isfinite(ctrl->integrator) || !isfinite(ctrl->d_lpf)) {
-    ctrl->integrator = 0.0f;
-    ctrl->prev_vel_error = 0.0f;
-    ctrl->d_lpf = 0.0f;
-    ctrl->last_thrust_eff = 0.0f;
+float altitude_control_update_autoland(altitude_controller_t *ctrl,
+                                       float target_vz_ms,
+                                       float current_climb_rate_ms,
+                                       float tilt_cos,
+                                       float dt) {
+  if (ctrl == NULL) return 0.0f;
+  if (!isfinite(target_vz_ms) || !isfinite(current_climb_rate_ms) || !isfinite(tilt_cos)) {
     return 0.0f;
   }
-
-  if (thrust_eff < 0.0f) {
-    thrust_eff = 0.0f;
-  } else if (thrust_eff > 1.0f) {
-    thrust_eff = 1.0f;
+  if (!isfinite(dt) || dt <= 1e-5f) {
+    dt = 0.02f;
   }
+  ctrl->in_air = true;
+  ctrl->takeoff_state = ALT_STATE_IN_AIR;
+  ctrl->height_locked = false;
+  return run_velocity_loop(ctrl, target_vz_ms, current_climb_rate_ms, tilt_cos, false, dt);
+}
 
-  ctrl->last_thrust_eff = thrust_eff;
-  return thrust_eff;
+void altitude_control_bleed_integrator(altitude_controller_t *ctrl, float dt) {
+  if (ctrl == NULL || dt <= 0.0f) return;
+  if (ctrl->integrator > 0.0f) {
+    float bleed = dt * 4.0f;
+    if (bleed > 0.5f) bleed = 0.5f;
+    ctrl->integrator *= (1.0f - bleed);
+  }
 }
 
 float altitude_control_update_px4(altitude_controller_t *ctrl,

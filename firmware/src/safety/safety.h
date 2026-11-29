@@ -23,8 +23,9 @@ typedef enum {
   SAFETY_STATE_INIT = 0,
   SAFETY_STATE_SAFE,        /* Safety switch engaged (locked). Outputs disabled. */
   SAFETY_STATE_READY,       /* Safety switch disengaged (unlocked). Ready to arm. */
-  SAFETY_STATE_ARMED,       /* Motors armed and live! */
-  SAFETY_STATE_FAILSAFE     /* Failsafe triggered. Motors disarmed. */
+  SAFETY_STATE_ARMED,        /* Motors armed and live! */
+  SAFETY_STATE_FAILSAFE,     /* Failsafe triggered. Motors disarmed. */
+  SAFETY_STATE_FAILSAFE_LAND /* Indoor Failsafe Auto-Land active (motors still armed) */
 } safety_state_t;
 
 typedef enum {
@@ -46,11 +47,13 @@ typedef struct {
   uint32_t              total_flight_time_s;
   uint16_t              crash_debounce_ms;   /**< In-flight crash tilt debounce counter (ms) */
   bool                  crash_detected;      /**< True if flip-over/crash condition triggered */
+  bool                  failsafe_autoland;   /**< True when Indoor Failsafe Auto-Land is active */
 } safety_status_t;
 
 void safety_init(void);
 void safety_update(void);
 bool safety_is_armed(void);
+bool safety_is_failsafe_landing(void);
 safety_state_t safety_get_state(void);
 void safety_get_status(safety_status_t *out);
 bool safety_arm(safety_prearm_error_t *error_out);

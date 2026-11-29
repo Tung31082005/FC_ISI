@@ -15,17 +15,23 @@
 #include "logger.h"
 #include "param_mgr.h"
 #include "hrt.h"
+#include "flight_controller.h"
 #include <string.h>
 #include <math.h>
 
 #define CRASH_TILT_MAX_DEG          60.0f  /**< Tilt limit: cos(roll)*cos(pitch) */
 #define CRASH_RATE_MAX_DEG_S        300.0f /**< Rate threshold: flips above this are intentional */
 #define CRASH_DEBOUNCE_THRESHOLD_MS 500U   /**< 500ms continuous violation required */
+#define AUTOLAND_TIMEOUT_MS         20000U /**< Max Indoor Auto-Land duration before disarm */
+#define RC_RECOVER_HYST_MS          400U   /**< Continuous valid RC required to exit Auto-Land */
 
 static safety_status_t safety_status;
 static bool prev_safety_off = false;
 static rc_switch_state_t prev_arm_switch = RC_SWITCH_LOW;
 static uint32_t arm_start_ms = 0;
+static uint32_t autoland_start_ms = 0;
+static uint32_t rc_recover_start_ms = 0;
+static volatile bool failsafe_autoland_flag = false;
 static mutex_t safety_mutex;
 static volatile bool pending_io_arm = false;
 static volatile bool pending_io_disarm = false;
@@ -118,6 +124,10 @@ static void safety_disarm_internal(void) {
   }
 
   safety_status.is_armed = false;
+  safety_status.failsafe_autoland = false;
+  failsafe_autoland_flag = false;
+  autoland_start_ms = 0;
+  rc_recover_start_ms = 0;
 
   /* Disarm FMU AUX hardware outputs immediately (6ns, zero mutex), queue PX4IO disarm */
   pwm_aux_disarm_all();
@@ -143,6 +153,10 @@ void safety_init(void) {
   memset(&safety_status, 0, sizeof(safety_status));
   safety_status.state = SAFETY_STATE_SAFE;
   safety_status.is_armed = false;
+  safety_status.failsafe_autoland = false;
+  failsafe_autoland_flag = false;
+  autoland_start_ms = 0;
+  rc_recover_start_ms = 0;
   safety_status.safety_switch_off = false;
   safety_status.last_prearm_error = PREARM_OK;
 
@@ -244,21 +258,65 @@ void safety_update(void) {
     }
   }
 
-  /* In-flight failsafe check: if armed and RC signal is lost, trigger failsafe disarm */
+  /* In-flight failsafe check:
+   * - On ground (LANDED): disarm immediately.
+   * - Airborne (!LANDED): engage Indoor Failsafe Auto-Land instead of cutting motors mid-air!
+   *   Recovers if RC returns cleanly for 400ms; disarms on touchdown or 20s timeout. */
   if (safety_status.is_armed) {
-    if (rc.status == RC_STATUS_FAILSAFE || rc.status == RC_STATUS_TIMEOUT) {
-      safety_disarm_internal();
-      safety_status.state = SAFETY_STATE_FAILSAFE;
-      rgbled_set_status(RGBLED_STATUS_FAILSAFE);
-      buzzer_play_tune(BUZZER_TUNE_ERROR);
-      logger_log_event("FAILSAFE_RC_LOST");
-      bool do_disarm = pending_io_disarm;
-      pending_io_disarm = false;
-      chMtxUnlock(&safety_mutex);
-      if (do_disarm) {
-        px4io_disarm();
+    uint32_t now_ms = (uint32_t)(hrt_micros() / 1000ULL);
+    bool rc_lost = (rc.status == RC_STATUS_FAILSAFE || rc.status == RC_STATUS_TIMEOUT);
+
+    if (rc_lost) {
+      rc_recover_start_ms = 0;
+      if (!safety_status.failsafe_autoland) {
+        if (flight_controller_is_landed()) {
+          safety_disarm_internal();
+          safety_status.state = SAFETY_STATE_FAILSAFE;
+          rgbled_set_status(RGBLED_STATUS_FAILSAFE);
+          buzzer_play_tune(BUZZER_TUNE_ERROR);
+          logger_log_event("FAILSAFE_RC_LOST_GROUND");
+          bool do_disarm = pending_io_disarm;
+          pending_io_disarm = false;
+          chMtxUnlock(&safety_mutex);
+          if (do_disarm) px4io_disarm();
+          return;
+        } else {
+          safety_status.failsafe_autoland = true;
+          failsafe_autoland_flag = true;
+          autoland_start_ms = now_ms;
+          safety_status.state = SAFETY_STATE_FAILSAFE_LAND;
+          rgbled_set_status(RGBLED_STATUS_FAILSAFE);
+          buzzer_play_tune(BUZZER_TUNE_ERROR);
+          logger_log_event("FAILSAFE_INDOOR_AUTOLAND");
+        }
       }
-      return;
+    }
+
+    if (safety_status.failsafe_autoland) {
+      bool timed_out = ((now_ms - autoland_start_ms) >= AUTOLAND_TIMEOUT_MS);
+      if (flight_controller_is_landed() || timed_out) {
+        safety_disarm_internal();
+        safety_status.state = SAFETY_STATE_FAILSAFE;
+        rgbled_set_status(RGBLED_STATUS_FAILSAFE);
+        buzzer_play_tune(BUZZER_TUNE_DISARMED);
+        logger_log_event(timed_out ? "FAILSAFE_AUTOLAND_TIMEOUT" : "FAILSAFE_AUTOLAND_DISARM");
+        bool do_disarm = pending_io_disarm;
+        pending_io_disarm = false;
+        chMtxUnlock(&safety_mutex);
+        if (do_disarm) px4io_disarm();
+        return;
+      } else if (!rc_lost && rc.active && rc.status == RC_STATUS_OK) {
+        if (rc_recover_start_ms == 0U) {
+          rc_recover_start_ms = now_ms;
+        } else if ((now_ms - rc_recover_start_ms) >= RC_RECOVER_HYST_MS) {
+          safety_status.failsafe_autoland = false;
+          failsafe_autoland_flag = false;
+          rc_recover_start_ms = 0;
+          safety_status.state = SAFETY_STATE_ARMED;
+          rgbled_set_status(RGBLED_STATUS_ARMED);
+          logger_log_event("FAILSAFE_RC_RECOVERED");
+        }
+      }
     }
   }
 
@@ -431,10 +489,15 @@ const char *safety_get_state_name(safety_state_t state) {
     case SAFETY_STATE_INIT:     return "INIT";
     case SAFETY_STATE_SAFE:     return "SAFE";
     case SAFETY_STATE_READY:    return "READY";
-    case SAFETY_STATE_ARMED:    return "ARMED";
-    case SAFETY_STATE_FAILSAFE: return "FAILSAFE";
-    default:                    return "UNKNOWN";
+    case SAFETY_STATE_ARMED:         return "ARMED";
+    case SAFETY_STATE_FAILSAFE:      return "FAILSAFE";
+    case SAFETY_STATE_FAILSAFE_LAND: return "FAILSAFE_LAND";
+    default:                         return "UNKNOWN";
   }
+}
+
+bool safety_is_failsafe_landing(void) {
+  return failsafe_autoland_flag;
 }
 
 const char *safety_get_prearm_error_name(safety_prearm_error_t err) {

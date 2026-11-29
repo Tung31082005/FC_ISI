@@ -21,6 +21,7 @@
 #include "rate_control.h"
 #include "attitude_control.h"
 #include "alt_control.h"
+#include "land_detector.h"
 #include "mixer.h"
 #include "flight_controller.h"
 #include "i2c_bus.h"
@@ -146,6 +147,7 @@ static void print_help(BaseSequentialStream *chp) {
   chprintf(chp, "  att_ctrl_test         : Benchmark Attitude Controller @ 250Hz (Quaternion + Sqrt)\r\n");
   chprintf(chp, "  mixer_test            : Benchmark Quad-X Mixer & Dynamic Desaturation (Top/Floor)\r\n");
   chprintf(chp, "  alt_ctrl_test         : Benchmark Altitude Hold Controller @ 50Hz (P-PID, Deadband, Tilt)\r\n");
+  chprintf(chp, "  land_test             : Benchmark 50Hz Land Detector & Indoor Auto-Land\r\n");
   chprintf(chp, "  flight_status         : Display Master Closed-Loop Flight Controller status\r\n");
   chprintf(chp, "  flight_loop_test      : Benchmark 1000Hz fast loop DWT cycles & simulated hand-tilt\r\n");
   chprintf(chp, "============================================================\r\n\r\n");
@@ -1760,6 +1762,41 @@ static void cmd_pos_test(BaseSequentialStream *chp) {
   chprintf(chp, "==========================================================================\r\n\r\n");
 }
 
+static void cmd_land_test(BaseSequentialStream *chp) {
+  chprintf(chp, "\r\n================ Land Detector & Indoor Auto-Land Audit ================\r\n");
+
+  land_detector_t ld;
+  land_detector_init(&ld);
+
+  /* 1. FPU Cycle Benchmark */
+  uint32_t t_start = DWT->CYCCNT;
+  for (int i = 0; i < 1000; i++) {
+    land_detector_update(&ld, true, 0.45f, 0.45f, 0.05f, 0.1f, 1.0f, 1.0f, true, 0.02f);
+  }
+  uint32_t cycles = (DWT->CYCCNT - t_start) / 1000U;
+  chprintf(chp, "1. Execution Speed @ 168MHz FPU: %u cycles/step (~%u ns)\r\n",
+           (unsigned int)cycles, (unsigned int)((cycles * 1000U) / 168U));
+
+  /* 2. Takeoff -> Maybe Landed -> Landed sequence */
+  land_detector_init(&ld);
+  land_detector_update(&ld, true, 0.55f, 0.45f, 0.45f, 0.5f, 0.0f, 0.0f, true, 0.02f);
+  bool flying_ok = land_detector_is_flying(&ld);
+
+  for (int i = 0; i < 15; i++) { /* 0.30s >= 0.25s */
+    land_detector_update(&ld, true, 0.10f, 0.45f, 0.02f, 0.1f, 0.5f, 0.5f, true, 0.02f);
+  }
+  bool maybe_ok = land_detector_is_maybe_landed(&ld);
+
+  for (int i = 0; i < 30; i++) { /* total 0.90s >= 0.80s */
+    land_detector_update(&ld, true, 0.10f, 0.45f, 0.02f, 0.1f, 0.5f, 0.5f, true, 0.02f);
+  }
+  bool landed_ok = land_detector_is_landed(&ld);
+
+  chprintf(chp, "2. State Machine (FLYING->MAYBE->LANDED): %s\r\n",
+           (flying_ok && maybe_ok && landed_ok) ? "PASS" : "FAIL");
+  chprintf(chp, "=========================================================================\r\n\r\n");
+}
+
 static void cmd_pid_test(BaseSequentialStream *chp) {
   chprintf(chp, "\r\n================ Aviation PID Controller Benchmark & Audit ================\r\n");
 
@@ -2452,6 +2489,8 @@ static void execute_command(char *cmd) {
     cmd_mixer_test(chp);
   } else if (strcasecmp(cmd, "alt_ctrl_test") == 0 || strcasecmp(cmd, "alt_ctrl") == 0 || strcasecmp(cmd, "alt_hold_test") == 0) {
     cmd_alt_ctrl_test(chp);
+  } else if (strcasecmp(cmd, "land_test") == 0) {
+    cmd_land_test(chp);
   } else if (strcasecmp(cmd, "flight_status") == 0 || strcasecmp(cmd, "flight") == 0) {
     cmd_flight_status(chp);
   } else if (strcasecmp(cmd, "flight_loop_test") == 0 || strcasecmp(cmd, "loop_test") == 0) {
