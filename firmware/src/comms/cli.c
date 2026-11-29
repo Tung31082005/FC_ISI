@@ -140,6 +140,7 @@ static void print_help(BaseSequentialStream *chp) {
   chprintf(chp, "  safety_test           : Test dynamic crash debounce, acrobatic shield & clipping\r\n");
   chprintf(chp, "  sys_diag / threads    : Dump all RTOS threads, CPU%%, stack free & subsystem health\r\n");
   chprintf(chp, "  pos                   : Display live local NED position & ground velocity\r\n");
+  chprintf(chp, "  cal_level             : Level-horizon trim -> SENS_BOARD_X/Y_OFF (frame level & still)\r\n");
   chprintf(chp, "  pid_test              : Benchmark Aviation PID controller FPU cycles & anti-windup\r\n");
   chprintf(chp, "  rate_test             : Benchmark 3-axis Rate Controller @ 1000Hz (Roll, Pitch, Yaw)\r\n");
   chprintf(chp, "  att_ctrl_test         : Benchmark Attitude Controller @ 250Hz (Quaternion + Sqrt)\r\n");
@@ -382,6 +383,45 @@ static void cmd_param_get(BaseSequentialStream *chp, const char *arg) {
   }
 }
 
+/**
+ * @brief   Pushes a changed parameter value into the live subsystems (shared by the
+ *          USB CLI 'param_set' and MAVLink PARAM_SET from the ESP32S / QGC link).
+ */
+void cli_apply_param(int id) {
+  if (id >= PARAM_CAL_ACC0_XOFF && id <= PARAM_CAL_ACC0_ZSCALE) {
+    const float acc_bias[3] = {
+      param_get(PARAM_CAL_ACC0_XOFF),
+      param_get(PARAM_CAL_ACC0_YOFF),
+      param_get(PARAM_CAL_ACC0_ZOFF)
+    };
+    const float acc_scale[3] = {
+      param_get(PARAM_CAL_ACC0_XSCALE),
+      param_get(PARAM_CAL_ACC0_YSCALE),
+      param_get(PARAM_CAL_ACC0_ZSCALE)
+    };
+    mpu6000_set_accel_calib(acc_bias, acc_scale);
+  } else if (id == PARAM_CAL_MAG_ROT) {
+    hmc5883l_set_rotation((uint8_t)param_get(PARAM_CAL_MAG_ROT));
+  } else if (id >= PARAM_CAL_MAG0_XOFF && id <= PARAM_CAL_MAG0_ZOFF) {
+    float mx_off = param_get(PARAM_CAL_MAG0_XOFF);
+    float my_off = param_get(PARAM_CAL_MAG0_YOFF);
+    float mz_off = param_get(PARAM_CAL_MAG0_ZOFF);
+    hmc5883l_set_offsets(mx_off, my_off, mz_off);
+    ist8310_set_offsets(mx_off, my_off, mz_off);
+  } else if ((id >= PARAM_MC_ROLLRATE_P && id <= PARAM_MC_MAX_ANGLE_DEG) ||
+             (id >= PARAM_FLT_MODE1 && id <= PARAM_FLT_MODE3) ||
+             (id >= PARAM_MPC_THR_HOVER && id <= PARAM_SENS_BOARD_Y_OFF)) {
+    flight_controller_sync_params();
+  } else if (id >= PARAM_CAL_GYRO0_XOFF && id <= PARAM_CAL_GYRO0_ZOFF) {
+    const float gb[3] = {
+      param_get(PARAM_CAL_GYRO0_XOFF),
+      param_get(PARAM_CAL_GYRO0_YOFF),
+      param_get(PARAM_CAL_GYRO0_ZOFF)
+    };
+    mpu6000_set_gyro_calib(gb);
+  }
+}
+
 static void cmd_param_set(BaseSequentialStream *chp, const char *arg) {
   if (arg == NULL || strlen(arg) == 0) {
     chprintf(chp, "[PARAM] Usage: param_set <name|index> <value>\r\n");
@@ -420,36 +460,7 @@ static void cmd_param_set(BaseSequentialStream *chp, const char *arg) {
 
   if (id >= 0 && id < PARAM_COUNT) {
     if (param_set((param_id_t)id, val)) {
-      if (id >= PARAM_CAL_ACC0_XOFF && id <= PARAM_CAL_ACC0_ZSCALE) {
-        const float acc_bias[3] = {
-          param_get(PARAM_CAL_ACC0_XOFF),
-          param_get(PARAM_CAL_ACC0_YOFF),
-          param_get(PARAM_CAL_ACC0_ZOFF)
-        };
-        const float acc_scale[3] = {
-          param_get(PARAM_CAL_ACC0_XSCALE),
-          param_get(PARAM_CAL_ACC0_YSCALE),
-          param_get(PARAM_CAL_ACC0_ZSCALE)
-        };
-        mpu6000_set_accel_calib(acc_bias, acc_scale);
-      } else if (id == PARAM_CAL_MAG_ROT) {
-        hmc5883l_set_rotation((uint8_t)param_get(PARAM_CAL_MAG_ROT));
-      } else if (id >= PARAM_CAL_MAG0_XOFF && id <= PARAM_CAL_MAG0_ZOFF) {
-        float mx_off = param_get(PARAM_CAL_MAG0_XOFF);
-        float my_off = param_get(PARAM_CAL_MAG0_YOFF);
-        float mz_off = param_get(PARAM_CAL_MAG0_ZOFF);
-        hmc5883l_set_offsets(mx_off, my_off, mz_off);
-        ist8310_set_offsets(mx_off, my_off, mz_off);
-      } else if (id >= PARAM_MC_ROLLRATE_P && id <= PARAM_MC_MAX_ANGLE_DEG) {
-        flight_controller_sync_params();
-      } else if (id >= PARAM_CAL_GYRO0_XOFF && id <= PARAM_CAL_GYRO0_ZOFF) {
-        const float gb[3] = {
-          param_get(PARAM_CAL_GYRO0_XOFF),
-          param_get(PARAM_CAL_GYRO0_YOFF),
-          param_get(PARAM_CAL_GYRO0_ZOFF)
-        };
-        mpu6000_set_gyro_calib(gb);
-      }
+      cli_apply_param(id);
       const param_entry_t *entry = param_get_entry((param_id_t)id);
       chprintf(chp, "[OK] Parameter [%02d] %s updated to %.4f (RAM). Run 'param_save' to write FRAM.\r\n",
                id, entry->name, entry->val);
@@ -1012,6 +1023,61 @@ static void cmd_cal_gyro(BaseSequentialStream *chp) {
     chprintf(chp, "[CAL_GYRO] FAIL: Movement detected! Hold board completely still and retry.\r\n");
   } else {
     chprintf(chp, "[CAL_GYRO] FAIL: IMU SPI read error.\r\n");
+  }
+}
+
+/**
+ * @brief   Level-horizon calibration (PX4 "Level Horizon"): place the airframe on a
+ *          level surface; the averaged AHRS roll/pitch becomes SENS_BOARD_X/Y_OFF.
+ */
+static void cmd_cal_level(BaseSequentialStream *chp) {
+  if (safety_is_armed()) {
+    chprintf(chp, "[CAL_LEVEL] FAIL: Disarm aircraft first.\r\n");
+    return;
+  }
+  ahrs_state_t st;
+  if (!mahony_ahrs_get_state(&st) || !st.converged) {
+    chprintf(chp, "[CAL_LEVEL] FAIL: AHRS not aligned yet, wait a few seconds.\r\n");
+    return;
+  }
+  chprintf(chp, "[CAL_LEVEL] Keep the airframe LEVEL and still (~1.0s)...\r\n");
+  float sum_r = 0.0f, sum_p = 0.0f;
+  int n = 0;
+  for (int i = 0; i < 50; i++) {
+#if defined(HAL_USE_WDG) && (HAL_USE_WDG == TRUE)
+    wdgReset(&WDGD1);
+#endif
+    chThdSleepMilliseconds(20);
+    if (!mahony_ahrs_get_state(&st)) continue;
+    float rate = sqrtf(st.rates_deg[0] * st.rates_deg[0] + st.rates_deg[1] * st.rates_deg[1] +
+                       st.rates_deg[2] * st.rates_deg[2]);
+    if (rate > 5.0f) {
+      chprintf(chp, "[CAL_LEVEL] FAIL: Movement detected (%.1f dps). Retry.\r\n", (double)rate);
+      return;
+    }
+    sum_r += st.roll_deg;
+    sum_p += st.pitch_deg;
+    n++;
+  }
+  if (n < 40) {
+    chprintf(chp, "[CAL_LEVEL] FAIL: AHRS samples unavailable.\r\n");
+    return;
+  }
+  float r = sum_r / (float)n;
+  float p = sum_p / (float)n;
+  if (fabsf(r) > 10.0f || fabsf(p) > 10.0f) {
+    chprintf(chp, "[CAL_LEVEL] FAIL: Tilt too large (R:%+.2f P:%+.2f deg). Run accel calibration first.\r\n", (double)r, (double)p);
+    return;
+  }
+  param_set(PARAM_SENS_BOARD_X_OFF, r);
+  param_set(PARAM_SENS_BOARD_Y_OFF, p);
+  cli_apply_param(PARAM_SENS_BOARD_X_OFF);
+  param_save_all();
+  chprintf(chp, "[CAL_LEVEL] OK trim R:%+.2f P:%+.2f deg (Saved to FRAM)\r\n", (double)r, (double)p);
+  for (int id = PARAM_SENS_BOARD_X_OFF; id <= PARAM_SENS_BOARD_Y_OFF; id++) {
+    const param_entry_t *e = param_get_entry((param_id_t)id);
+    chprintf(chp, "[PARAM_VAL] %d %s %.4f %.4f %.4f %.4f\r\n",
+             id, e->name, (double)e->val, (double)e->default_val, (double)e->min_val, (double)e->max_val);
   }
 }
 
@@ -2328,6 +2394,8 @@ static void execute_command(char *cmd) {
     cmd_i2c_scan(chp, arg);
   } else if (strcasecmp(cmd, "mag_info") == 0 || strcasecmp(cmd, "mag") == 0 || strcasecmp(cmd, "compass") == 0) {
     cmd_mag_info(chp);
+  } else if (strcasecmp(cmd, "cal_level") == 0) {
+    cmd_cal_level(chp);
   } else if (strcasecmp(cmd, "cal_gyro") == 0) {
     cmd_cal_gyro(chp);
   } else if (strcasecmp(cmd, "reboot") == 0) {

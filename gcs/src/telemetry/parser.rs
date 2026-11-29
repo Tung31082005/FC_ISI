@@ -28,7 +28,9 @@ impl TelemetryParser {
         // Iterate through remaining sections
         for part in &parts[1..] {
             let p = part.trim();
-            if p.starts_with("ATT:[") {
+            if p.starts_with("CTL:[") {
+                Self::parse_ctl(p, state);
+            } else if p.starts_with("ATT:[") {
                 if Self::parse_att(p, state) {
                     att_parsed = true;
                 }
@@ -71,6 +73,44 @@ impl TelemetryParser {
 
         state.last_packet_time = Instant::now();
         state.connected = true;
+        true
+    }
+
+    /// "CTL:[sr,sp,sy;rp,rq,rr;gp,gq,gr;m1,m2,m3,m4;thr;mode]"
+    /// angles in 0.1 deg, rates in deg/s, motors in us, thrust in 0.001, mode = flight_mode_t
+    pub fn parse_ctl(part: &str, state: &mut FlightState) -> bool {
+        let inner = match (part.find('['), part.rfind(']')) {
+            (Some(a), Some(b)) if b > a => &part[a + 1..b],
+            _ => return false,
+        };
+        let groups: Vec<&str> = inner.split(';').collect();
+        if groups.len() < 6 {
+            return false;
+        }
+        let nums = |g: &str| -> Vec<f32> {
+            g.split(',').filter_map(|x| x.trim().parse::<f32>().ok()).collect()
+        };
+        let sp = nums(groups[0]);
+        let rsp = nums(groups[1]);
+        let rate = nums(groups[2]);
+        let mot = nums(groups[3]);
+        let thr = nums(groups[4]);
+        let mode = nums(groups[5]);
+        if sp.len() != 3 || rsp.len() != 3 || rate.len() != 3 || mot.len() != 4 || thr.len() != 1 {
+            return false;
+        }
+        for i in 0..3 {
+            state.sp_att_deg[i] = sp[i] * 0.1;
+            state.rate_sp_dps[i] = rsp[i];
+            state.rate_dps[i] = rate[i];
+        }
+        for i in 0..4 {
+            state.motor_pwm[i] = mot[i].clamp(0.0, 3000.0) as u16;
+        }
+        state.thrust_sp = thr[0] * 0.001;
+        state.flight_mode = mode.first().copied().unwrap_or(0.0) as u8;
+        state.ctl_valid = true;
+        state.ctl_seq = state.ctl_seq.wrapping_add(1);
         true
     }
 
@@ -311,6 +351,26 @@ impl TelemetryParser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_parse_ctl_field() {
+        let mut state = FlightState::default();
+        let line = "[1000Hz-IMU|50Hz-Baro|10Hz-Mag] Acc:[+0.01, -0.02, +9.81] | ATT:[R: +1.0,P: -2.0,Y: 90.0] | CTL:[123,-45,900;30,-12,5;28,-10,4;1500,1510,1490,1505;520;1] | SAFETY:[ARMED,12s]";
+        assert!(TelemetryParser::parse_line(line, &mut state));
+        assert!(state.ctl_valid);
+        assert!((state.sp_att_deg[0] - 12.3).abs() < 1e-4);
+        assert!((state.sp_att_deg[1] + 4.5).abs() < 1e-4);
+        assert!((state.sp_att_deg[2] - 90.0).abs() < 1e-4);
+        assert_eq!(state.rate_sp_dps, [30.0, -12.0, 5.0]);
+        assert_eq!(state.rate_dps, [28.0, -10.0, 4.0]);
+        assert_eq!(state.motor_pwm, [1500, 1510, 1490, 1505]);
+        assert!((state.thrust_sp - 0.52).abs() < 1e-4);
+        assert_eq!(state.flight_mode, 1);
+        // malformed CTL must not panic nor mark valid
+        let mut s2 = FlightState::default();
+        assert!(!TelemetryParser::parse_ctl("CTL:[1,2;3]", &mut s2));
+        assert!(!s2.ctl_valid);
+    }
 
     #[test]
     fn test_parse_telemetry_with_att() {

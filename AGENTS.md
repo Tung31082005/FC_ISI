@@ -176,6 +176,12 @@
   - [x] **Calibration Wizard & GCS (`calib_view.rs`, `app.rs`, `param_view.rs`, `parser.rs`, `param.rs`):** Hoàn thiện Compass 6-Side (giữ mặt `0.5s`, tối thiểu `60` mẫu/mặt, 10/12 sector / 300°+, `RMS <= 0.06 G`, `R ∈ [0.15, 0.85] G`), Accel 6-Point (chờ tĩnh `1.0s`, `80` mẫu/mặt), Gyro PX4 Stillness (`cal_gyro` `1000` mẫu / `2.0s` + `CAL_GYRO0_*` + IWDG safe), bộ lọc nhiễu Pre-Calib, nút `📋 LOG` trên thanh chính, sửa parser `SAFETY:[ARMED,...]`, sửa layout tab `PRM` và trùng ID `RC_MAP_*` (`34..37`), sửa `logger_flush()` & `cmd_log_dump()` timeout.
   - [x] **Kiểm định:** `.\build.bat` (`158,084 bytes Flash`), `cargo test` (**19/19 PASS**), `Host-SIL` C runner (**8/8 PASS**).
 
+- [x] **Nhánh `dev/thinh` (từ `base_dev` @ `f238eb4`): Lưu tham số MAVLink, đồng bộ baud, ALT_HOLD, tab TUN** - Chi tiết: [MAVLINK_PARAM_PERSISTENCE_AND_LINK.md](docs/MAVLINK_PARAM_PERSISTENCE_AND_LINK.md):
+  - [x] **PARAM_SET bền vững:** RAM ngay lập tức, áp hiệu lực trong luồng main qua `mavlink_service_take_param_changes()` → `cli_apply_param()`, ghi FRAM trễ 500 ms gộp nhiều lệnh; `MAV_CMD_PREFLIGHT_STORAGE` 0=đọc lại (`param_reload()`), 1=ghi, 2=mặc định (0/2 bị DENIED khi ARMED).
+  - [x] **Baud TELEM1 một nguồn duy nhất:** `shared/telem1_link.h` (`TELEM1_LINK_BAUD = 115200`) dùng chung cho firmware, `esp32_mavlink_wifi`, `esp32_diag`; ESP32 WiFi auto-baud khóa theo CRC MAVLink hợp lệ; `send_pkt()` không bao giờ gửi frame cụt (`tx_dropped`).
+  - [x] **ALT_HOLD (port từ `fix/althold-telemetry`):** tích phân 6 m/s², gain PX4 `MPC_Z_*`, học `MPC_THR_HOVER`, đường cong ga, trim `SENS_BOARD_X/Y_OFF` + CLI `cal_level`, dt vòng ngoài đo thực, nâng cấp bảng FRAM giữ giá trị cũ.
+  - [x] **GCS tab `TUN`:** đồ thị thời gian thực Roll/Pitch/Yaw (setpoint vs đáp ứng), p/q/r, motor M1-M4 (egui_plot), thanh chỉnh PID theo trục (Roll/Pitch/Yaw/Altitude) gửi `param_set` + `param_save`; dữ liệu từ USB `CTL:[...]` hoặc MAVLink `ATTITUDE_TARGET`/`SERVO_OUTPUT_RAW`.
+  - [x] **Kiểm định:** build ARM sạch (170,760 B Flash), Host-SIL **11/11**, `cargo test` **25/25**, test auto-baud ESP32 (host stub) PASS.
 ---
 
 ## 6. Kế Hoạch Tiếp Theo (Phase 5 - Autonomous Navigation & Flight Testing Readiness)

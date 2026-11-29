@@ -4,7 +4,9 @@
  * @details Inspired by DroneBridge for ESP32:
  *            - WiFi AP: Pixhawk_MAVLink (192.168.4.1)
  *            - UDP Bridge: Port 14550 (Broadcast + unicast to active GCS clients)
- *            - UART2: GPIO15 (RX <- Pixhawk TX), GPIO13 (TX -> Pixhawk RX) @ 57600 bps
+ *            - UART2: GPIO15 (RX <- Pixhawk TX), GPIO13 (TX -> Pixhawk RX)
+ *              @ TELEM1_LINK_BAUD (shared/telem1_link.h, same constant as the firmware)
+ *              with CRC-validated auto-baud fallback so the link never stays mismatched
  *            - Web UI: http://192.168.4.1 (Live stats + NVS Preferences config)
  */
 
@@ -14,6 +16,7 @@
 #include <WiFi.h>
 #include <WiFiUdp.h>
 #include <string.h>
+#include "telem1_link.h"   /* shared with firmware: TELEM1_LINK_BAUD, pins */
 
 struct BridgeConfig {
   char     ssid[33];
@@ -57,7 +60,9 @@ static uint8_t mav_crc_extra(uint32_t msgid) {
     case 65: return 118;
     case 74: return 20;
     case 76: return 152;
+    case 36: return 222;  // SERVO_OUTPUT_RAW
     case 77: return 143;
+    case 83: return 22;   // ATTITUDE_TARGET
     default: return 0;
   }
 }
@@ -95,22 +100,64 @@ static uint8_t  uart_buf[256];
 static size_t   uart_buf_len = 0;
 static uint32_t last_uart_byte_ms = 0;
 
+/* ---- Link speed: fixed (cfg.baudrate != 0) or AUTO (cfg.baudrate == 0) ----
+ * AUTO starts at TELEM1_LINK_BAUD and only moves on if no CRC-valid MAVLink
+ * frame arrives within AUTOBAUD_WINDOW_MS. Once frames are valid the speed is
+ * locked; if the link then goes silent for AUTOBAUD_RELOCK_MS (e.g. the FC was
+ * reflashed with another speed) the scan restarts. Locking on CRC-valid frames
+ * (not on "some bytes arrived") is what makes it safe: a wrong baud produces
+ * bytes but never a valid X.25 CRC. */
+static const uint32_t BAUD_CANDIDATES[TELEM1_LINK_BAUD_NUM] = TELEM1_LINK_BAUD_CANDIDATES;
+static const uint32_t AUTOBAUD_WINDOW_MS = 2500;
+static const uint32_t AUTOBAUD_RELOCK_MS = 5000;
+static uint32_t link_baud = TELEM1_LINK_BAUD;
+static uint8_t  baud_idx = 0;
+static bool     baud_locked = false;
+static uint32_t baud_try_start_ms = 0;
+static uint32_t last_valid_frame_ms = 0;
+static uint32_t baud_switches = 0;
+
+static void apply_link_baud(uint32_t baud) {
+  link_baud = baud;
+  Serial2.updateBaudRate(baud);
+  while (Serial2.available() > 0) Serial2.read();   /* discard bytes decoded at the old speed */
+  baud_try_start_ms = millis();
+  baud_switches++;
+  Serial.printf("[LINK] UART2 -> %lu bps (%s)\n", (unsigned long)baud, cfg.baudrate ? "fixed" : "auto");
+}
+
+static void service_autobaud() {
+  if (cfg.baudrate != 0) return;                     /* user forced a fixed speed */
+  uint32_t now = millis();
+  if (baud_locked) {
+    if (now - last_valid_frame_ms > AUTOBAUD_RELOCK_MS) {
+      baud_locked = false;                           /* link lost: rescan from the shared default */
+      baud_idx = 0;
+      apply_link_baud(BAUD_CANDIDATES[0]);
+    }
+    return;
+  }
+  if (now - baud_try_start_ms > AUTOBAUD_WINDOW_MS) {
+    baud_idx = (uint8_t)((baud_idx + 1) % TELEM1_LINK_BAUD_NUM);
+    apply_link_baud(BAUD_CANDIDATES[baud_idx]);
+  }
+}
+
 static void load_config() {
   prefs.begin("px4_bridge", true);
   String s = prefs.getString("ssid", "Pixhawk_MAVLink");
   String p = prefs.getString("pass", "pixhawk1234");
   cfg.channel  = (uint8_t)prefs.getUChar("chan", 6);
   cfg.udp_port = (uint16_t)prefs.getUShort("port", 14550);
-  cfg.baudrate = prefs.getUInt("baud", 921600);
-  cfg.rx_pin   = (uint8_t)prefs.getUChar("rx", 15);
-  cfg.tx_pin   = (uint8_t)prefs.getUChar("tx", 13);
+  cfg.baudrate = prefs.getUInt("baud2", 0);   /* 0 = AUTO (recommended); new key drops old 921600 default */
+  cfg.rx_pin   = (uint8_t)prefs.getUChar("rx", TELEM1_ESP32_RX_PIN);
+  cfg.tx_pin   = (uint8_t)prefs.getUChar("tx", TELEM1_ESP32_TX_PIN);
   prefs.end();
 
   strlcpy(cfg.ssid, s.c_str(), sizeof(cfg.ssid));
   strlcpy(cfg.password, p.c_str(), sizeof(cfg.password));
   if (cfg.channel < 1 || cfg.channel > 13) cfg.channel = 6;
   if (cfg.udp_port == 0) cfg.udp_port = 14550;
-  if (cfg.baudrate == 0) cfg.baudrate = 921600;
 }
 
 static void save_config() {
@@ -119,13 +166,18 @@ static void save_config() {
   prefs.putString("pass", cfg.password);
   prefs.putUChar("chan", cfg.channel);
   prefs.putUShort("port", cfg.udp_port);
-  prefs.putUInt("baud", cfg.baudrate);
+  prefs.putUInt("baud2", cfg.baudrate);
   prefs.putUChar("rx", cfg.rx_pin);
   prefs.putUChar("tx", cfg.tx_pin);
   prefs.end();
 }
 
 static void handle_mav_msg() {
+  last_valid_frame_ms = millis();
+  if (!baud_locked) {
+    baud_locked = true;
+    Serial.printf("[LINK] MAVLink locked @ %lu bps\n", (unsigned long)link_baud);
+  }
   mav_ok_total++;
   mav_ok_cur++;
   if (pkt_len < 64) memset(payload + pkt_len, 0, 64 - pkt_len);
@@ -252,6 +304,7 @@ static const char INDEX_HTML[] PROGMEM = R"rawliteral(
       <div class="stat"><div class="k">Alt / Thr / Batt</div><div class="v" id="hud">0m / 0%</div></div>
       <div class="stat"><div class="k">UDP TX / RX</div><div class="v" id="udp_io">0 / 0 B</div></div>
       <div class="stat"><div class="k">WiFi Clients</div><div class="v" id="sta">0</div></div>
+      <div class="stat"><div class="k">TELEM1 Baud</div><div class="v" id="lbaud">-</div></div>
     </div>
   </div>
   <form class="card" id="cfgForm">
@@ -263,9 +316,10 @@ static const char INDEX_HTML[] PROGMEM = R"rawliteral(
       <div><label>MAVLink UDP Port</label><input name="port" id="port" type="number" min="1024" max="65535" required></div>
       <div><label>TELEM1 Baudrate</label>
         <select name="baud" id="baud">
-          <option value="57600">57600</option>
-          <option value="115200">115200</option>
-          <option value="921600">921600 (Default)</option>
+          <option value="0">AUTO (khuyến nghị, mặc định 115200)</option>
+          <option value="57600">57600 (cố định)</option>
+          <option value="115200">115200 (cố định)</option>
+          <option value="921600">921600 (cố định)</option>
         </select>
       </div>
       <div><label>UART2 Pins (RX / TX)</label>
@@ -297,6 +351,8 @@ async function pollStatus(){
     hud.textContent = d.alt.toFixed(1)+'m / '+d.thr+'% / '+(d.batt_mv/1000).toFixed(2)+'V';
     udp_io.textContent = d.udp_tx + ' / ' + d.udp_rx + ' B';
     sta.textContent = d.sta;
+    lbaud.textContent = d.baud + (d.fixed ? ' (cố định)' : (d.locked ? ' (auto, khóa)' : ' (đang dò...)'));
+    lbaud.style.color = d.locked ? '' : '#F59E0B';
   }catch(e){}
 }
 cfgForm.onsubmit = async (e)=>{
@@ -346,7 +402,11 @@ static void setup_web_server() {
     json += "\"batt_pct\":" + String(batt_pct) + ",";
     json += "\"udp_tx\":" + String(udp_tx_bytes) + ",";
     json += "\"udp_rx\":" + String(udp_rx_bytes) + ",";
-    json += "\"sta\":" + String(WiFi.softAPgetStationNum()) + "}";
+    json += "\"sta\":" + String(WiFi.softAPgetStationNum()) + ",";
+    json += "\"baud\":" + String(link_baud) + ",";
+    json += "\"fixed\":" + String(cfg.baudrate ? "true" : "false") + ",";
+    json += "\"locked\":" + String(baud_locked ? "true" : "false") + ",";
+    json += "\"baud_switches\":" + String(baud_switches) + "}";
     server.send(200, "application/json", json);
   });
 
@@ -357,7 +417,10 @@ static void setup_web_server() {
     }
     if (server.hasArg("chan")) cfg.channel = (uint8_t)constrain(server.arg("chan").toInt(), 1, 13);
     if (server.hasArg("port")) cfg.udp_port = (uint16_t)constrain(server.arg("port").toInt(), 1024, 65535);
-    if (server.hasArg("baud")) cfg.baudrate = (uint32_t)server.arg("baud").toInt();
+    if (server.hasArg("baud")) {
+      uint32_t b = (uint32_t)server.arg("baud").toInt();
+      cfg.baudrate = (b == 0 || b == 57600 || b == 115200 || b == 230400 || b == 921600) ? b : 0;
+    }
     if (server.hasArg("rx"))   cfg.rx_pin = (uint8_t)constrain(server.arg("rx").toInt(), 0, 39);
     if (server.hasArg("tx"))   cfg.tx_pin = (uint8_t)constrain(server.arg("tx").toInt(), 0, 39);
     save_config();
@@ -377,7 +440,10 @@ void setup() {
   Serial.begin(115200);
   load_config();
 
-  Serial2.begin(cfg.baudrate, SERIAL_8N1, cfg.rx_pin, cfg.tx_pin);
+  Serial2.setRxBufferSize(2048);   /* must precede begin(); absorbs WiFi/web latency */
+  link_baud = cfg.baudrate ? cfg.baudrate : TELEM1_LINK_BAUD;
+  Serial2.begin(link_baud, SERIAL_8N1, cfg.rx_pin, cfg.tx_pin);
+  baud_try_start_ms = millis();
 
   WiFi.mode(WIFI_AP);
   IPAddress ap_ip(192, 168, 4, 1);
@@ -390,8 +456,9 @@ void setup() {
 
   Serial.println("============================================================");
   Serial.printf(" WiFi AP: %s | Pass: %s | IP: 192.168.4.1\n", cfg.ssid, cfg.password);
-  Serial.printf(" UDP MAVLink Port: %u | UART2 RX:%u TX:%u @ %u bps\n",
-                cfg.udp_port, cfg.rx_pin, cfg.tx_pin, cfg.baudrate);
+  Serial.printf(" UDP MAVLink Port: %u | UART2 RX:%u TX:%u @ %lu bps (%s)\n",
+                cfg.udp_port, cfg.rx_pin, cfg.tx_pin, (unsigned long)link_baud,
+                cfg.baudrate ? "fixed" : "auto");
   Serial.println("============================================================");
   last_stat_ms = millis();
 }
@@ -439,7 +506,10 @@ void loop() {
     }
   }
 
-  // 3. 1-second stats roll-over
+  // 3. Auto-baud supervision (no-op when a fixed speed is configured)
+  service_autobaud();
+
+  // 4. 1-second stats roll-over
   uint32_t now = millis();
   if (now - last_stat_ms >= 1000) {
     last_stat_ms = now;

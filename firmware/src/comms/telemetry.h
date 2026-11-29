@@ -9,6 +9,7 @@
 
 #include "ch.h"
 #include "hal.h"
+#include "telem1_link.h"   /* shared TELEM1 <-> ESP32 link speed (repo /shared) */
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
@@ -26,7 +27,7 @@ extern "C" {
 /*
  * Default Baud Rates
  */
-#define TELEM1_DEFAULT_BAUD         921600U  /* High-speed Telemetry / WiFi Bridge baud rate */
+#define TELEM1_DEFAULT_BAUD         ((uint32_t)TELEM1_LINK_BAUD)  /* shared/telem1_link.h: same value as ESP32 */
 #define TELEM2_DEFAULT_BAUD         57600U   /* Standard OSD / Companion baud rate */
 
 /*

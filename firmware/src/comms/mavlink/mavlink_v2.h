@@ -30,10 +30,12 @@ extern "C" {
 #define MAV_MSG_ID_PARAM_SET            23U
 #define MAV_MSG_ID_ATTITUDE             30U
 #define MAV_MSG_ID_GLOBAL_POSITION_INT  33U
+#define MAV_MSG_ID_SERVO_OUTPUT_RAW     36U
 #define MAV_MSG_ID_RC_CHANNELS          65U
 #define MAV_MSG_ID_VFR_HUD              74U
 #define MAV_MSG_ID_COMMAND_LONG         76U
 #define MAV_MSG_ID_COMMAND_ACK          77U
+#define MAV_MSG_ID_ATTITUDE_TARGET      83U
 
 /* Common Enumerations */
 #define MAV_TYPE_QUADROTOR              2U
@@ -45,11 +47,13 @@ extern "C" {
 #define MAV_STATE_ACTIVE                4U
 #define MAV_STATE_CRITICAL              5U
 #define MAV_PARAM_TYPE_REAL32           9U
+#define MAV_CMD_PREFLIGHT_STORAGE       245U
 #define MAV_CMD_COMPONENT_ARM_DISARM    400U
 #define MAV_RESULT_ACCEPTED             0U
 #define MAV_RESULT_TEMPORARILY_REJECTED 1U
 #define MAV_RESULT_DENIED               2U
 #define MAV_RESULT_UNSUPPORTED          3U
+#define MAV_RESULT_FAILED               4U
 
 typedef struct {
   uint8_t  len;
@@ -119,6 +123,14 @@ size_t mavlink_v2_pack(uint8_t *out_buf,
                        uint8_t full_payload_len);
 
 /* Typed Encoders */
+/** ATTITUDE_TARGET (#83): q = setpoint attitude, body rates = rate setpoint [rad/s], thrust [0..1] */
+size_t mavlink_v2_encode_attitude_target(uint8_t *out, uint8_t sysid, uint8_t compid, uint8_t *seq,
+                                         uint32_t time_boot_ms, const float q[4],
+                                         float roll_rate, float pitch_rate, float yaw_rate,
+                                         float thrust);
+/** SERVO_OUTPUT_RAW (#36): motor outputs [us] on channels 1..4 (others 0) */
+size_t mavlink_v2_encode_servo_output_raw(uint8_t *out, uint8_t sysid, uint8_t compid, uint8_t *seq,
+                                          uint32_t time_usec, const uint16_t servo[4]);
 size_t mavlink_v2_encode_heartbeat(uint8_t *out, uint8_t sysid, uint8_t compid, uint8_t *seq,
                                    uint32_t custom_mode, uint8_t type, uint8_t autopilot,
                                    uint8_t base_mode, uint8_t system_status);

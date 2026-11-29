@@ -55,6 +55,24 @@ pub struct FlightState {
     pub rc_protocol: String,
     pub rc_channel_count: u8,
     pub rc_channels: [u16; 16],
+
+    // Control-loop tuning telemetry (USB `CTL:[...]` or MAVLink ATTITUDE_TARGET/SERVO_OUTPUT_RAW)
+    /// True once the firmware has sent at least one control-loop sample
+    pub ctl_valid: bool,
+    /// Incremented on every new control sample (lets the plotter skip duplicates)
+    pub ctl_seq: u64,
+    /// Attitude setpoint [roll, pitch, yaw] in degrees
+    pub sp_att_deg: [f32; 3],
+    /// Body-rate setpoint [p, q, r] in deg/s
+    pub rate_sp_dps: [f32; 3],
+    /// Measured body rate [p, q, r] in deg/s
+    pub rate_dps: [f32; 3],
+    /// Motor outputs M1..M4 in microseconds
+    pub motor_pwm: [u16; 4],
+    /// Collective thrust setpoint 0..1
+    pub thrust_sp: f32,
+    /// Flight mode (0 = STABILIZE, 1 = ALT_HOLD, 2 = ACRO)
+    pub flight_mode: u8,
 }
 
 impl Default for FlightState {
@@ -94,6 +112,14 @@ impl Default for FlightState {
             rc_protocol: "NONE".to_string(),
             rc_channel_count: 0,
             rc_channels: [1500; 16],
+            ctl_valid: false,
+            ctl_seq: 0,
+            sp_att_deg: [0.0; 3],
+            rate_sp_dps: [0.0; 3],
+            rate_dps: [0.0; 3],
+            motor_pwm: [0; 4],
+            thrust_sp: 0.0,
+            flight_mode: 0,
         }
     }
 }

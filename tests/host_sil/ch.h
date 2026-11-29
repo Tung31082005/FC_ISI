@@ -48,6 +48,8 @@ static inline void chMtxLock(mutex_t *mp) { if (mp) (*mp)++; }
 static inline void chMtxUnlock(mutex_t *mp) { if (mp && *mp > 0) (*mp)--; }
 static inline void chThdSleepMilliseconds(uint32_t ms) { sil_advance_time_ms(ms); }
 static inline void chThdSleepMicroseconds(uint32_t us) { (void)us; }
+static inline systime_t chTimeAddX(systime_t t, sysinterval_t i) { return (systime_t)(t + i); }
+static inline sysinterval_t chTimeDiffX(systime_t a, systime_t b) { return (sysinterval_t)(b - a); }
 static inline void chSysLock(void) {}
 static inline void chSysUnlock(void) {}
 

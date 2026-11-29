@@ -44,6 +44,12 @@ typedef struct {
   output_queue_t ibqueue;
 } SerialUSBDriver;
 
+/* Minimal SerialDriver for TELEM1 (SD2) output-queue room checks */
+typedef struct { size_t empty; } sil_oqueue_t;
+typedef struct { sil_oqueue_t oqueue; } SerialDriver;
+extern SerialDriver SD2;
+static inline size_t oqGetEmptyI(sil_oqueue_t *q) { return q->empty; }
+
 typedef struct { int dummy; } I2CDriver;
 typedef struct { int dummy; } SPIDriver;
 typedef uint32_t i2cflags_t;

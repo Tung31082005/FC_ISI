@@ -27,6 +27,7 @@ pub struct GcsApp {
     pub param_mgr: ParamManager,
     pub radio_state: crate::ui::radio_view::RadioViewState,
     pub calib_state: crate::ui::calib_view::CalibViewState,
+    pub tuning_state: crate::ui::tuning_view::TuningViewState,
     // Multi-stage telemetry filter & frame-rate independent smoothed variables
     pub filter: AttitudeFilter,
     pub display_roll: f32,
@@ -75,6 +76,7 @@ impl GcsApp {
             param_mgr: ParamManager::new(),
             radio_state: crate::ui::radio_view::RadioViewState::default(),
             calib_state: crate::ui::calib_view::CalibViewState::default(),
+            tuning_state: crate::ui::tuning_view::TuningViewState::default(),
             filter: AttitudeFilter::new(),
             display_roll: 0.0_f32,
             display_pitch: 0.0_f32,
@@ -127,6 +129,8 @@ impl eframe::App for GcsApp {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         // Drain pending telemetry packets and take the freshest state
         while let Ok(new_state) = self.rx.try_recv() {
+            // Record every control-loop sample (not just the freshest) for the TUN plots
+            self.tuning_state.push_sample(&new_state);
             self.state = new_state;
         }
 
@@ -855,6 +859,7 @@ impl eframe::App for GcsApp {
                     (4, "PRM", "Vehicle Parameters & Compass (QGC Style)"),
                     (5, "RC",  "Radio Transmitter Setup & Channels (QGC Style)"),
                     (6, "CAL", "Sensor Calibration & Pre-Flight Checklist"),
+                    (7, "TUN", "Real-time Response Analysis & PID Tuning"),
                 ];
 
                 ui.vertical_centered(|ui| {
@@ -997,6 +1002,20 @@ impl eframe::App for GcsApp {
                                     [icon_center + vec2(0.0_f32, 5.0_f32), icon_center + vec2(0.0_f32, 9.5_f32)],
                                     Stroke::new(1.3_f32, icon_col),
                                 );
+                            }
+                            7 => {
+                                // TUN step-response glyph: setpoint step + damped response curve
+                                let o = icon_center + vec2(-9.0_f32, 6.0_f32);
+                                ui.painter().line_segment([o, o + vec2(18.0_f32, 0.0_f32)], Stroke::new(1.0_f32, icon_col));
+                                ui.painter().line_segment([o, o + vec2(0.0_f32, -14.0_f32)], Stroke::new(1.0_f32, icon_col));
+                                let pts: Vec<Pos2> = (0..=12)
+                                    .map(|k| {
+                                        let x = k as f32 * 1.5_f32;
+                                        let y = 1.0_f32 - (-x / 4.0_f32).exp() * (x * 0.9_f32).cos();
+                                        o + vec2(x, -y * 9.0_f32)
+                                    })
+                                    .collect();
+                                ui.painter().add(egui::Shape::line(pts, Stroke::new(1.3_f32, icon_col)));
                             }
                             _ => {}
                         }
@@ -1181,6 +1200,15 @@ impl eframe::App for GcsApp {
                             );
                         }
                     });
+            }
+            7 => {
+                crate::ui::tuning_view::render_tuning_view(
+                    ctx,
+                    &mut self.tuning_state,
+                    &mut self.param_mgr,
+                    &self.state,
+                    &self.tx_cmd,
+                );
             }
             _ => {
                 self.render_hud_view(ctx);

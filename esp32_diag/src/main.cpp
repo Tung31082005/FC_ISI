@@ -1,6 +1,6 @@
 /**
  * @file    main.cpp
- * @brief   Stage 1 ESP32 Diagnostic Bridge: Pixhawk TELEM1 (UART2 @ 57600) -> USB Serial (115200)
+ * @brief   Stage 1 ESP32 Diagnostic Bridge: Pixhawk TELEM1 (UART2 @ TELEM1_LINK_BAUD) -> USB Serial (115200)
  * @details No WiFi enabled in Stage 1. Validates MAVLink v2 framing, X.25 CRC-16 + CRC_EXTRA,
  *          packet loss (seq), and 2-way PARAM_REQUEST_LIST before enabling WiFi UDP.
  *
@@ -15,9 +15,10 @@
 #include <math.h>
 #include <string.h>
 
-#define TELEM_RX_PIN 15
-#define TELEM_TX_PIN 13
-#define TELEM_BAUD   57600
+#include "telem1_link.h"   /* shared with firmware: same TELEM1 speed and pins */
+#define TELEM_RX_PIN TELEM1_ESP32_RX_PIN
+#define TELEM_TX_PIN TELEM1_ESP32_TX_PIN
+#define TELEM_BAUD   TELEM1_LINK_BAUD
 
 static inline uint16_t crc_acc(uint8_t b, uint16_t crc) {
   uint8_t tmp = b ^ (uint8_t)(crc & 0xFFU);
@@ -38,6 +39,8 @@ static uint8_t mav_crc_extra(uint32_t msgid) {
     case 74: return 20;   // VFR_HUD
     case 76: return 152;  // COMMAND_LONG
     case 77: return 143;  // COMMAND_ACK
+    case 36: return 222;  // SERVO_OUTPUT_RAW
+    case 83: return 22;   // ATTITUDE_TARGET
     default: return 0;
   }
 }
@@ -204,7 +207,7 @@ void setup() {
   Serial2.begin(TELEM_BAUD, SERIAL_8N1, TELEM_RX_PIN, TELEM_TX_PIN);
   delay(500);
   Serial.println("============================================================");
-  Serial.println(" ESP32 Stage-1 MAVLink v2 Diagnostic (TELEM1 57600 -> USB)");
+  Serial.printf(" ESP32 Stage-1 MAVLink v2 Diagnostic (TELEM1 %lu -> USB)\n", (unsigned long)TELEM_BAUD);
   Serial.println(" WiFi: OFF | Type 'p' + Enter to test PARAM_REQUEST_LIST");
   Serial.println("============================================================");
   last_report_ms = millis();

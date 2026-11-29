@@ -171,7 +171,7 @@ CPPWARN = -Wall -Wextra -Wundef
 #
 UDEFS = -DCHPRINTF_USE_FLOAT=1
 UADEFS =
-UINCDIR =
+UINCDIR = ../shared
 ULIBDIR =
 ULIBS = -lm
 

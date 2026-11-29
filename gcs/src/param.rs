@@ -404,6 +404,46 @@ impl ParamManager {
             43, "FLT_MODE3", 2.0, 0.0, 2.0, ParamCategory::Radio,
             "Flight Mode for 3-pos switch POS 3 (> 1700us).", "mode", flt_opts
         ));
+
+        // 44..50: Altitude Hold / Vertical Control (appended in firmware, FRAM-compatible)
+        p.push(ParamItem::new(
+            44, "MPC_THR_HOVER", 0.45, 0.15, 0.80, ParamCategory::Attitude,
+            "Hover throttle (learned in flight, saved on disarm). Stick centre = this value.", "norm", vec![]
+        ));
+        p.push(ParamItem::new(
+            45, "MPC_HOVER_LRN", 1.0, 0.0, 1.0, ParamCategory::Attitude,
+            "Learn hover throttle in flight.", "bool", vec![(0.0, "0: Fixed"), (1.0, "1: Learn")]
+        ));
+        p.push(ParamItem::new(
+            46, "MPC_THR_CURVE", 0.0, 0.0, 1.0, ParamCategory::Attitude,
+            "STABILIZE throttle curve.", "enum", vec![(0.0, "0: Stick 50% = hover"), (1.0, "1: Linear")]
+        ));
+        p.push(ParamItem::new(
+            47, "MPC_Z_P", 1.0, 0.10, 3.00, ParamCategory::Attitude,
+            "ALT_HOLD height error -> climb rate gain.", "1/s", vec![]
+        ));
+        p.push(ParamItem::new(
+            48, "MPC_Z_VEL_P", 4.0, 0.50, 15.0, ParamCategory::Attitude,
+            "ALT_HOLD climb-rate P gain.", "(m/s2)/(m/s)", vec![]
+        ));
+        p.push(ParamItem::new(
+            49, "MPC_Z_VEL_I", 2.0, 0.00, 6.00, ParamCategory::Attitude,
+            "ALT_HOLD climb-rate I gain.", "(m/s2)/m", vec![]
+        ));
+        p.push(ParamItem::new(
+            50, "MPC_Z_VEL_D", 0.0, 0.00, 2.00, ParamCategory::Attitude,
+            "ALT_HOLD climb-rate D gain.", "", vec![]
+        ));
+
+        // 51..52: Level-horizon trim (CLI `cal_level`)
+        p.push(ParamItem::new(
+            51, "SENS_BOARD_X_OFF", 0.0, -10.0, 10.0, ParamCategory::Sensors,
+            "Board roll trim (AHRS roll when frame is level). Set by cal_level.", "deg", vec![]
+        ));
+        p.push(ParamItem::new(
+            52, "SENS_BOARD_Y_OFF", 0.0, -10.0, 10.0, ParamCategory::Sensors,
+            "Board pitch trim (AHRS pitch when frame is level). Set by cal_level.", "deg", vec![]
+        ));
     }
 
     /// Parse machine-parseable `[PARAM_VAL] <id> <name> <val> <def> <min> <max>` from Pixhawk CLI
@@ -507,9 +547,9 @@ mod tests {
     #[test]
     fn test_param_default_catalog_initialization() {
         let mgr = ParamManager::new();
-        assert_eq!(mgr.params.len(), 44);
-        assert_eq!(mgr.category_count(ParamCategory::Sensors), 16);
-        assert_eq!(mgr.category_count(ParamCategory::Attitude), 4);
+        assert_eq!(mgr.params.len(), 53);
+        assert_eq!(mgr.category_count(ParamCategory::Sensors), 18);
+        assert_eq!(mgr.category_count(ParamCategory::Attitude), 11);
         assert_eq!(mgr.category_count(ParamCategory::Rate), 12);
         assert_eq!(mgr.category_count(ParamCategory::Safety), 4);
         assert_eq!(mgr.category_count(ParamCategory::Radio), 8);
@@ -540,7 +580,7 @@ mod tests {
         let mut mgr = ParamManager::new();
         mgr.selected_category = ParamCategory::Sensors;
         let sensor_indices = mgr.get_filtered_params();
-        assert_eq!(sensor_indices.len(), 16);
+        assert_eq!(sensor_indices.len(), 18);
 
         mgr.search_query = "ROT".to_string();
         let rot_indices = mgr.get_filtered_params();

@@ -152,6 +152,19 @@ typedef enum {
   PARAM_FLT_MODE2,          /* Position 2 (1300..1700us) */
   PARAM_FLT_MODE3,          /* Position 3 (> 1700us) */
 
+  /* Altitude Hold / Vertical Control (PX4 MPC_* naming, appended to keep FRAM indices stable) */
+  PARAM_MPC_THR_HOVER,      /* Hover throttle [0..1], learned in flight & saved on disarm */
+  PARAM_MPC_HOVER_LEARN,    /* 1 = learn hover throttle in flight, 0 = fixed MPC_THR_HOVER */
+  PARAM_MPC_THR_CURVE,      /* 0 = STABILIZE stick mid (50%) maps to hover thrust, 1 = linear */
+  PARAM_MPC_Z_P,            /* Height error -> climb rate gain [1/s] */
+  PARAM_MPC_Z_VEL_P,        /* Climb rate error -> vertical accel P gain [(m/s^2)/(m/s)] */
+  PARAM_MPC_Z_VEL_I,        /* Climb rate error -> vertical accel I gain [(m/s^2)/m] */
+  PARAM_MPC_Z_VEL_D,        /* Climb rate error -> vertical accel D gain [m/s^2 / (m/s^2)] */
+
+  /* Board Level Horizon Trim (PX4 SENS_BOARD_*_OFF): corrects drift from tilted FC mounting */
+  PARAM_SENS_BOARD_X_OFF,   /* Roll trim [deg] (measured roll when airframe is level) */
+  PARAM_SENS_BOARD_Y_OFF,   /* Pitch trim [deg] (measured pitch when airframe is level) */
+
   PARAM_COUNT
 } param_id_t;
 
@@ -241,6 +254,12 @@ int param_find_by_name(const char *name);
  * @brief   Get read-only pointer to in-RAM parameter entry descriptor.
  */
 const param_entry_t* param_get_entry(param_id_t id);
+
+/**
+ * @brief   Re-reads the parameter table from FRAM, discarding unsaved RAM changes.
+ * @return  true on success (valid CRC), false if FRAM is absent or the table is corrupt.
+ */
+bool param_reload(void);
 
 #ifdef __cplusplus
 }

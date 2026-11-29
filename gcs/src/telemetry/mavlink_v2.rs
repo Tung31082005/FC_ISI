@@ -15,8 +15,11 @@ pub const MAV_MSG_ID_RC_CHANNELS: u32 = 65;
 pub const MAV_MSG_ID_VFR_HUD: u32 = 74;
 pub const MAV_MSG_ID_COMMAND_LONG: u32 = 76;
 pub const MAV_MSG_ID_COMMAND_ACK: u32 = 77;
+pub const MAV_MSG_ID_SERVO_OUTPUT_RAW: u32 = 36;
+pub const MAV_MSG_ID_ATTITUDE_TARGET: u32 = 83;
 
 pub const MAV_CMD_COMPONENT_ARM_DISARM: u16 = 400;
+pub const MAV_CMD_PREFLIGHT_STORAGE: u16 = 245;
 pub const MAV_PARAM_TYPE_REAL32: u8 = 9;
 pub const MAV_MODE_FLAG_SAFETY_ARMED: u8 = 0x80;
 
@@ -91,6 +94,8 @@ pub fn crc_extra(msgid: u32) -> Option<u8> {
         MAV_MSG_ID_VFR_HUD => Some(20),
         MAV_MSG_ID_COMMAND_LONG => Some(152),
         MAV_MSG_ID_COMMAND_ACK => Some(143),
+        MAV_MSG_ID_SERVO_OUTPUT_RAW => Some(222),
+        MAV_MSG_ID_ATTITUDE_TARGET => Some(22),
         _ => None,
     }
 }
@@ -328,6 +333,7 @@ pub fn apply_mavlink_msg(
         MAV_MSG_ID_HEARTBEAT => {
             let p = padded_payload::<9>(msg);
             let base_mode = p[6];
+            state.flight_mode = get_u16_le(&p[0..2]) as u8; /* custom_mode = flight_mode_t */
             let armed = (base_mode & MAV_MODE_FLAG_SAFETY_ARMED) != 0;
             state.is_armed = armed;
             state.safety_desc = if armed {
@@ -363,6 +369,11 @@ pub fn apply_mavlink_msg(
                 yaw_deg += 360.0;
             }
             state.yaw_deg = yaw_deg % 360.0;
+            state.rate_dps = [
+                get_f32_le(&p[16..20]).to_degrees(),
+                get_f32_le(&p[20..24]).to_degrees(),
+                get_f32_le(&p[24..28]).to_degrees(),
+            ];
             *attitude_packets += 1;
         }
         MAV_MSG_ID_GLOBAL_POSITION_INT => {
@@ -418,6 +429,32 @@ pub fn apply_mavlink_msg(
                 let _ = tx_cli.send(format!("[PARAM_VAL] {} {} {:.6}", index, name, val));
             }
         }
+        MAV_MSG_ID_ATTITUDE_TARGET => {
+            let p = padded_payload::<37>(msg);
+            let q0 = get_f32_le(&p[4..8]);
+            let q1 = get_f32_le(&p[8..12]);
+            let q2 = get_f32_le(&p[12..16]);
+            let q3 = get_f32_le(&p[16..20]);
+            let roll = (2.0 * (q0 * q1 + q2 * q3)).atan2(1.0 - 2.0 * (q1 * q1 + q2 * q2));
+            let sinp = (2.0 * (q0 * q2 - q3 * q1)).clamp(-1.0, 1.0);
+            let pitch = sinp.asin();
+            let yaw = (2.0 * (q0 * q3 + q1 * q2)).atan2(1.0 - 2.0 * (q2 * q2 + q3 * q3));
+            state.sp_att_deg = [roll.to_degrees(), pitch.to_degrees(), yaw.to_degrees()];
+            state.rate_sp_dps = [
+                get_f32_le(&p[20..24]).to_degrees(),
+                get_f32_le(&p[24..28]).to_degrees(),
+                get_f32_le(&p[28..32]).to_degrees(),
+            ];
+            state.thrust_sp = get_f32_le(&p[32..36]);
+            state.ctl_valid = true;
+            state.ctl_seq = state.ctl_seq.wrapping_add(1);
+        }
+        MAV_MSG_ID_SERVO_OUTPUT_RAW => {
+            let p = padded_payload::<21>(msg);
+            for i in 0..4 {
+                state.motor_pwm[i] = get_u16_le(&p[4 + i * 2..6 + i * 2]);
+            }
+        }
         MAV_MSG_ID_COMMAND_ACK => {
             let p = padded_payload::<10>(msg);
             let cmd = get_u16_le(&p[0..2]);
@@ -453,6 +490,13 @@ pub fn encode_cli_command_to_mavlink(cmd_str: &str, seq: &mut u8) -> Option<Vec<
             1,
             MAV_CMD_COMPONENT_ARM_DISARM,
             [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        ));
+    }
+    if trimmed.eq_ignore_ascii_case("param_save") {
+        // MAV_CMD_PREFLIGHT_STORAGE, param1 = 1 (write all parameters to FRAM)
+        return Some(encode_command_long(
+            255, 190, seq, 1, 1, MAV_CMD_PREFLIGHT_STORAGE,
+            [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         ));
     }
     if let Some(rest) = trimmed.strip_prefix("param_set ") {

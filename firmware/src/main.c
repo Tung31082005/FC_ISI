@@ -303,7 +303,7 @@ int main(void) {
 
   /*
    * Initialize Telemetry Ports (TELEM1 / USART2 & TELEM2 / USART3).
-   * TELEM1 runs dedicated MAVLink v2 (57600 bps) in MavlinkThread @ NORMALPRIO - 1.
+   * TELEM1 runs dedicated MAVLink v2 (TELEM1_LINK_BAUD, shared/telem1_link.h) in MavlinkThread @ NORMALPRIO - 1.
    */
   bool telem_status = telemetry_init();
   if (telem_status) {
@@ -366,9 +366,39 @@ int main(void) {
     safety_update();
 
     /*
-     * Update Master Flight Controller Outer Loop (50Hz):
-     * Reads RC sticks, runs Angle/Attitude P loop & Altitude Hold -> generates rates & thrust
+     * Apply parameters hot-tuned over MAVLink (ESP32 WiFi / GCS UDP) in THIS thread:
+     * PID gains, ALT_HOLD gains, level trim and calibrations take effect immediately
+     * without racing the outer-loop state. (FRAM persistence is handled by the
+     * MAVLink service with a deferred, coalesced write.)
      */
+    {
+      uint64_t changed = mavlink_service_take_param_changes();
+      for (int id = 0; changed != 0U && id < PARAM_COUNT; id++) {
+        if ((changed & (1ULL << (uint32_t)id)) != 0U) {
+          cli_apply_param(id);
+          changed &= ~(1ULL << (uint32_t)id);
+        }
+      }
+    }
+
+    /*
+     * Update Master Flight Controller Outer Loop (50Hz):
+     * Reads RC sticks, runs Angle/Attitude P loop & Altitude Hold -> generates rates & thrust.
+     * dt is measured: this loop also formats/prints USB telemetry and polls I2C, so its
+     * real period is longer than the 20 ms sleep; a hard-coded 0.02 s skews yaw-rate
+     * integration and the ALT_HOLD integrator / hover learning.
+     */
+    static systime_t last_outer_time = 0;
+    systime_t outer_now = chVTGetSystemTime();
+    float outer_dt = 0.02f;
+    if (last_outer_time != 0) {
+      outer_dt = (float)TIME_I2US(chTimeDiffX(last_outer_time, outer_now)) * 1e-6f;
+      if (outer_dt < 0.005f || outer_dt > 0.1f) {
+        outer_dt = 0.02f;
+      }
+    }
+    last_outer_time = outer_now;
+
     rc_input_data_t rc_cur;
     rc_input_get_data(&rc_cur);
     ahrs_state_t ahrs_cur;
@@ -379,7 +409,7 @@ int main(void) {
                                         ahrs_cur_ok ? &ahrs_cur : NULL,
                                         alt_cur_ok ? &alt_cur : NULL,
                                         safety_is_armed(),
-                                        0.02f);
+                                        outer_dt);
 
     if (mpu_status == MSG_OK) {
       /* Thread-safe atomic snapshot retrieval (< 100ns) */
@@ -502,7 +532,7 @@ int main(void) {
 
     /* Full 50 Hz High-Speed Telemetry Streaming (Every 20ms cycle - PX4 Native USB Rate) */
     if (!cli_is_dumping()) {
-      static char msg_buf[768];
+      static char msg_buf[1024];
       char l3g_str[64];
       char sd_str[32];
       char fram_str[32];
@@ -525,6 +555,34 @@ int main(void) {
                    (double)ahrs.roll_deg, (double)ahrs.pitch_deg, (double)ahrs.yaw_deg);
       } else {
         chsnprintf(att_str, sizeof(att_str), "ATT:[ALIGNING]");
+      }
+
+      /*
+       * Control-loop tuning snapshot for the GCS "TUN" tab (setpoint vs response):
+       * CTL:[sp_roll,sp_pitch,sp_yaw ; rate_sp p,q,r ; rate p,q,r ; M1..M4 ; thrust ; mode]
+       * Angles in deg, rates in deg/s, motors in us, thrust 0..1, mode = flight_mode_t.
+       * ';' separates groups because ' | ' is the top-level field separator.
+       */
+      char ctl_str[128];
+      {
+        flight_controller_status_t fc_dbg;
+        flight_controller_get_status(&fc_dbg);
+        const float r2d = 57.2957795f;
+        chsnprintf(ctl_str, sizeof(ctl_str),
+                   "CTL:[%d,%d,%d;%d,%d,%d;%d,%d,%d;%u,%u,%u,%u;%d;%u]",
+                   (int)lroundf(fc_dbg.target_roll_deg * 10.0f),
+                   (int)lroundf(fc_dbg.target_pitch_deg * 10.0f),
+                   (int)lroundf(fc_dbg.target_yaw_deg * 10.0f),
+                   (int)lroundf(fc_dbg.target_rate_sp[0] * r2d),
+                   (int)lroundf(fc_dbg.target_rate_sp[1] * r2d),
+                   (int)lroundf(fc_dbg.target_rate_sp[2] * r2d),
+                   (int)lroundf(ahrs_valid ? ahrs.rates_deg[0] : 0.0f),
+                   (int)lroundf(ahrs_valid ? ahrs.rates_deg[1] : 0.0f),
+                   (int)lroundf(ahrs_valid ? ahrs.rates_deg[2] : 0.0f),
+                   (unsigned int)fc_dbg.motor_pwm[0], (unsigned int)fc_dbg.motor_pwm[1],
+                   (unsigned int)fc_dbg.motor_pwm[2], (unsigned int)fc_dbg.motor_pwm[3],
+                   (int)lroundf(fc_dbg.target_thrust * 1000.0f),
+                   (unsigned int)fc_dbg.mode);
       }
 
       /* Altitude Estimator 3-State Snapshot */
@@ -762,12 +820,13 @@ int main(void) {
 
         if (baro_status == MSG_OK && baro_data.healthy) {
           len = chsnprintf(msg_buf, sizeof(msg_buf),
-                           "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s | %s | %s | %s:[P:%6.1fhPa, Alt:%+5.2fm] | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s\r\n",
+                           "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s | %s | %s | %s | %s:[P:%6.1fhPa, Alt:%+5.2fm] | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s\r\n",
                            (unsigned int)imu_rate_hz,
                            (unsigned int)baro_rate_hz,
                            (unsigned int)mag_rate_hz,
                            imu.accel_m_s2[0], imu.accel_m_s2[1], imu.accel_m_s2[2],
                            att_str,
+                           ctl_str,
                            alt_str,
                            pos_str,
                            ms5611_get_type_name(),
@@ -786,9 +845,10 @@ int main(void) {
                            gps_str);
         } else {
           len = chsnprintf(msg_buf, sizeof(msg_buf),
-                           "[1k-IMU] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s | %s | %s | Baro:[FAULT] | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s\r\n",
+                           "[1k-IMU] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s | %s | %s | %s | Baro:[FAULT] | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s\r\n",
                            imu.accel_m_s2[0], imu.accel_m_s2[1], imu.accel_m_s2[2],
                            att_str,
+                           ctl_str,
                            alt_str,
                            pos_str,
                            mag_field_str,

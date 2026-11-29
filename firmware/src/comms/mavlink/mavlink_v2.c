@@ -66,6 +66,8 @@ uint8_t mavlink_v2_crc_extra(uint32_t msgid) {
     case MAV_MSG_ID_VFR_HUD:             return 20U;
     case MAV_MSG_ID_COMMAND_LONG:        return 152U;
     case MAV_MSG_ID_COMMAND_ACK:         return 143U;
+    case MAV_MSG_ID_SERVO_OUTPUT_RAW:    return 222U;
+    case MAV_MSG_ID_ATTITUDE_TARGET:     return 22U;
     default:                             return 0U;
   }
 }
@@ -388,4 +390,30 @@ bool mavlink_v2_decode_command_long(const mavlink_v2_msg_t *msg, mavlink_command
   out->target_component = padded[31];
   out->confirmation     = padded[32];
   return true;
+}
+
+size_t mavlink_v2_encode_attitude_target(uint8_t *out, uint8_t sysid, uint8_t compid, uint8_t *seq,
+                                         uint32_t time_boot_ms, const float q[4],
+                                         float roll_rate, float pitch_rate, float yaw_rate,
+                                         float thrust) {
+  uint8_t p[37];
+  memset(p, 0, sizeof(p));
+  memcpy(&p[0], &time_boot_ms, 4);
+  memcpy(&p[4], q, 16);
+  memcpy(&p[20], &roll_rate, 4);
+  memcpy(&p[24], &pitch_rate, 4);
+  memcpy(&p[28], &yaw_rate, 4);
+  memcpy(&p[32], &thrust, 4);
+  p[36] = 0U; /* type_mask: all fields valid */
+  return mavlink_v2_pack(out, sysid, compid, seq, MAV_MSG_ID_ATTITUDE_TARGET, p, sizeof(p));
+}
+
+size_t mavlink_v2_encode_servo_output_raw(uint8_t *out, uint8_t sysid, uint8_t compid, uint8_t *seq,
+                                          uint32_t time_usec, const uint16_t servo[4]) {
+  uint8_t p[21];
+  memset(p, 0, sizeof(p));
+  memcpy(&p[0], &time_usec, 4);
+  memcpy(&p[4], servo, 8);   /* servo1..4_raw; servo5..8 left 0 */
+  p[20] = 0U;                /* port */
+  return mavlink_v2_pack(out, sysid, compid, seq, MAV_MSG_ID_SERVO_OUTPUT_RAW, p, sizeof(p));
 }

@@ -14,12 +14,19 @@
 #include "gps.h"
 #include "battery.h"
 #include "rc_input.h"
+#include "quaternion.h"
+#include "ch.h"
+#include "hal.h"
 #include <math.h>
 #include <string.h>
 
 #define MAV_SYS_ID          1U
 #define MAV_COMP_ID         1U
-#define PARAMS_PER_CYCLE    4U
+#define PARAMS_PER_CYCLE    2U      /* 2 x 37 B per 20 ms = 3.7 kB/s while listing */
+#define PARAM_SAVE_DELAY_MS 500U    /* coalesce bursts of PARAM_SET into one FRAM write */
+#define PARAM_SAVE_RETRY_MS 1000U
+
+_Static_assert(PARAM_COUNT <= 64, "param change bitmask holds at most 64 parameters");
 
 static mavlink_v2_parser_t parser;
 static uint8_t             tx_seq = 0U;
@@ -28,11 +35,64 @@ static uint32_t            tx_pkt_count = 0U;
 static bool                param_stream_active = false;
 static uint16_t            param_stream_idx = 0U;
 
-static void send_pkt(const uint8_t *buf, size_t len) {
-  if (len > 0U) {
-    telemetry_write(TELEM_PORT_1, buf, len);
-    tx_pkt_count++;
+/* --- Parameter persistence state ---
+ * PARAM_SET only changes RAM immediately; the FRAM write is deferred so a GCS
+ * slider that sends 20 PARAM_SETs per second costs one FRAM write, not 20.
+ * The side effects (PID gains, calibration, trims) are applied by the main
+ * loop via mavlink_service_take_param_changes() so flight-controller state is
+ * only touched from its own thread. */
+static uint64_t            param_changed_mask = 0U;   /* protected by chSysLock */
+static bool                param_save_pending = false;
+static systime_t           param_save_due = 0;
+static uint32_t            param_save_ok = 0U;
+static uint32_t            param_save_fail = 0U;
+static uint32_t            tx_dropped = 0U;
+
+static void mark_param_changed(uint16_t id) {
+  chSysLock();
+  param_changed_mask |= (1ULL << id);
+  chSysUnlock();
+}
+
+static void mark_all_params_changed(void) {
+  chSysLock();
+  param_changed_mask = (PARAM_COUNT >= 64) ? ~0ULL : ((1ULL << PARAM_COUNT) - 1ULL);
+  chSysUnlock();
+}
+
+static void schedule_param_save(uint32_t delay_ms) {
+  param_save_pending = true;
+  param_save_due = chTimeAddX(chVTGetSystemTimeX(), TIME_MS2I(delay_ms));
+}
+
+static void service_param_save(void) {
+  if (!param_save_pending) return;
+  if (chTimeDiffX(param_save_due, chVTGetSystemTimeX()) > TIME_MS2I(60000)) {
+    return; /* deadline not reached yet (diff wrapped => due is in the future) */
   }
+  if (param_save_all()) {
+    param_save_pending = false;
+    param_save_ok++;
+  } else {
+    param_save_fail++;
+    schedule_param_save(PARAM_SAVE_RETRY_MS); /* FRAM busy/absent: retry later */
+  }
+}
+
+static void send_pkt(const uint8_t *buf, size_t len) {
+  if (len == 0U) return;
+  /* Never queue a partial frame: if the TELEM1 TX queue cannot take the whole
+   * packet, drop it entirely. A truncated frame desynchronises the receiver
+   * (ESP32 / GCS) and corrupts the following packets as well. */
+  chSysLock();
+  size_t room = (size_t)oqGetEmptyI(&SD2.oqueue);
+  chSysUnlock();
+  if (room < len) {
+    tx_dropped++;
+    return;
+  }
+  telemetry_write(TELEM_PORT_1, buf, len);
+  tx_pkt_count++;
 }
 
 static void handle_param_set(const mavlink_v2_msg_t *msg) {
@@ -40,31 +100,69 @@ static void handle_param_set(const mavlink_v2_msg_t *msg) {
   if (!mavlink_v2_decode_param_set(msg, &ps)) {
     return;
   }
+  if (ps.target_system != 0U && ps.target_system != MAV_SYS_ID) {
+    return;
+  }
   if (!isfinite(ps.param_value)) {
     return;
   }
 
-  for (uint16_t i = 0U; i < (uint16_t)PARAM_COUNT; i++) {
-    const param_entry_t *entry = param_get_entry((param_id_t)i);
-    if (entry == NULL || entry->name == NULL) continue;
-
-    if (strncmp(entry->name, ps.param_id, 16U) == 0) {
-      float v = ps.param_value;
-      if (v < entry->min_val) v = entry->min_val;
-      if (v > entry->max_val) v = entry->max_val;
-
-      param_set((param_id_t)i, v);
-      flight_controller_sync_params();
-
-      uint8_t tx_buf[MAVLINK_V2_MAX_PACKET_LEN];
-      size_t n = mavlink_v2_encode_param_value(
-          tx_buf, MAV_SYS_ID, MAV_COMP_ID, &tx_seq,
-          entry->name, param_get((param_id_t)i), MAV_PARAM_TYPE_REAL32,
-          (uint16_t)PARAM_COUNT, i);
-      send_pkt(tx_buf, n);
-      break;
-    }
+  int idx = param_find_by_name(ps.param_id);
+  if (idx < 0 || idx >= (int)PARAM_COUNT) {
+    return; /* unknown name: no reply, GCS will time out (MAVLink param protocol) */
   }
+
+  /* 1. RAM: param_set() clamps to [min, max] */
+  param_set((param_id_t)idx, ps.param_value);
+  /* 2. Live effect: applied by the main loop (cli_apply_param) */
+  mark_param_changed((uint16_t)idx);
+  /* 3. Persistence: deferred FRAM write (coalesced) */
+  schedule_param_save(PARAM_SAVE_DELAY_MS);
+
+  /* 4. Echo the value actually stored (after clamping) - required by the protocol */
+  uint8_t tx_buf[MAVLINK_V2_MAX_PACKET_LEN];
+  size_t n = mavlink_v2_encode_param_value(
+      tx_buf, MAV_SYS_ID, MAV_COMP_ID, &tx_seq,
+      param_get_name((param_id_t)idx), param_get((param_id_t)idx), MAV_PARAM_TYPE_REAL32,
+      (uint16_t)PARAM_COUNT, (uint16_t)idx);
+  send_pkt(tx_buf, n);
+}
+
+/**
+ * MAV_CMD_PREFLIGHT_STORAGE (245), param1:
+ *   0 = read all parameters from FRAM (discard unsaved RAM changes)
+ *   1 = write all parameters to FRAM now
+ *   2 = reset all parameters to factory defaults and write them
+ * Read/reset are refused while armed (they would change gains mid-flight).
+ */
+static uint8_t handle_preflight_storage(float param1) {
+  int action = (int)lroundf(param1);
+  bool armed = safety_is_armed();
+
+  if (action == 1) {
+    param_save_pending = false;
+    if (param_save_all()) {
+      param_save_ok++;
+      return MAV_RESULT_ACCEPTED;
+    }
+    param_save_fail++;
+    return MAV_RESULT_FAILED;
+  }
+  if (action == 0 || action == 2) {
+    if (armed) {
+      return MAV_RESULT_DENIED;
+    }
+    bool ok = (action == 0) ? param_reload() : param_reset_defaults();
+    if (!ok) {
+      return MAV_RESULT_FAILED;
+    }
+    param_save_pending = false;
+    mark_all_params_changed();
+    param_stream_active = true; /* push the new values back to the GCS */
+    param_stream_idx = 0U;
+    return MAV_RESULT_ACCEPTED;
+  }
+  return MAV_RESULT_UNSUPPORTED;
 }
 
 static void handle_command_long(const mavlink_v2_msg_t *msg) {
@@ -75,7 +173,9 @@ static void handle_command_long(const mavlink_v2_msg_t *msg) {
 
   uint8_t result = MAV_RESULT_UNSUPPORTED;
 
-  if (cmd.command == MAV_CMD_COMPONENT_ARM_DISARM) {
+  if (cmd.command == MAV_CMD_PREFLIGHT_STORAGE) {
+    result = handle_preflight_storage(cmd.param[0]);
+  } else if (cmd.command == MAV_CMD_COMPONENT_ARM_DISARM) {
     if (cmd.param[0] > 0.5f) {
       safety_prearm_error_t err = PREARM_OK;
       if (safety_arm(&err)) {
@@ -156,6 +256,34 @@ void mavlink_service_poll_50hz(uint32_t uptime_ms) {
 
   /* 2. Paced Parameter Streaming (2 params / 20ms) */
   step_param_stream();
+
+  /* 2b. Deferred FRAM write of hot-tuned parameters */
+  service_param_save();
+
+  /* 25 Hz (phase 0/2): ATTITUDE_TARGET (#83) - setpoints for GCS tuning plots */
+  if ((tick_50hz % 2U) == 0U) {
+    flight_controller_status_t fc;
+    flight_controller_get_status(&fc);
+    quaternion_t qsp;
+    quat_from_euler(&qsp, fc.target_roll_deg * 0.0174532925f,
+                    fc.target_pitch_deg * 0.0174532925f,
+                    fc.target_yaw_deg * 0.0174532925f);
+    const float q[4] = {qsp.q0, qsp.q1, qsp.q2, qsp.q3};
+    size_t n = mavlink_v2_encode_attitude_target(
+        tx_buf, MAV_SYS_ID, MAV_COMP_ID, &tx_seq, uptime_ms, q,
+        fc.target_rate_sp[0], fc.target_rate_sp[1], fc.target_rate_sp[2],
+        fc.target_thrust);
+    send_pkt(tx_buf, n);
+  }
+
+  /* 10 Hz (phase 2): SERVO_OUTPUT_RAW (#36) - motor commands M1..M4 */
+  if ((tick_50hz % 5U) == 2U) {
+    flight_controller_status_t fc;
+    flight_controller_get_status(&fc);
+    size_t n = mavlink_v2_encode_servo_output_raw(
+        tx_buf, MAV_SYS_ID, MAV_COMP_ID, &tx_seq, uptime_ms * 1000U, fc.motor_pwm);
+    send_pkt(tx_buf, n);
+  }
 
   /* 3. Tiered Rate Scheduler (Staggered phases to avoid UART TX bursts @ 57600 bps) */
   /* 1 Hz: HEARTBEAT (#0) */
@@ -268,4 +396,16 @@ void mavlink_service_get_stats(mavlink_service_stats_t *out) {
   out->rx_packets          = parser.rx_ok_count;
   out->rx_crc_errors       = parser.rx_crc_err_count;
   out->param_stream_active = param_stream_active;
+  out->tx_dropped          = tx_dropped;
+  out->param_save_ok       = param_save_ok;
+  out->param_save_fail     = param_save_fail;
+  out->param_save_pending  = param_save_pending;
+}
+
+uint64_t mavlink_service_take_param_changes(void) {
+  chSysLock();
+  uint64_t m = param_changed_mask;
+  param_changed_mask = 0U;
+  chSysUnlock();
+  return m;
 }

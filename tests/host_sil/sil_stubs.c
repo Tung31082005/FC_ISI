@@ -281,3 +281,17 @@ void hmc5883l_get_data(hmc5883l_data_t *out) { if (out) memset(out, 0, sizeof(hm
 
 void ms5611_get_data(ms5611_data_t *out) { if (out) memset(out, 0, sizeof(ms5611_data_t)); }
 const char *ms5611_get_type_name(void) { return "MS5611"; }
+
+/* ---- TELEM1 loopback for MAVLink service tests ---- */
+SerialDriver SD2 = { { 256U } };
+uint8_t sil_telem_rx[2048]; size_t sil_telem_rx_len = 0, sil_telem_rx_pos = 0;
+uint8_t sil_telem_tx[16384]; size_t sil_telem_tx_len = 0;
+size_t telemetry_read(uint8_t port, uint8_t *buffer, size_t max_len, sysinterval_t timeout) {
+  (void)port; (void)timeout; size_t n = 0;
+  while (n < max_len && sil_telem_rx_pos < sil_telem_rx_len) buffer[n++] = sil_telem_rx[sil_telem_rx_pos++];
+  return n;
+}
+size_t telemetry_write(uint8_t port, const uint8_t *data, size_t len) {
+  (void)port; if (sil_telem_tx_len + len > sizeof(sil_telem_tx)) sil_telem_tx_len = 0;
+  memcpy(&sil_telem_tx[sil_telem_tx_len], data, len); sil_telem_tx_len += len; return len;
+}

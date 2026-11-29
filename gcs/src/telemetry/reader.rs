@@ -224,7 +224,7 @@ impl SerialReader {
                                             let _ = socket.send_to(&pkt, peer_addr);
                                         } else if !cmd_trim.eq_ignore_ascii_case("act_list") {
                                             let _ = tx_cli.send(format!(
-                                                "[WIFI] Unsupported over MAVLink UDP: '{}' (supported: param_list, param_set, arm, disarm)",
+                                                "[WIFI] Unsupported over MAVLink UDP: '{}' (supported: param_list, param_set, param_save, arm, disarm)",
                                                 cmd_trim
                                             ));
                                         }

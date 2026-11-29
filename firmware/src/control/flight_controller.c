@@ -68,6 +68,42 @@ static float                       target_yaw_rad = 0.0f;
 static bool                        yaw_locked = false;
 static bool                        yaw_sp_valid = false;
 
+/* Hover throttle estimate shared by STABILIZE (throttle curve) and ALT_HOLD (feedforward) */
+static float                       hover_est = 0.45f;
+static float                       hover_param_synced = -1.0f;
+static bool                        hover_learn_en = true;
+static bool                        thr_curve_hover = true;
+static float                       board_trim_roll_rad = 0.0f;
+static float                       board_trim_pitch_rad = 0.0f;
+static bool                        was_armed = false;
+static bool                        hover_dirty = false;
+
+#define HOVER_LPF_TAU_S           3.0f   /* STABILIZE hover estimator time constant */
+#define HOVER_LEARN_MAX_TILT_COS  0.966f /* only learn when tilt < 15 deg */
+#define HOVER_LEARN_MAX_VZ        0.30f  /* only learn when |climb rate| < 0.3 m/s */
+
+static float clampf_local(float v, float lo, float hi) {
+  if (!isfinite(v)) return lo;
+  return (v < lo) ? lo : ((v > hi) ? hi : v);
+}
+
+/*
+ * PX4 MPC_THR_CURVE = 0 ("rescale to hover thrust"): stick 50 % -> hover thrust,
+ * so the pilot does not need to hunt for the hover point in STABILIZE and the
+ * stick is already centred when switching to ALT_HOLD.
+ */
+static float apply_throttle_curve(float stick) {
+  stick = clampf_local(stick, 0.0f, 1.0f);
+  if (!thr_curve_hover) {
+    return stick;
+  }
+  float h = clampf_local(hover_est, 0.15f, 0.80f);
+  if (stick <= 0.5f) {
+    return stick * 2.0f * h;
+  }
+  return h + (stick - 0.5f) * 2.0f * (1.0f - h);
+}
+
 void flight_controller_sync_params(void) {
   float rr_p = param_get(PARAM_MC_ROLLRATE_P);
   float rr_i = param_get(PARAM_MC_ROLLRATE_I);
@@ -85,6 +121,15 @@ void flight_controller_sync_params(void) {
   float p_p  = param_get(PARAM_MC_PITCH_P);
   float y_p  = param_get(PARAM_MC_YAW_P);
   float max_ang = param_get(PARAM_MC_MAX_ANGLE_DEG) * DEG_TO_RAD_F;
+  float hover_p = param_get(PARAM_MPC_THR_HOVER);
+  bool  learn   = (param_get(PARAM_MPC_HOVER_LEARN) >= 0.5f);
+  bool  curve   = (param_get(PARAM_MPC_THR_CURVE) < 0.5f);
+  float z_p     = param_get(PARAM_MPC_Z_P);
+  float zv_p    = param_get(PARAM_MPC_Z_VEL_P);
+  float zv_i    = param_get(PARAM_MPC_Z_VEL_I);
+  float zv_d    = param_get(PARAM_MPC_Z_VEL_D);
+  float trim_r  = param_get(PARAM_SENS_BOARD_X_OFF) * DEG_TO_RAD_F;
+  float trim_p  = param_get(PARAM_SENS_BOARD_Y_OFF) * DEG_TO_RAD_F;
   flight_mode_t m1 = decode_flt_mode_param(param_get(PARAM_FLT_MODE1));
   flight_mode_t m2 = decode_flt_mode_param(param_get(PARAM_FLT_MODE2));
   flight_mode_t m3 = decode_flt_mode_param(param_get(PARAM_FLT_MODE3));
@@ -101,10 +146,29 @@ void flight_controller_sync_params(void) {
   flt_mode_slots[1] = m2;
   flt_mode_slots[2] = m3;
   chSysUnlock();
+
+  /* Outer-loop-only state (same thread as flight_controller_update_outer_loop) */
+  altitude_control_set_gains(&alt_ctrl, z_p, zv_p, zv_i, zv_d);
+  hover_learn_en = learn;
+  thr_curve_hover = curve;
+  board_trim_roll_rad = trim_r;
+  board_trim_pitch_rad = trim_p;
+  /* Only re-seed the hover estimate when MPC_THR_HOVER itself was changed,
+   * so hot-tuning a PID gain mid-flight does not throw away the learned value. */
+  if (fabsf(hover_p - hover_param_synced) > 1e-4f) {
+    hover_param_synced = hover_p;
+    hover_est = clampf_local(hover_p, 0.15f, 0.80f);
+    altitude_control_set_hover(&alt_ctrl, hover_est, learn);
+  } else {
+    altitude_control_set_hover(&alt_ctrl, altitude_control_get_hover(&alt_ctrl), learn);
+  }
 }
 
 void flight_controller_init(void) {
   altitude_control_init(&alt_ctrl);
+  hover_param_synced = -1.0f;
+  was_armed = false;
+  hover_dirty = false;
   attitude_control_init(&att_ctrl);
   rate_control_init(&rate_ctrl);
   mixer_init(&mixer);
@@ -170,12 +234,30 @@ void flight_controller_update_outer_loop(const rc_input_data_t *rc,
   /* Seamless mid-air handoff when entering ALT_HOLD from STABILIZE/ACRO */
   if (active_mode == FLIGHT_MODE_ALT_HOLD && prev_mode != FLIGHT_MODE_ALT_HOLD) {
     bool mid_air_entry = armed && (current_throttle > 0.25f);
+    /* Seed ALT_HOLD feedforward with the hover thrust learned while flying STABILIZE */
+    altitude_control_set_hover(&alt_ctrl, hover_est, hover_learn_en);
     altitude_control_notify_mode_entry(&alt_ctrl, current_height_m, mid_air_entry);
+  } else if (active_mode != FLIGHT_MODE_ALT_HOLD && prev_mode == FLIGHT_MODE_ALT_HOLD) {
+    /* Leaving ALT_HOLD: keep what the altitude controller learned */
+    hover_est = altitude_control_get_hover(&alt_ctrl);
   }
   prev_mode = active_mode;
 
+  /* Persist learned hover throttle to FRAM once per flight, on disarm (PX4 behaviour) */
+  if (was_armed && !armed && hover_dirty && hover_learn_en) {
+    float learned = (active_mode == FLIGHT_MODE_ALT_HOLD) ? altitude_control_get_hover(&alt_ctrl) : hover_est;
+    learned = clampf_local(learned, 0.15f, 0.80f);
+    if (fabsf(learned - param_get(PARAM_MPC_THR_HOVER)) > 0.01f) {
+      param_set(PARAM_MPC_THR_HOVER, learned);
+      hover_param_synced = param_get(PARAM_MPC_THR_HOVER);
+      (void)param_save_all();
+    }
+    hover_dirty = false;
+  }
+  was_armed = armed;
+
   /* Never declare in_air from barometer drift alone while throttle stick is at zero */
-  bool in_air = armed && (current_throttle > IN_AIR_MIN_THRUST);
+  bool in_air = armed && (apply_throttle_curve(current_throttle) > IN_AIR_MIN_THRUST);
   if (active_mode == FLIGHT_MODE_ALT_HOLD) {
     in_air = armed && altitude_control_is_airborne(&alt_ctrl);
   }
@@ -203,12 +285,19 @@ void flight_controller_update_outer_loop(const rc_input_data_t *rc,
     rate_sp[0] = rc->roll * MAX_ACRO_RATE_RAD_S;
     rate_sp[1] = -rc->pitch * MAX_ACRO_RATE_RAD_S;
     rate_sp[2] = rc->yaw * MAX_YAW_RATE_RAD_S;
-    effective_thrust = rc->throttle;
+    effective_thrust = apply_throttle_curve(rc->throttle);
   } else {
     /* Stabilize or Altitude Hold: Angle Control Mode */
     target_roll_rad  = rc->roll * att_ctrl.max_tilt_rad;
     target_pitch_rad = -rc->pitch * att_ctrl.max_tilt_rad;
     attitude_control_clamp_tilt(&target_roll_rad, &target_pitch_rad, att_ctrl.max_tilt_rad);
+    /*
+     * Level-horizon trim (PX4 SENS_BOARD_X/Y_OFF): if the FC is not mounted perfectly
+     * flat, "AHRS level" is not "airframe level" and the drone slides sideways even
+     * with centred sticks. Hold the board at the attitude it reads when the frame is level.
+     */
+    target_roll_rad  += board_trim_roll_rad;
+    target_pitch_rad += board_trim_pitch_rad;
 
     /* Heading Hold Logic: Lock yaw when stick centered, integrate continuously when deflected */
     if (ahrs != NULL) {
@@ -249,9 +338,26 @@ void flight_controller_update_outer_loop(const rc_input_data_t *rc,
                                                      current_height_m, current_climb_ms,
                                                      tilt_cos, armed, dt);
       in_air = armed && altitude_control_is_airborne(&alt_ctrl);
+      hover_est = altitude_control_get_hover(&alt_ctrl);
+      if (in_air) hover_dirty = true;
     } else {
-      /* Stabilize Mode: Direct stick throttle */
-      effective_thrust = rc->throttle;
+      /* Stabilize Mode: manual throttle, stick centre = hover thrust */
+      effective_thrust = apply_throttle_curve(rc->throttle);
+
+      /* Learn hover thrust while the pilot is holding a roughly steady height */
+      if (ahrs != NULL && alt != NULL && in_air) {
+        float q1 = ahrs->q.q1;
+        float q2 = ahrs->q.q2;
+        float tilt_cos = 1.0f - 2.0f * (q1 * q1 + q2 * q2);
+        if (hover_learn_en && tilt_cos > HOVER_LEARN_MAX_TILT_COS &&
+            fabsf(current_climb_ms) < HOVER_LEARN_MAX_VZ &&
+            effective_thrust > 0.15f && effective_thrust < 0.85f) {
+          float sample = effective_thrust * tilt_cos;
+          hover_est += (sample - hover_est) * (dt / (HOVER_LPF_TAU_S + dt));
+          hover_est = clampf_local(hover_est, 0.15f, 0.80f);
+          hover_dirty = true;
+        }
+      }
     }
   }
 

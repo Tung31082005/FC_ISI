@@ -6,5 +6,6 @@ pub mod horizon;
 pub mod overlay;
 pub mod param_view;
 pub mod radio_view;
+pub mod tuning_view;
 
 pub use app::GcsApp;
