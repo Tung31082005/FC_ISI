@@ -1,4 +1,5 @@
 use crate::state::FlightState;
+use crate::telemetry::crsf::CrsfParser;
 use crate::telemetry::mavlink_v2::{
     apply_mavlink_msg, encode_cli_command_to_mavlink, encode_heartbeat, MavlinkV2Parser,
 };
@@ -316,6 +317,7 @@ impl SerialReader {
                             let mut received_any_byte = false;
                             let mut read_buf = [0u8; 2048];
                             let mut line_accumulator = String::with_capacity(4096);
+                            let mut crsf_parser = CrsfParser::new();
                             let mut last_cmd_time = std::time::Instant::now() - Duration::from_millis(100);
                             let mut consecutive_write_timeouts = 0;
 
@@ -384,35 +386,40 @@ impl SerialReader {
                                             received_any_byte = true;
                                             last_successful_port = Some(port_name.clone());
                                         }
-                                        let chunk = String::from_utf8_lossy(&read_buf[..n]);
-                                        line_accumulator.push_str(&chunk);
+                                        if crsf_parser.feed(&read_buf[..n], &mut state) {
+                                            let _ = tx_state.try_send(state.clone());
+                                            line_accumulator.clear();
+                                        } else {
+                                            let chunk = String::from_utf8_lossy(&read_buf[..n]);
+                                            line_accumulator.push_str(&chunk);
 
-                                        // Find complete lines
-                                        if line_accumulator.contains('\n') {
-                                            let mut latest_valid_telemetry: Option<String> = None;
+                                            // Find complete lines
+                                            if line_accumulator.contains('\n') {
+                                                let mut latest_valid_telemetry: Option<String> = None;
 
-                                            while let Some(pos) = line_accumulator.find('\n') {
-                                                let raw_line = line_accumulator[..pos]
-                                                    .trim_end_matches(['\r', '\n'])
-                                                    .to_string();
-                                                line_accumulator = line_accumulator[pos + 1..].to_string();
+                                                while let Some(pos) = line_accumulator.find('\n') {
+                                                    let raw_line = line_accumulator[..pos]
+                                                        .trim_end_matches(['\r', '\n'])
+                                                        .to_string();
+                                                    line_accumulator = line_accumulator[pos + 1..].to_string();
 
-                                                match Self::classify_line(&raw_line) {
-                                                    Some(LineClassification::Telemetry(telemetry_line)) => {
-                                                        latest_valid_telemetry = Some(telemetry_line);
+                                                    match Self::classify_line(&raw_line) {
+                                                        Some(LineClassification::Telemetry(telemetry_line)) => {
+                                                            latest_valid_telemetry = Some(telemetry_line);
+                                                        }
+                                                        Some(LineClassification::CliResponse(cli_line)) => {
+                                                            // Non-telemetry line -> CLI output from Pixhawk!
+                                                            let _ = tx_cli.send(cli_line);
+                                                        }
+                                                        None => {}
                                                     }
-                                                    Some(LineClassification::CliResponse(cli_line)) => {
-                                                        // Non-telemetry line -> CLI output from Pixhawk!
-                                                        let _ = tx_cli.send(cli_line);
-                                                    }
-                                                    None => {}
                                                 }
-                                            }
 
-                                            // Parse ONLY the latest telemetry packet to eliminate backlog latency completely!
-                                            if let Some(fresh_line) = latest_valid_telemetry {
-                                                if TelemetryParser::parse_line(&fresh_line, &mut state) {
-                                                    let _ = tx_state.try_send(state.clone());
+                                                // Parse ONLY the latest telemetry packet to eliminate backlog latency completely!
+                                                if let Some(fresh_line) = latest_valid_telemetry {
+                                                    if TelemetryParser::parse_line(&fresh_line, &mut state) {
+                                                        let _ = tx_state.try_send(state.clone());
+                                                    }
                                                 }
                                             }
                                         }
