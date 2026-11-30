@@ -21,8 +21,14 @@ extern "C" {
 #define CRSF_MAX_CHANNELS             16U
 
 #define CRSF_SYNC_BYTE                0xC8U
+#define CRSF_FRAMETYPE_GPS            0x02U
+#define CRSF_FRAMETYPE_VARIO          0x07U
+#define CRSF_FRAMETYPE_BATTERY        0x08U
+#define CRSF_FRAMETYPE_BARO_ALT       0x09U
 #define CRSF_FRAMETYPE_LINK_STATS     0x14U
 #define CRSF_FRAMETYPE_RC_CHANNELS    0x16U
+#define CRSF_FRAMETYPE_ATTITUDE       0x1EU
+#define CRSF_FRAMETYPE_FLIGHT_MODE    0x21U
 
 #define CRSF_RC_PAYLOAD_LEN           22U
 #define CRSF_LINK_STATS_PAYLOAD_LEN   10U
@@ -60,6 +66,20 @@ void crsf_get_state(crsf_state_t *out);
  * @brief Compute CRSF CRC-8 (DVB-S2 polynomial 0xD5).
  */
 uint8_t crsf_crc8(const uint8_t *data, size_t len);
+
+/* CRSF Telemetry Frame Encoders (returns total frame bytes, 0 on error) */
+size_t crsf_encode_attitude(uint8_t *out, float pitch_rad, float roll_rad, float yaw_rad);
+size_t crsf_encode_battery(uint8_t *out, float voltage_v, float current_a, uint32_t mah, uint8_t pct);
+size_t crsf_encode_vario(uint8_t *out, float vz_ms);
+size_t crsf_encode_baro_alt(uint8_t *out, float alt_m);
+size_t crsf_encode_flight_mode(uint8_t *out, const char *mode_str);
+size_t crsf_encode_gps(uint8_t *out, int32_t lat_1e7, int32_t lon_1e7,
+                       float speed_ms, float heading_deg, float alt_m, uint8_t sats);
+
+/**
+ * @brief Staggered 50Hz CRSF Telemetry TX scheduler over TELEM2 (USART3).
+ */
+void crsf_send_telemetry_50hz(void);
 
 #ifdef __cplusplus
 }

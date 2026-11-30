@@ -24,6 +24,7 @@
 #include "pwm_aux.h"
 #include "telemetry.h"
 #include "mavlink_service.h"
+#include "crsf.h"
 #include "rc_input.h"
 #include "battery.h"
 #include "gps.h"
@@ -410,6 +411,7 @@ int main(void) {
                                         alt_cur_ok ? &alt_cur : NULL,
                                         safety_is_armed(),
                                         outer_dt);
+    crsf_send_telemetry_50hz();
 
     if (mpu_status == MSG_OK) {
       /* Thread-safe atomic snapshot retrieval (< 100ns) */

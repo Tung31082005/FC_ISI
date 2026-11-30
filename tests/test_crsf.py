@@ -103,7 +103,57 @@ def main():
     assert st.crc_error_count == 1 and st.frame_count == 1
     print("[PASS] Test 3 CRSF CRC-8 Rejection")
 
-    print("ALL 3 CRSF DRIVER TESTS PASSED!")
+    # 4. Test CRSF Telemetry Encoders (Attitude, Battery, Vario, BaroAlt, FlightMode, GPS)
+    import math, struct
+    buf = (ctypes.c_uint8 * 64)()
+
+    lib.crsf_encode_attitude.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_float, ctypes.c_float, ctypes.c_float]
+    lib.crsf_encode_attitude.restype = ctypes.c_size_t
+    n = lib.crsf_encode_attitude(buf, math.radians(10.0), math.radians(-15.0), math.radians(90.0))
+    att = bytes(buf[:n])
+    assert n == 10 and att[0] == 0xC8 and att[1] == 8 and att[2] == 0x1E
+    assert att[-1] == crc8_dvb_s2(att[2:-1])
+    p_i, r_i, y_i = struct.unpack(">hhh", att[3:9])
+    assert abs(p_i - int(math.radians(10.0) * 10000)) <= 2
+    assert abs(r_i - int(math.radians(-15.0) * 10000)) <= 2
+    assert abs(y_i - int(math.radians(90.0) * 10000)) <= 2
+
+    lib.crsf_encode_battery.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_float, ctypes.c_float, ctypes.c_uint32, ctypes.c_uint8]
+    lib.crsf_encode_battery.restype = ctypes.c_size_t
+    n = lib.crsf_encode_battery(buf, 12.6, 15.4, 450, 82)
+    bat = bytes(buf[:n])
+    assert n == 12 and bat[2] == 0x08 and bat[-1] == crc8_dvb_s2(bat[2:-1])
+    dv, da = struct.unpack(">HH", bat[3:7])
+    assert dv == 126 and da == 154 and bat[9] == 450 - 256 and bat[10] == 82
+
+    lib.crsf_encode_flight_mode.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_char_p]
+    lib.crsf_encode_flight_mode.restype = ctypes.c_size_t
+    n = lib.crsf_encode_flight_mode(buf, b"ALTH*")
+    fm = bytes(buf[:n])
+    assert fm[2] == 0x21 and fm[3:-1] == b"ALTH*\x00" and fm[-1] == crc8_dvb_s2(fm[2:-1])
+
+    lib.crsf_encode_vario.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_float]
+    lib.crsf_encode_vario.restype = ctypes.c_size_t
+    n = lib.crsf_encode_vario(buf, -0.5)
+    vr = bytes(buf[:n])
+    assert n == 6 and vr[2] == 0x07 and struct.unpack(">h", vr[3:5])[0] == -50 and vr[-1] == crc8_dvb_s2(vr[2:-1])
+
+    lib.crsf_encode_baro_alt.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_float]
+    lib.crsf_encode_baro_alt.restype = ctypes.c_size_t
+    n = lib.crsf_encode_baro_alt(buf, 12.5)
+    ba = bytes(buf[:n])
+    assert n == 6 and ba[2] == 0x09 and struct.unpack(">H", ba[3:5])[0] == 10125 and ba[-1] == crc8_dvb_s2(ba[2:-1])
+
+    lib.crsf_encode_gps.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_int32, ctypes.c_int32, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_uint8]
+    lib.crsf_encode_gps.restype = ctypes.c_size_t
+    n = lib.crsf_encode_gps(buf, 210285110, 1058048170, 5.0, 180.0, 25.0, 12)
+    gp = bytes(buf[:n])
+    assert n == 19 and gp[2] == 0x02 and gp[-1] == crc8_dvb_s2(gp[2:-1])
+    lat, lon, spd, hdg, alt, sats = struct.unpack(">iiHHHB", gp[3:18])
+    assert lat == 210285110 and lon == 1058048170 and spd == 180 and hdg == 18000 and alt == 1025 and sats == 12
+    print("[PASS] Test 4 CRSF Telemetry Encoders (Attitude, Battery, FlightMode, Vario, BaroAlt, GPS)")
+
+    print("ALL 4 CRSF DRIVER TESTS PASSED!")
 
 
 if __name__ == "__main__":
