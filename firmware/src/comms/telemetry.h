@@ -28,7 +28,7 @@ extern "C" {
  * Default Baud Rates
  */
 #define TELEM1_DEFAULT_BAUD         ((uint32_t)TELEM1_LINK_BAUD)  /* shared/telem1_link.h: same value as ESP32 */
-#define TELEM2_DEFAULT_BAUD         57600U   /* Standard OSD / Companion baud rate */
+#define TELEM2_DEFAULT_BAUD         420000U  /* ELRS CRSF Receiver baud rate (USART3) */
 
 /*
  * Telemetry Subsystem Statistics
