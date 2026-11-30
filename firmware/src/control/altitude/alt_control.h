@@ -144,6 +144,26 @@ float altitude_control_update_px4(altitude_controller_t *ctrl,
                                   bool armed,
                                   float dt);
 
+/**
+ * @brief Autonomous descent controller for Indoor Failsafe Auto-Land (@ 50Hz).
+ * @param[in,out] ctrl                  Altitude controller instance.
+ * @param[in]     target_vz_ms          Commanded descent rate in m/s (e.g. -0.50f).
+ * @param[in]     current_climb_rate_ms Current vertical velocity (positive UP) in m/s.
+ * @param[in]     tilt_cos              Cosine of body tilt angle.
+ * @param[in]     dt                    Time step in seconds (typically 0.02s).
+ * @return Collective thrust in [0.0, 1.0].
+ */
+float altitude_control_update_autoland(altitude_controller_t *ctrl,
+                                       float target_vz_ms,
+                                       float current_climb_rate_ms,
+                                       float tilt_cos,
+                                       float dt);
+
+/**
+ * @brief Gently bleed velocity integrator during suspected ground contact to prevent bounce.
+ */
+void altitude_control_bleed_integrator(altitude_controller_t *ctrl, float dt);
+
 #ifdef __cplusplus
 }
 #endif

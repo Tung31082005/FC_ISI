@@ -25,6 +25,7 @@
 #include "rc_input.h"
 #include "mahony_ahrs.h"
 #include "estimation/altitude/altitude_kf.h"
+#include "land_detector.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -122,6 +123,16 @@ void flight_controller_set_mode(flight_mode_t mode);
  * @return String representation ("STABILIZE", "ALT_HOLD", "ACRO").
  */
 const char *flight_controller_get_mode_name(flight_mode_t mode);
+
+/**
+ * @brief Returns true when the 50Hz Land Detector confirms the aircraft is on the ground.
+ */
+bool flight_controller_is_landed(void);
+
+/**
+ * @brief Returns current 3-state Land Detector phase.
+ */
+land_state_t flight_controller_get_land_state(void);
 
 #ifdef __cplusplus
 }

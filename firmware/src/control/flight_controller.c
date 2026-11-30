@@ -16,6 +16,7 @@
 #include "pwm_aux.h"
 #include "fast_math.h"
 #include "param_mgr.h"
+#include "safety.h"
 #include <string.h>
 #include <math.h>
 
@@ -47,6 +48,9 @@ static altitude_controller_t alt_ctrl;
 static attitude_controller_t att_ctrl;
 static rate_controller_t     rate_ctrl;
 static mixer_quad_t          mixer;
+static land_detector_t       land_det;
+static volatile bool         cached_landed = true;
+static bool                  prev_autoland = false;
 
 /* Master state */
 static flight_mode_t               active_mode = FLIGHT_MODE_STABILIZE;
@@ -172,6 +176,9 @@ void flight_controller_init(void) {
   attitude_control_init(&att_ctrl);
   rate_control_init(&rate_ctrl);
   mixer_init(&mixer);
+  land_detector_init(&land_det);
+  cached_landed = true;
+  prev_autoland = false;
   flight_controller_sync_params();
 
   active_mode = FLIGHT_MODE_STABILIZE;
@@ -263,14 +270,20 @@ void flight_controller_update_outer_loop(const rc_input_data_t *rc,
   }
 
   /* 3. Outer Loop Angle / Attitude Generation */
+  bool autoland = safety_is_failsafe_landing();
+  if (prev_autoland && !autoland && armed && active_mode == FLIGHT_MODE_ALT_HOLD) {
+    altitude_control_notify_mode_entry(&alt_ctrl, current_height_m, true);
+  }
+
   float target_roll_rad = 0.0f;
   float target_pitch_rad = 0.0f;
   float rate_sp[3] = {0.0f, 0.0f, 0.0f};
   float effective_thrust = 0.0f;
 
-  if (!armed || rc == NULL || !rc->active) {
-    /* Safe zero state when disarmed or signal lost (always reset ALT_HOLD takeoff state) */
+  if (!armed || (!autoland && (rc == NULL || !rc->active))) {
+    /* Safe zero state when disarmed or signal lost on ground */
     altitude_control_reset(&alt_ctrl, current_height_m);
+    land_detector_reset(&land_det);
     yaw_locked = false;
     yaw_sp_valid = false;
     rate_sp[0] = 0.0f;
@@ -278,6 +291,35 @@ void flight_controller_update_outer_loop(const rc_input_data_t *rc,
     rate_sp[2] = 0.0f;
     effective_thrust = 0.0f;
     in_air = false;
+  } else if (autoland) {
+    /* Indoor Failsafe Auto-Land: hold level + current yaw, descend smoothly at -0.50 m/s */
+    target_roll_rad  = board_trim_roll_rad;
+    target_pitch_rad = board_trim_pitch_rad;
+    if (ahrs != NULL) {
+      if (!yaw_sp_valid) {
+        target_yaw_rad = ahrs->euler.yaw;
+        yaw_sp_valid = true;
+      }
+      yaw_locked = true;
+      quaternion_t q_sp;
+      quat_from_euler(&q_sp, target_roll_rad, target_pitch_rad, target_yaw_rad);
+      attitude_control_update(&att_ctrl, &ahrs->q, &q_sp, rate_sp);
+    }
+    float tilt_cos = 1.0f;
+    if (ahrs != NULL) {
+      float q1 = ahrs->q.q1;
+      float q2 = ahrs->q.q2;
+      tilt_cos = 1.0f - 2.0f * (q1 * q1 + q2 * q2);
+    }
+    if (!prev_autoland && !altitude_control_is_airborne(&alt_ctrl)) {
+      altitude_control_set_hover(&alt_ctrl, hover_est, false);
+      altitude_control_notify_mode_entry(&alt_ctrl, current_height_m, true);
+    }
+    effective_thrust = altitude_control_update_autoland(&alt_ctrl, -0.50f, current_climb_ms, tilt_cos, dt);
+    if (land_detector_is_maybe_landed(&land_det)) {
+      altitude_control_bleed_integrator(&alt_ctrl, dt);
+    }
+    in_air = armed;
   } else if (active_mode == FLIGHT_MODE_ACRO) {
     /* Acro Mode: Direct stick to rate mapping */
     yaw_locked = false;
@@ -337,6 +379,9 @@ void flight_controller_update_outer_loop(const rc_input_data_t *rc,
       effective_thrust = altitude_control_update_px4(&alt_ctrl, rc->throttle,
                                                      current_height_m, current_climb_ms,
                                                      tilt_cos, armed, dt);
+      if (land_detector_is_maybe_landed(&land_det)) {
+        altitude_control_bleed_integrator(&alt_ctrl, dt);
+      }
       in_air = armed && altitude_control_is_airborne(&alt_ctrl);
       hover_est = altitude_control_get_hover(&alt_ctrl);
       if (in_air) hover_dirty = true;
@@ -360,6 +405,18 @@ void flight_controller_update_outer_loop(const rc_input_data_t *rc,
       }
     }
   }
+
+  /* 3b. Update 50Hz Land Detector (with ground-effect bounce rejection) */
+  float rx_dps = (ahrs != NULL) ? (ahrs->rates_body[0] * RAD_TO_DEG_F) : 0.0f;
+  float ry_dps = (ahrs != NULL) ? (ahrs->rates_body[1] * RAD_TO_DEG_F) : 0.0f;
+  float az_earth = (alt != NULL) ? alt->accel_z_ned : 0.0f;
+  bool alt_airborne = (active_mode == FLIGHT_MODE_ALT_HOLD || autoland) &&
+                      altitude_control_is_airborne(&alt_ctrl);
+  land_detector_update(&land_det, armed, effective_thrust, hover_est,
+                       current_climb_ms, az_earth, rx_dps, ry_dps,
+                       alt_airborne, dt);
+  cached_landed = land_detector_is_landed(&land_det);
+  prev_autoland = autoland;
 
   /* 4. Atomically commit commands to shared fast-loop buffer (chSysLock prevents HIGHPRIO preemption) */
   chSysLock();
@@ -490,4 +547,12 @@ const char *flight_controller_get_mode_name(flight_mode_t mode) {
     case FLIGHT_MODE_ACRO:      return "ACRO";
     default:                    return "UNKNOWN";
   }
+}
+
+bool flight_controller_is_landed(void) {
+  return cached_landed;
+}
+
+land_state_t flight_controller_get_land_state(void) {
+  return land_det.state;
 }
