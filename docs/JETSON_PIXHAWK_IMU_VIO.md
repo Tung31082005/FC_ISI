@@ -89,10 +89,41 @@ type 0x02 STATUS (len 16, 1 Hz):
 - Băng thông ở 1000 Hz là 58 kB/s, rất nhỏ so với USB Full-Speed.
 
 ### 3.3. Build & nạp
+
+**Windows:**
 ```bat
 build.bat
 upload.bat
 ```
+
+**Linux / Jetson** (thêm từ commit này, trước đây repo chỉ có script `.bat`):
+```bash
+sudo apt install gcc-arm-none-eabi libnewlib-arm-none-eabi make python3-serial
+```
+```bash
+sudo usermod -aG dialout $USER
+```
+(sau lệnh trên phải đăng xuất rồi đăng nhập lại)
+```bash
+sudo systemctl disable --now ModemManager
+```
+```bash
+./build.sh
+```
+```bash
+./upload.sh
+```
+- `upload.sh` kiểm tra quyền `dialout` và ModemManager trước khi nạp.
+- Nếu Pixhawk đang chạy firmware FC_ISI, script tự gửi lệnh `reboot` để vào bootloader. Nếu đang chạy PX4/ArduPilot thì uploader tự reboot qua MAVLink.
+- Không tự vào bootloader được thì **rút rồi cắm lại cáp micro-USB** trong lúc script đang chờ (`Waiting for bootloader...`).
+
+**Kiểm tra sau khi nạp:**
+- `lsusb | grep 0483` phải ra `0483:5740 STMicroelectronics Virtual COM Port`.
+- Nếu **không ra**: chạy `tools/pixhawk_usb_check.sh`, rút/cắm cáp khi được nhắc, rồi đọc phần hướng dẫn in ra ở cuối:
+  - Không thấy thiết bị USB nào: cáp chỉ sạc (không có lõi dữ liệu) hoặc cổng hỏng.
+  - Chỉ thấy `26ac:0011` vài giây rồi mất: bootloader chạy nhưng firmware chưa được nạp.
+  - Thấy `26ac:0011` rồi PX4/ArduPilot: Pixhawk vẫn chạy firmware cũ, chưa nạp FC_ISI.
+- Toolchain trên JetPack 4 (Ubuntu 18.04) là GCC 6, đã cũ. Nếu `./build.sh` lỗi thì build trên PC (Windows `build.bat` hoặc Ubuntu x86) rồi chép `firmware/build/Pixhawk_ChibiOS.px4` sang Jetson và chỉ chạy `./upload.sh`.
 - Bản build tham khảo: 180,624 byte.
 - Kiểm tra nhanh bằng terminal USB (hoặc tab CLI của app GCS): gõ `imu_stream` không kèm số để xem trạng thái. Gõ `imu_stream 200` thì terminal sẽ hiện ký tự rác, đó là luồng nhị phân. Sau 5 s không gửi lại lệnh, telemetry ASCII tự chạy lại.
 
