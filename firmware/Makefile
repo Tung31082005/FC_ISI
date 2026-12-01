@@ -170,6 +170,10 @@ CPPWARN = -Wall -Wextra -Wundef
 # Start of user section
 #
 UDEFS = -DCHPRINTF_USE_FLOAT=1
+# `make BOOT_TRACE=1` (after `make clean`): LED boot-stage diagnostics, IWDG disabled.
+ifeq ($(BOOT_TRACE),1)
+  UDEFS += -DBOOT_TRACE=1
+endif
 UADEFS =
 UINCDIR = ../shared
 ULIBDIR =

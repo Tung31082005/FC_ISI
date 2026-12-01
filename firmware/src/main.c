@@ -69,6 +69,47 @@ static const char *get_heading_direction(float yaw_deg) {
   return "NW";
 }
 
+
+/*
+ * Reset cause, captured from RCC->CSR before anything else (printed by CLI `boot_info`).
+ * bit 29 IWDGRSTF (watchdog) | 28 SFTRSTF (software) | 27 PORRSTF (power-on)
+ * bit 26 PINRSTF (NRST pin)  | 30 WWDGRSTF | 31 LPWRRSTF | 25 BORRSTF
+ */
+uint32_t boot_reset_csr = 0U;
+
+#if defined(BOOT_TRACE) && (BOOT_TRACE == 1)
+/*
+ * BOOT_TRACE build (`make clean && make BOOT_TRACE=1`): no SWD needed. The FMU B/E LED
+ * (PE12) blinks `stage` short pulses, then a 1.2 s pause, at each boot milestone, using a
+ * busy-wait (works before the RTOS tick and even if timers are broken). The last pattern
+ * seen before the board freezes/reboots tells where the firmware dies.
+ *   1 main() reached (clock OK)   2 halInit OK        3 chSysInit OK (kernel tick)
+ *   4 hrt/buzzer/safety OK        5 USB connected     6 sensors initialised
+ *   7 all init done, entering main loop (then the normal 1 Hz heartbeat)
+ * Reset cause at start: 3 long pulses = IWDG watchdog, 2 = software reset, 1 = power/pin.
+ */
+static void boot_trace_delay(uint32_t ms) {
+  for (volatile uint32_t i = 0; i < ms * 33600U; i++) {   /* ~1 ms per 33.6k iter @ 168 MHz */
+    __asm volatile ("nop");
+  }
+}
+static void boot_trace_pulses(uint32_t n, uint32_t on_ms, uint32_t off_ms) {
+  for (uint32_t k = 0; k < n; k++) {
+    palSetLed();
+    boot_trace_delay(on_ms);
+    palClearLed();
+    boot_trace_delay(off_ms);
+  }
+}
+static void boot_trace(uint32_t stage) {
+  boot_trace_pulses(stage, 120U, 180U);
+  boot_trace_delay(1200U);
+}
+#define BOOT_TRACE_STAGE(n) boot_trace(n)
+#else
+#define BOOT_TRACE_STAGE(n) do { } while (0)
+#endif
+
 /*
  * Application entry point.
  * Acts as the master system supervisor and telemetry monitor.
@@ -87,6 +128,14 @@ static THD_FUNCTION(MavlinkThread, arg) {
 }
 
 int main(void) {
+  boot_reset_csr = RCC->CSR;
+  RCC->CSR |= RCC_CSR_RMVF;          /* clear reset flags for the next boot */
+#if defined(BOOT_TRACE) && (BOOT_TRACE == 1)
+  boot_trace_pulses((boot_reset_csr & RCC_CSR_IWDGRSTF) ? 3U :
+                    (boot_reset_csr & RCC_CSR_SFTRSTF) ? 2U : 1U, 700U, 300U);
+  boot_trace_delay(1500U);
+  BOOT_TRACE_STAGE(1);
+#endif
   /*
    * System initializations.
    * - halInit: Sets up clock tree (HSE 24MHz -> SYSCLK 168MHz, 48MHz USB)
@@ -94,7 +143,9 @@ int main(void) {
    * - chSysInit: Initializes the ChibiOS/RT kernel and starts the scheduler.
    */
   halInit();
+  BOOT_TRACE_STAGE(2);
   chSysInit();
+  BOOT_TRACE_STAGE(3);
 
   /*
    * PX4 board_spi_reset hardware power-cycle sequence:
@@ -123,6 +174,8 @@ int main(void) {
    */
   safety_init();
 
+  BOOT_TRACE_STAGE(4);
+
   /*
    * Start FMU B/E LED blinker thread (PE12, Active LOW, 1 Hz heartbeat).
    */
@@ -141,6 +194,7 @@ int main(void) {
   chThdSleepMilliseconds(1000);
   usbStart(serusbcfg.usbp, &usbcfg);
   usbConnectBus(serusbcfg.usbp);
+  BOOT_TRACE_STAGE(5);
 
   /*
    * Initialize Unified I2C Buses:
@@ -298,6 +352,8 @@ int main(void) {
     px4io_start_thread();
   }
 
+  BOOT_TRACE_STAGE(6);
+
   /*
    * Initialize Mini-CLI Command Parser over USB CDC.
    */
@@ -351,7 +407,9 @@ int main(void) {
   mpu6000_data_t imu;
   mpu6000_health_t health;
 
-#if HAL_USE_WDG == TRUE
+  BOOT_TRACE_STAGE(7);
+
+#if (HAL_USE_WDG == TRUE) && !(defined(BOOT_TRACE) && (BOOT_TRACE == 1))
   /* Independent Hardware Watchdog (~1.0s timeout @ ~32kHz LSI / 64 = 500Hz) */
   static const WDGConfig iwdg_cfg = {
     .pr  = STM32_IWDG_PR_64,
@@ -361,7 +419,7 @@ int main(void) {
 #endif
 
   while (true) {
-#if HAL_USE_WDG == TRUE
+#if (HAL_USE_WDG == TRUE) && !(defined(BOOT_TRACE) && (BOOT_TRACE == 1))
     wdgReset(&WDGD1);
 #endif
     /* Poll USB CDC for Mini-CLI commands */

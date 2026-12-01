@@ -136,7 +136,15 @@ static void stm32_gpio_init(void) {
 void __early_init(void) {
 
   stm32_gpio_init();
+#if defined(BOOT_TRACE) && (BOOT_TRACE == 1)
+  /* BOOT_TRACE: FMU B/E LED solid ON while the clock tree is being configured.
+   * If the LED stays ON forever the MCU is stuck in stm32_clock_init (HSE/PLL). */
+  palClearLine(LINE_LED_BE);
+#endif
   stm32_clock_init();
+#if defined(BOOT_TRACE) && (BOOT_TRACE == 1)
+  palSetLine(LINE_LED_BE);
+#endif
 }
 
 /**

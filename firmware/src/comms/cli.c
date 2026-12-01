@@ -341,6 +341,17 @@ static void cmd_boot_info(BaseSequentialStream *chp) {
   chprintf(chp, "\r\n--- System Boot Information ---\r\n");
   chprintf(chp, "  FRAM Hardware   : %s\r\n", param_mgr_is_healthy() ? "ONLINE" : "FAULT");
   chprintf(chp, "  Boot Count      : %u\r\n", (unsigned int)param_mgr_get_boot_count());
+  {
+    extern uint32_t boot_reset_csr;
+    uint32_t c = boot_reset_csr;
+    chprintf(chp, "  Last Reset      : 0x%08x%s%s%s%s%s%s\r\n", (unsigned int)c,
+             (c & RCC_CSR_IWDGRSTF) ? " IWDG-WATCHDOG" : "",
+             (c & RCC_CSR_WWDGRSTF) ? " WWDG" : "",
+             (c & RCC_CSR_SFTRSTF)  ? " SOFTWARE" : "",
+             (c & RCC_CSR_PORRSTF)  ? " POWER-ON" : "",
+             (c & RCC_CSR_PINRSTF)  ? " NRST-PIN" : "",
+             (c & RCC_CSR_BORRSTF)  ? " BROWN-OUT" : "");
+  }
   chprintf(chp, "-------------------------------\r\n\r\n");
 }
 
