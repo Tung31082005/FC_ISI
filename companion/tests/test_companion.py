@@ -326,3 +326,30 @@ class TestVioLink(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ViewerDrawTest(unittest.TestCase):
+    def test_build_figure_fast_path(self):
+        import io as _io
+        import matplotlib
+        matplotlib.use("Agg")
+        import vio_viewer as V
+        from PIL import Image
+        b = _io.BytesIO()
+        Image.new("RGB", (64, 48), (200, 50, 50)).save(b, "JPEG")
+        pose = types.SimpleNamespace(x=1.0, y=2.0, z=0.5, qw=1.0, qx=0.0, qy=0.0, qz=0.0)
+        rx = types.SimpleNamespace(port=1, last_rx=time.time(), n_pose=1, n_map=1, n_img=1, n_bad=0,
+                                   snapshot=lambda: (pose, [(0, 0, 0)] * 9000, [(1, 1, 1)] * 20000,
+                                                     [(2, 2, 2)] * 3000, (1, 64, 48, b.getvalue())))
+        old = V.yaw_deg
+        V.yaw_deg = lambda p: 0.0
+        try:
+            fig, draw = V.build_figure(rx, animated=True)
+            dyn = draw(update_3d=True)
+            fig.canvas.draw()
+            self.assertEqual(len(dyn), 2)                       # image + text are blitted
+            self.assertLessEqual(len(fig.axes[0].collections[1]._offsets3d[0]), 3000)
+            self.assertLessEqual(len(fig.axes[0].collections[0]._offsets3d[0]), 4000)
+            draw(update_3d=False)
+        finally:
+            V.yaw_deg = old

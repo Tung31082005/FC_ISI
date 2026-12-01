@@ -70,6 +70,37 @@ CAM_IMU_ROTATION_PRESETS = {
 }
 
 
+class FrameLogger:
+    """Log CSV từng khung để chẩn đoán: thời gian, tư thế, vận tốc, IMU, số cập nhật camera
+    được chấp nhận/từ chối, số đặc trưng có độ sâu, trạng thái thị giác."""
+    COLS = ("t,dt_frame,fps,x,y,z,roll,pitch,yaw,vx,vy,vz,speed,stationary,vision_ok,"
+            "n_feat,n_common,n_depth,n_inliers,median_flow_px,rgbd_used_frame,"
+            "rgbd_used,rgbd_rej,msckf_used,msckf_rej,att_rej,coast_updates,imu_n,imu_lag_s")
+
+    def __init__(self, path: str):
+        self.path = path
+        self.f = open(path, "w", buffering=1)
+        self.f.write(self.COLS + "\n")
+        self.n = 0
+
+    def write(self, t, dt_frame, fps, msckf, pose, imu_n, imu_lag):
+        d, st = msckf.frame_diag, msckf.stats
+        v = (pose["vx"], pose["vy"], pose["vz"])
+        row = [t, dt_frame, fps, pose["x"], pose["y"], pose["z"], pose["roll"], pose["pitch"], pose["yaw"],
+               v[0], v[1], v[2], float(np.linalg.norm(v)), int(msckf.is_stationary), int(msckf.vision_ok),
+               d.get("n_feat", 0), d.get("n_common", 0), d.get("n_depth", 0), d.get("n_inliers", -1),
+               d.get("median_flow_px", -1.0), d.get("rgbd_used", 0), st["rgbd_used"], st["rgbd_rejected"],
+               st["msckf_used"], st["msckf_rejected"], st["att_rejected"], st["coast_updates"], imu_n, imu_lag]
+        self.f.write(",".join(f"{x:.6f}" if isinstance(x, float) else str(x) for x in row) + "\n")
+        self.n += 1
+
+    def close(self):
+        try:
+            self.f.close()
+        except Exception:
+            pass
+
+
 def resolve_cam_imu_rotation(preset: str = "identity", rpy_deg=None) -> np.ndarray:
     """Ma trận R_ci từ preset hoặc góc (roll, pitch, yaw) độ - ưu tiên góc hiệu chuẩn (Kalibr)."""
     if rpy_deg is not None:
@@ -88,7 +119,8 @@ def run_vio_pipeline(camera_id: int = 0, port: str = None, baudrate: int = 11520
                      resolution: str = "vga", threaded_camera: bool = False, profile: bool = False,
                      fast_klt: bool = False, map_step: int = 20,
                      imu_rate: int = 100, pc_host: str = None, pc_port: int = 14660,
-                     xsens_configure: bool = True):
+                     xsens_configure: bool = True, max_speed: float = 2.0, vision_timeout: float = 1.0,
+                     log_csv: str = "vio_log.csv", xsens_axes: str = "esp32"):
     print("=" * 70)
     print("   ISILAB - HE THONG DINH VI QUAN TINH THI GIAC VIO (MSCKF)")
     imu_name = {"pixhawk": "Pixhawk 2.4.8 MPU-6000 qua USB (FC_ISI imu_stream)",
@@ -104,7 +136,8 @@ def run_vio_pipeline(camera_id: int = 0, port: str = None, baudrate: int = 11520
         xs_rate = imu_rate if imu_rate in (50, 100) else 100
         if xs_rate != imu_rate:
             print(f"[WARN] Xsens MTi-3 toi da 100 Hz: dung {xs_rate} Hz thay vi {imu_rate} Hz")
-        imu = XsensUsbStream(port=port, baudrate=baudrate, rate_hz=xs_rate, configure=xsens_configure)
+        imu = XsensUsbStream(port=port, baudrate=baudrate, rate_hz=xs_rate, configure=xsens_configure,
+                             axes=xsens_axes)
     elif imu_source == "pixhawk":
         # Pixhawk thay Xsens: cung giao dien ImuStream (ImuSample: accel FLU m/s^2, gyro rad/s, rpy_deg)
         imu = PixhawkImuStream(port=port, rate_hz=imu_rate)
@@ -150,8 +183,11 @@ def run_vio_pipeline(camera_id: int = 0, port: str = None, baudrate: int = 11520
         voxel_size=voxel_size, min_depth=min_depth, max_depth=max_depth,
         depth_is_metric=camera.depth_is_metric,
         # Yaw cua Pixhawk lay tu la ban (IST8310/HMC5883L) -> kem chinh xac hon Xsens: noi sigma yaw
-        attitude_sigma_deg=(2.0, 2.0, 10.0) if imu_source == "pixhawk" else (1.5, 1.5, 5.0)
+        attitude_sigma_deg=(2.0, 2.0, 10.0) if imu_source == "pixhawk" else (1.5, 1.5, 5.0),
+        max_speed=max_speed, vision_timeout=vision_timeout
     )
+    print(f"[INFO] Chong troi: max_speed={max_speed:.1f} m/s, mat thi giac > {vision_timeout:.1f} s -> chan van toc")
+    frame_log = FrameLogger(log_csv) if log_csv else None
 
     # Ethernet -> PC (UDP vio_link): vi tri x,y,z + ban do diem dac trung + anh dac trung
     pc_link = PcLink(pc_host, pc_port) if pc_host else None
@@ -284,8 +320,11 @@ def run_vio_pipeline(camera_id: int = 0, port: str = None, baudrate: int = 11520
                 except np.linalg.LinAlgError as e:
                     print(f"[MSCKF] [WARN] Bo qua cap nhat lost-tracks: {e}")
 
+            # 4.4 Sức khoẻ thị giác: > vision_timeout s không có cập nhật camera -> chặn vận tốc
+            msckf.end_frame(cur_time, has_real_imu=has_real_imu)
+
             t_prof = _tick("filter", t_prof)
-            # 4.4 Tích lũy đám mây điểm 3D toàn cục (Global Voxel Map) khi di chuyển
+            # 4.5 Tích lũy đám mây điểm 3D toàn cục (Global Voxel Map) khi di chuyển
             msckf.accumulate_dense_map(depth_meters, step=map_step)
             t_prof = _tick("map", t_prof)
 
@@ -310,6 +349,10 @@ def run_vio_pipeline(camera_id: int = 0, port: str = None, baudrate: int = 11520
             trajectory = msckf.get_trajectory_numpy()
 
             imu_tag = latest_sample.tag if latest_sample else "DISCONNECTED"
+            if frame_log is not None:
+                frame_log.write(cur_time, dt_frame, fps, msckf, pose_6dof,
+                                len(imu_samples) if has_real_imu else 0,
+                                (cur_time - latest_sample.timestamp) if latest_sample is not None else float("nan"))
 
             # In Terminal mỗi 30 frame (khoảng 1 giây/lần) để người dùng giám sát
             frame_count += 1
@@ -319,7 +362,10 @@ def run_vio_pipeline(camera_id: int = 0, port: str = None, baudrate: int = 11520
                 print(f"[{mode_str} 6-DoF] Pos:[{pose_6dof['x']:+5.2f}, {pose_6dof['y']:+5.2f}, {pose_6dof['z']:+5.2f}] m | "
                       f"RPY:[{pose_6dof['roll']:+5.1f}*, {pose_6dof['pitch']:+5.1f}*, {pose_6dof['yaw']:+5.1f}*] | "
                       f"{tar_log} | 3D Map: {len(point_cloud):4d} pts | FPS: {fps:.1f} | "
-                      f"upd RGBD/MSCKF: {msckf.stats['rgbd_used']}/{msckf.stats['msckf_used']}")
+                      f"upd RGBD/MSCKF: {msckf.stats['rgbd_used']}/{msckf.stats['msckf_used']} | "
+                      f"tu choi: {msckf.stats['rgbd_rejected']}/{msckf.stats['msckf_rejected']} | "
+                      f"do sau: {msckf.frame_diag.get('n_depth', 0)}/{len(current_pts)} | "
+                      f"thi giac: {'OK' if msckf.vision_ok else 'MAT'}")
                 if profile:
                     tot = sum(stage_ms.values())
                     parts = " ".join(f"{k}={v / 30.0:.1f}" for k, v in stage_ms.items())
@@ -403,6 +449,9 @@ def run_vio_pipeline(camera_id: int = 0, port: str = None, baudrate: int = 11520
         print("\n[INFO] Nhan tin hieu ngat tu ban phim (Ctrl+C).")
     finally:
         print("[CLEANUP] Dang giai phong tai nguyen...")
+        if frame_log is not None:
+            frame_log.close()
+            print(f"[CLEANUP] Log tung khung: {frame_log.path} | MSCKF stats: {msckf.stats}")
         if pc_link is not None:
             pc_link.close()
         if web_streamer is not None:
@@ -447,6 +496,15 @@ def add_vio_upgrade_args(parser):
                              "'xsens' / 'px4_ekf' / 'auto' (qua ESP32-C6 nhu cu)")
     parser.add_argument("--imu-rate", type=int, default=100, choices=[50, 100, 200, 250, 500, 1000],
                         help="Tan so IMU (Hz, mac dinh 100). Xsens: 50/100; Pixhawk: 100..1000")
+    parser.add_argument("--max-speed", type=float, default=2.0,
+                        help="Gioi han van toc uoc luong (m/s, mac dinh 2.0 khi cam tay; drone bay nhanh hon thi tang len)")
+    parser.add_argument("--vision-timeout", type=float, default=1.0,
+                        help="Mat cap nhat camera qua N giay khi dang di chuyen -> chan van toc, dung ghi ban do (mac dinh 1.0)")
+    parser.add_argument("--log-csv", type=str, default="vio_log.csv",
+                        help="File log tung khung (timestamp, tu the, van toc, so cap nhat camera...); '' = tat")
+    parser.add_argument("--xsens-axes", type=str, default="esp32", choices=["esp32", "native"],
+                        help="xsens_usb: he truc IMU. 'esp32' = dao X,Z nhu firmware ESP32 cu (mac dinh); "
+                             "'native' = he cua Xsens (z len khi dat thang) - dung kem --cam-imu-preset forward_flu")
     parser.add_argument("--xsens-keep-config", action="store_true", default=False,
                         help="xsens_usb: khong ghi cau hinh output vao MTi (giu cau hinh da dat bang MT Manager)")
     parser.add_argument("--pc-host", type=str, default=None,
@@ -484,7 +542,8 @@ def vio_upgrade_kwargs(args):
                 resolution=args.resolution, threaded_camera=args.threaded_camera or jetson,
                 fast_klt=args.fast_klt or jetson, profile=args.profile, map_step=args.map_step,
                 imu_rate=args.imu_rate, pc_host=args.pc_host, pc_port=args.pc_port,
-                xsens_configure=not args.xsens_keep_config)
+                xsens_configure=not args.xsens_keep_config, max_speed=args.max_speed,
+                vision_timeout=args.vision_timeout, log_csv=args.log_csv, xsens_axes=args.xsens_axes)
 
 
 if __name__ == '__main__':

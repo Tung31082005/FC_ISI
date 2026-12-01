@@ -229,7 +229,8 @@ class MSCKF:
                  extrinsic_p: Optional[np.ndarray] = None, extrinsic_R: Optional[np.ndarray] = None,
                  voxel_size: float = 0.04, min_depth: float = 0.5, max_depth: float = 3.5,
                  pixel_noise: float = 1.0, attitude_sigma_deg: Tuple[float, float, float] = (1.5, 1.5, 5.0),
-                 use_attitude_update: bool = True, depth_is_metric: bool = True):
+                 use_attitude_update: bool = True, depth_is_metric: bool = True,
+                 max_speed: float = 5.0, vision_timeout: float = 1.0, coast_vel_sigma: float = 0.3):
         self.max_window_size = max_window_size
         self.min_depth = min_depth
         self.max_depth = max_depth
@@ -284,7 +285,19 @@ class MSCKF:
         self.sigma_accel = 2e-2     # m/s²/√Hz
         self.sigma_bg = 1e-4        # rad/s²/√Hz
         self.sigma_ba = 1e-3        # m/s³/√Hz
-        self.max_speed = 5.0        # m/s - giới hạn an toàn
+        self.max_speed = float(max_speed)   # m/s - giới hạn an toàn (CLI --max-speed)
+
+        # Chống trôi khi mất ràng buộc thị giác: nếu > vision_timeout giây không có cập nhật
+        # camera nào được chấp nhận (RGB-D / MSCKF / ZUPT) trong lúc di chuyển, IMU một mình
+        # sẽ tích phân sai số trọng lực (1 deg tư thế ~ 0.17 m/s^2) tới max_speed (log thử nghiệm:
+        # +77 m khi chỉ di chuyển ngắn). Khi đó dùng phép đo giả "vận tốc ~ 0" (sigma lớn) mỗi
+        # khung để giữ vận tốc bị chặn, và ngừng ghi bản đồ cho tới khi thị giác hồi phục.
+        self.vision_timeout = float(vision_timeout)
+        self.coast_vel_sigma = float(coast_vel_sigma)
+        self.vision_ok = True
+        self.last_vision_time: Optional[float] = None
+        self._vis_used_prev = 0
+        self.frame_diag: Dict[str, float] = {}
 
         # Nhiễu đo
         self.pixel_noise = pixel_noise
@@ -319,7 +332,7 @@ class MSCKF:
         # Quỹ đạo (vị trí camera) và thống kê chẩn đoán
         self.trajectory: List[np.ndarray] = [self.p_wi + self.R_wi @ self.p_ci]
         self.stats = {"rgbd_used": 0, "rgbd_rejected": 0, "msckf_used": 0, "msckf_rejected": 0,
-                      "att_rejected": 0}
+                      "att_rejected": 0, "vision_lost_events": 0, "coast_updates": 0}
 
         self.last_imu_time: Optional[float] = None
         self._imu_motion_hist: List[Tuple[float, float, float]] = []   # (t, |w|, |f|)
@@ -880,6 +893,9 @@ class MSCKF:
         """
         self.add_observations(current_features)
 
+        diag = {"n_feat": len(current_features), "n_common": 0, "n_depth": 0, "n_inliers": -1,
+                "rgbd_used": 0, "median_flow_px": -1.0}
+        self.frame_diag = diag
         if not current_features:
             self.is_stationary = True
             self.prev_rgbd_features.clear()
@@ -898,6 +914,11 @@ class MSCKF:
             displacements.append(float(np.hypot(u2 - u1, v2 - v1)))
             if z1 > 0.0:
                 cand.append((fid, u1, v1, z1, u2, v2))
+
+        diag["n_common"] = len(common_ids)
+        diag["n_depth"] = len(cand)
+        if displacements:
+            diag["median_flow_px"] = float(np.median(displacements))
 
         # 1. Visual ZUPT (khi có IMU thật, phải được IMU xác nhận: tránh khoá nhầm lúc
         #    chuyển động chậm / đổi chiều, khi quang sai trung vị < 0.85 px nhưng vẫn đang di chuyển)
@@ -918,6 +939,7 @@ class MSCKF:
                     obj.reshape(-1, 1, 3), img.reshape(-1, 1, 2), self.K, None,
                     iterationsCount=60, reprojectionError=3.0, confidence=0.99,
                     flags=cv2.SOLVEPNP_ITERATIVE)
+                diag["n_inliers"] = int(len(inliers)) if (ok and inliers is not None) else 0
                 if ok and inliers is not None and len(inliers) >= 6:
                     inlier_mask[:] = False
                     inlier_mask[inliers.reshape(-1)] = True
@@ -938,7 +960,7 @@ class MSCKF:
 
         # 3. EKF update metric RGB-D
         if self.depth_is_metric and cand and idx_a is not None and idx_a != idx_b:
-            self._rgbd_pair_update(cand, idx_a, idx_b)
+            diag["rgbd_used"] = self._rgbd_pair_update(cand, idx_a, idx_b)
 
         if self.is_stationary:
             self._update_zero_velocity()
@@ -957,6 +979,35 @@ class MSCKF:
             self.prev_rgbd_features[fid] = (float(u), float(v), float(z))
         self.prev_rgbd_frame_id = self.sliding_window[-1].frame_id if self.sliding_window else None
         self.last_frame_time = timestamp
+
+    def end_frame(self, timestamp: float, has_real_imu: bool = True) -> bool:
+        """Gọi cuối mỗi khung (sau update_rgbd_pnp và update_lost_tracks): theo dõi sức khoẻ
+        ràng buộc thị giác và chặn trôi IMU khi mất thị giác. Trả về self.vision_ok."""
+        used = self.stats["rgbd_used"] + self.stats["msckf_used"]
+        constrained = used > self._vis_used_prev or self.is_stationary
+        self._vis_used_prev = used
+        if self.last_vision_time is None or constrained or not has_real_imu:
+            self.last_vision_time = timestamp
+            if not self.vision_ok:
+                print("[MSCKF] Thi giac hoi phuc: cap nhat camera duoc chap nhan tro lai.")
+            self.vision_ok = True
+            return True
+        if timestamp - self.last_vision_time > self.vision_timeout:
+            if self.vision_ok:
+                self.stats["vision_lost_events"] += 1
+                d = self.frame_diag
+                print(f"[MSCKF] [WARN] {timestamp - self.last_vision_time:.1f} s khong co cap nhat camera nao "
+                      f"(dac trung {d.get('n_feat', 0)}, co do sau {d.get('n_depth', 0)}, "
+                      f"PnP inlier {d.get('n_inliers', -1)}): chan van toc, dung ghi ban do. "
+                      f"Kiem tra: vat qua gan (< {self.min_depth:.1f} m), --cam-imu-preset, dong bo thoi gian.")
+            self.vision_ok = False
+            H = np.zeros((3, self.state_dim), dtype=np.float64)
+            H[:, self.VEL] = np.eye(3)
+            self._ekf_update(H, -self.v_wi, np.eye(3) * self.coast_vel_sigma ** 2)
+            self.stats["coast_updates"] += 1
+            if self.sliding_window:
+                self.trajectory[-1] = self.sliding_window[-1].p_wc.copy()
+        return self.vision_ok
 
     def update_rgbd_features(self, current_features: Dict[int, Tuple[float, float]], depth_map: np.ndarray, timestamp: float):
         """Khởi tạo trực tiếp Landmark 3D (hiển thị) theo thang đo mét thực của cảm biến RGB-D."""
@@ -1032,6 +1083,8 @@ class MSCKF:
         dist_moved = float(np.linalg.norm(self.p_wi - self.last_map_pos))
         if self.global_pts_count > 0 and (self.is_stationary or dist_moved < 0.04):
             return
+        if not self.vision_ok:
+            return      # vị trí đang trôi theo IMU: không ghi điểm sai vào bản đồ
 
         self.last_map_pos = self.p_wi.copy()
         pts_w = self.sample_dense_point_cloud(depth_map, step=step)

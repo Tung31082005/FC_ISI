@@ -32,18 +32,26 @@ except ImportError:
     from xsens_imu import XsensImu
 
 XSENS_TAG = "Xsens"
+# Hệ trục IMU cấp cho VIO:
+#   "esp32"  : y hệt firmware ESP32-C6 cũ (đảo X và Z = Xsens xoay 180 deg quanh Y) - giữ tham số cũ
+#   "native" : hệ của chính Xsens (x theo mũi tên X, z lên khi đặt thẳng) - dùng với forward_flu
+AXES_PRESETS = {"esp32": (True, False, True), "native": (False, False, False)}
 
 
 class XsensUsbStream:
     def __init__(self, port: Optional[str] = None, baudrate: int = 115200, max_buffer_size: int = 2000,
                  source: str = "xsens_usb", rate_hz: int = 100, configure: bool = True,
-                 use_attitude: bool = True, serial_factory=None):
+                 use_attitude: bool = True, serial_factory=None, axes: str = "esp32"):
         self.port = port
         self.baudrate = baudrate
         self.source = source
         self.rate_hz = rate_hz
         self.configure = configure
         self.use_attitude = use_attitude
+        if axes not in AXES_PRESETS:
+            raise ValueError("axes must be one of %s" % sorted(AXES_PRESETS))
+        self.axes = axes
+        self._acc_probe = []
         self.samples = deque(maxlen=max_buffer_size)
         self.lock = threading.Lock()
         self.is_running = False
@@ -71,11 +79,13 @@ class XsensUsbStream:
         port = self.port if self.port else "auto"
         self._imu = XsensImu(port=port, rate_hz=self.rate_hz, baudrate=self.baudrate,
                              configure=self.configure, clock=time.time,
+                             axis_invert=AXES_PRESETS[self.axes],
                              serial_factory=self._serial_factory)
         self._imu.add_callback(self._on_sample)
         self._imu.start()
         print(f"[IMU_STREAM] Xsens MTi-3 truc tiep qua USB ({port}) @ {self.rate_hz} Hz, "
-              f"{self.baudrate} baud, cau hinh output: {'co' if self.configure else 'giu nguyen trong MTi'}")
+              f"{self.baudrate} baud, he truc '{self.axes}', "
+              f"cau hinh output: {'co' if self.configure else 'giu nguyen trong MTi'}")
 
     def get_latest(self) -> Optional[ImuSample]:
         with self.lock:
@@ -111,9 +121,27 @@ class XsensUsbStream:
                            gyro=np.array(s.gyr, dtype=np.float64), rpy_deg=rpy, tag=XSENS_TAG)
         with self.lock:
             self.samples.append(sample)
+        if len(self._acc_probe) < 50:
+            self._acc_probe.append(sample.accel)
+            if len(self._acc_probe) == 50:
+                self._report_mounting(np.mean(self._acc_probe, axis=0))
         if self.active_tag != XSENS_TAG:
             self.active_tag = XSENS_TAG
             print(f"[IMU_STREAM] Nguon IMU cho VIO: [{XSENS_TAG}] (USB truc tiep)")
+
+    def _report_mounting(self, acc_mean):
+        """Which way is 'up' in the VIO IMU frame - the camera->IMU rotation must match it."""
+        ax = int(np.argmax(np.abs(acc_mean)))
+        sign = "+" if acc_mean[ax] > 0 else "-"
+        up = sign + "xyz"[ax]
+        print(f"[IMU_STREAM] Xsens dung yen: acc trung binh = [{acc_mean[0]:+.2f}, {acc_mean[1]:+.2f}, "
+              f"{acc_mean[2]:+.2f}] m/s^2 -> truc huong LEN trong he IMU cua VIO: {up}")
+        if up == "-z":
+            print("[IMU_STREAM] [CHU Y] He IMU dang LON NGUOC (z chi xuong): Xsens dat thang dung nhung "
+                  "dang dung he truc 'esp32' (dao X,Z). Neu Xsens dat phang, mui ten X cung huong camera: "
+                  "chay voi --xsens-axes native --cam-imu-preset forward_flu.")
+        elif up != "+z":
+            print("[IMU_STREAM] [CHU Y] Xsens khong dat phang: phai dat --extrinsic-rpy (Kalibr) cho dung.")
 
     def _start_simulated(self):
         self.is_simulated = True

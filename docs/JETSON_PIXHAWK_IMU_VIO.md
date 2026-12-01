@@ -472,11 +472,12 @@ Kiểm tra nhanh: phải thấy khoảng 100 Hz, `|a| ≈ 9.81`, `lost = 0`.
 ```bash
 cd companion/jetson && python3 -m xsens_imu --port /dev/xsens_imu
 ```
-Chạy VIO:
+Chạy VIO (Xsens đặt phẳng, mũi tên X cùng hướng camera nhìn):
 ```bash
-python3 companion/jetson/vio/run_vio.py --mode xtion --port /dev/xsens_imu \
-    --pc-host 192.168.10.1 --jetson --headless
+python3 companion/jetson/vio/run_vio.py --mode xtion --port /dev/xsens_imu --xsens-axes native \
+    --cam-imu-preset forward_flu --pc-host 192.168.10.1 --jetson --headless
 ```
+`--xsens-axes esp32` (mặc định) giữ hệ trục đảo X/Z của ESP32. Hệ này tương đương Xsens bị lật 180°, nên chỉ dùng khi Xsens lắp như trên rig ESP32 cũ. Lúc khởi động chương trình in ra trục nào đang hướng lên và gợi ý tùy chọn đúng.
 Nguồn khác:
 - `--imu-source pixhawk --port /dev/pixhawk_imu`: Pixhawk.
 - `--imu-source xsens --port /dev/ttyACM0`: qua ESP32 như cũ.
@@ -492,3 +493,39 @@ Kết quả: **71 passed, 3 skipped** (thêm 30 test trong `tests/test_xsens_usb
   - **MSCKF thật** đứng yên 2.5 s: trôi dưới 5 cm, vận tốc dưới 0.05 m/s.
 
 Chưa thử trên phần cứng thật.
+
+## 11. Phân tích log thử nghiệm đầu tiên và các sửa đổi
+
+### 11.1. Log (`vio_trajectory_6dof.csv` 1480 khung, `vio_point_cloud.ply`)
+| Khung | Hiện tượng |
+|---|---|
+| 0–258 | Đứng yên, lệch khoảng 0.3 m: ổn |
+| 258–433 | Di chuyển ngắn, nhưng vị trí chạy **thẳng một hướng 0.6 m/khung, tổng 77 m**. Vận tốc bám ở mức kẹp `max_speed = 5 m/s` |
+| 433 | **Nhảy 26 m** khi ZUPT kéo vận tốc về 0, vị trí bị kéo theo qua hiệp phương sai |
+| 433–1480 | Trôi chậm thêm khoảng 6 m |
+
+Bản đồ đầy đúng giới hạn **35 000 điểm**, rải dọc quỹ đạo ảo.
+
+**Kết luận:** trong lúc di chuyển, **không có cập nhật camera nào được chấp nhận**. IMU tích phân một mình: chỉ 1° sai tư thế cũng làm lọt 0.17 m/s² trọng lực vào vận tốc.
+
+**Nguyên nhân có thể:**
+- Vật quá gần (< 0.5 m), Xtion không có độ sâu.
+- Sai xoay camera–IMU (`identity` mặc định; hệ `esp32` là Xsens lật 180°).
+- Webcam + MiDaS (không có độ sâu mét thật).
+- Lệch thời gian camera–IMU.
+
+### 11.2. Sửa đổi
+| Vấn đề | Sửa |
+|---|---|
+| Trôi khi mất thị giác | `MSCKF.end_frame()`: quá `--vision-timeout` (1 s) không có cập nhật RGB-D/MSCKF/ZUPT thì mỗi khung thêm phép đo "vận tốc ≈ 0" (σ 0.3 m/s), ngừng ghi bản đồ, in cảnh báo kèm số đặc trưng / độ sâu / PnP inlier. `--max-speed` mặc định 2 m/s |
+| Không đọc được nguyên nhân từ log | `vio_log.csv` từng khung: t, dt, FPS, x y z, roll pitch yaw, vận tốc, đứng yên, `vision_ok`, số đặc trưng / có độ sâu / PnP inlier / quang sai, số cập nhật dùng/từ chối, số mẫu IMU, trễ IMU. Tóm tắt bằng `tools/analyze_vio_log.py vio_log.csv --plot out.png` |
+| Hệ trục Xsens khi cắm USB | `--xsens-axes native` (hệ của Xsens) hoặc `esp32`. Lúc khởi động in trục hướng lên và gợi ý |
+| Ảnh trên PC chậm | `vio_viewer.py` cũ xóa và vẽ lại khoảng 22 000 điểm 3D mỗi lần (≈ 390 ms/lần). Bản mới giữ artist, giới hạn khoảng 10 000 điểm, vẽ 3D 2 Hz, ảnh và chữ blit 10 Hz (≈ 35 ms/lần) |
+
+**Kiểm thử (`tests/test_drift_guard.py`):**
+- Mô phỏng lại log, vật thể không có độ sâu và tư thế sai 1°, trong 17.5 s:
+  - **Không có chống trôi:** 2.96 m/s, trôi 25.6 m.
+  - **Có chống trôi:** 0.14 m/s, trôi 0.02 m. Bản đồ không ghi điểm sai.
+- Script phân tích chỉ đúng nguyên nhân "không có độ sâu".
+
+Tổng: **80 passed, 3 skipped**; `companion/tests` **14/14**. Chưa thử trên phần cứng.

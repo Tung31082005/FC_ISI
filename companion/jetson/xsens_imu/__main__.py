@@ -15,12 +15,15 @@ def main():
     ap.add_argument("--rate", type=int, default=100)
     ap.add_argument("--baud", type=int, default=115200)
     ap.add_argument("--no-config", action="store_true", help="keep the output configuration stored in the MTi")
+    ap.add_argument("--axes", choices=["esp32", "native"], default="esp32",
+                    help="esp32: invert X,Z like the old ESP32 firmware; native: Xsens own frame")
     ap.add_argument("--seconds", type=float, default=0.0, help="stop after N s (0 = Ctrl+C)")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     if a.port == "auto":
         print("auto-detected port:", find_xsens_port())
-    imu = XsensImu(port=a.port, rate_hz=a.rate, baudrate=a.baud, configure=not a.no_config)
+    imu = XsensImu(port=a.port, rate_hz=a.rate, baudrate=a.baud, configure=not a.no_config,
+                   axis_invert=(True, False, True) if a.axes == "esp32" else (False, False, False))
     last = {"t": 0.0, "n": 0}
 
     def show(s):

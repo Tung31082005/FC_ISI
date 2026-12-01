@@ -222,3 +222,28 @@ def test_main_vio_cli_defaults_to_xsens_usb():
     assert kw["imu_source"] == "xsens_usb" and kw["imu_rate"] == 100 and kw["xsens_configure"]
     kw = vio_upgrade_kwargs(ap.parse_args(["--imu-source", "pixhawk", "--xsens-keep-config"]))
     assert kw["imu_source"] == "pixhawk" and not kw["xsens_configure"]
+
+
+def test_axes_presets_and_mounting_hint(capsys):
+    from vio_system.xsens_usb_stream import AXES_PRESETS, XsensUsbStream
+    upright = raw_still(0.0, 0.0, 0.0)                       # Xsens flat, z up: (0, 0, +g)
+    assert AxisMap(AXES_PRESETS["native"]).vec(tuple(upright))[2] > 9.0
+    assert AxisMap(AXES_PRESETS["esp32"]).vec(tuple(upright))[2] < -9.0
+    st = XsensUsbStream(port="none")
+    st._report_mounting(np.array(AxisMap(AXES_PRESETS["esp32"]).vec(tuple(upright))))
+    assert "--xsens-axes native --cam-imu-preset forward_flu" in capsys.readouterr().out
+    with pytest.raises(ValueError):
+        XsensUsbStream(axes="bad")
+
+
+def test_cli_new_options():
+    import argparse
+    from vio_system.main_vio import add_vio_upgrade_args, vio_upgrade_kwargs
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--features", type=int, default=120)
+    add_vio_upgrade_args(ap)
+    kw = vio_upgrade_kwargs(ap.parse_args([]))
+    assert kw["xsens_axes"] == "esp32" and kw["max_speed"] == 2.0 and kw["vision_timeout"] == 1.0
+    assert kw["log_csv"] == "vio_log.csv"
+    kw = vio_upgrade_kwargs(ap.parse_args(["--xsens-axes", "native", "--max-speed", "4", "--log-csv", ""]))
+    assert kw["xsens_axes"] == "native" and kw["max_speed"] == 4.0 and kw["log_csv"] == ""

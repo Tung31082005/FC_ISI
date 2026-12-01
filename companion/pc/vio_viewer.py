@@ -140,9 +140,24 @@ def run_headless(rx):
             print("waiting for VIO on udp :%d ..." % rx.port)
 
 
-def build_figure(rx):
-    """Creates the viewer figure; returns (fig, draw). draw() refreshes it from rx."""
+def _stride(seq, n_max):
+    """Every k-th element so that at most n_max remain (display only; data is kept in full)."""
+    if not seq:
+        return seq
+    return seq[:: max(1, -(-len(seq) // n_max))]
+
+
+def build_figure(rx, max_map_draw=4000, max_win_draw=3000, max_traj_draw=3000, animated=False):
+    """Creates the viewer figure; returns (fig, draw).
+
+    draw(update_3d=True) refreshes it from rx and returns the fast-changing artists (image,
+    text); with animated=True those are left out of normal canvas draws so run_gui can blit
+    them over a cached background without re-rendering the 3D view. The artists are created once and only their
+    data is replaced; the 3D view is decimated to a few thousand points. matplotlib redraws
+    the whole figure on every canvas draw, so re-scattering ~22 000 points (old version) made
+    each refresh take hundreds of ms and the camera image looked slow."""
     import matplotlib.pyplot as plt
+    import numpy as np
     try:
         from PIL import Image as PILImage
     except ImportError:
@@ -156,75 +171,112 @@ def build_figure(rx):
     axi.set_axis_off()
     axt.set_axis_off()
     axi.set_title("Feature tracking image")
-    state = {"img_id": None, "im": None}
+    for axis in (ax3.xaxis, ax3.yaxis, ax3.zaxis):
+        axis.set_pane_color((0.06, 0.09, 0.16, 1.0))
+    ax3.set_title("Trajectory + feature-point map")
+    ax3.set_xlabel("x [m]")
+    ax3.set_ylabel("y [m]")
+    ax3.set_zlabel("z [m]")
+    empty = np.zeros(0)
+    sc_map = ax3.scatter(empty, empty, empty, s=1, c="#38bdf8", alpha=0.5, label="feature map")
+    sc_win = ax3.scatter(empty, empty, empty, s=2, c="#f59e0b", alpha=0.6, label="map snapshot")
+    (ln_traj,) = ax3.plot([], [], [], c="#22c55e", lw=1.5, label="trajectory")
+    sc_now = ax3.scatter(empty, empty, empty, s=60, c="#ef4444", label="now")
+    txt = axt.text(0.02, 0.95, "", va="top", family="monospace", fontsize=13, color="#e2e8f0",
+                   transform=axt.transAxes, animated=animated)
+    state = {"img_id": None, "im": None, "legend": None}
 
-    def draw():
+    def _xyz(pts):
+        if not pts:
+            return empty, empty, empty
+        a = np.asarray(pts, dtype=float)
+        return a[:, 0], a[:, 1], a[:, 2]
+
+    def draw(update_3d=True):
         pose, traj, win, mp, img = rx.snapshot()
-        ax3.cla()
-        for axis in (ax3.xaxis, ax3.yaxis, ax3.zaxis):
-            axis.set_pane_color((0.06, 0.09, 0.16, 1.0))
-        ax3.set_title("Trajectory + feature-point map")
-        ax3.set_xlabel("x [m]")
-        ax3.set_ylabel("y [m]")
-        ax3.set_zlabel("z [m]")
-        if mp:
-            xs, ys, zs = zip(*mp[:: max(1, len(mp) // 30000)])
-            ax3.scatter(xs, ys, zs, s=1, c="#38bdf8", alpha=0.5, label="feature map %d" % len(mp))
-        if win:
-            xs, ys, zs = zip(*win)
-            ax3.scatter(xs, ys, zs, s=2, c="#f59e0b", alpha=0.6, label="map snapshot %d" % len(win))
-        if traj:
-            xs, ys, zs = zip(*traj)
-            ax3.plot(xs, ys, zs, c="#22c55e", lw=1.5, label="trajectory")
-        if pose:
-            ax3.scatter([pose.x], [pose.y], [pose.z], s=60, c="#ef4444", label="now")
-            # equal-ish aspect around the trajectory
-            allp = traj + win
-            span = max(1.0, max(max(abs(a - b) for a, b in zip(p, (pose.x, pose.y, pose.z)))
-                                for p in allp[-5000:]) if allp else 1.0)
-            ax3.set_xlim(pose.x - span, pose.x + span)
-            ax3.set_ylim(pose.y - span, pose.y + span)
-            ax3.set_zlim(pose.z - span, pose.z + span)
-        if mp or win or traj:
-            ax3.legend(loc="upper left", fontsize=8)
+        if update_3d:
+            sc_map._offsets3d = _xyz(_stride(mp, max_map_draw))
+            sc_win._offsets3d = _xyz(_stride(win, max_win_draw))
+            tr = _stride(traj, max_traj_draw)
+            if traj and tr[-1] is not traj[-1]:
+                tr = list(tr) + [traj[-1]]
+            ln_traj.set_data_3d(*_xyz(tr))
+            sc_map.set_label("feature map %d" % len(mp))
+            sc_win.set_label("map snapshot %d" % len(win))
+            if pose:
+                sc_now._offsets3d = (np.array([pose.x]), np.array([pose.y]), np.array([pose.z]))
+                allp = traj[-5000:] + win
+                span = 1.0
+                if allp:
+                    d = np.abs(np.asarray(allp, dtype=float) - np.array([pose.x, pose.y, pose.z]))
+                    span = max(1.0, float(d.max()))
+                ax3.set_xlim(pose.x - span, pose.x + span)
+                ax3.set_ylim(pose.y - span, pose.y + span)
+                ax3.set_zlim(pose.z - span, pose.z + span)
+            if state["legend"] is not None:
+                state["legend"].remove()
+            state["legend"] = ax3.legend(loc="upper left", fontsize=8)
 
-        axt.cla()
-        axt.set_axis_off()
         age = time.time() - rx.last_rx if rx.last_rx else float("inf")
         if pose:
-            txt = ("x = %+8.3f m\ny = %+8.3f m\nz = %+8.3f m\nyaw = %+6.1f deg\n\n"
-                   "poses %d   maps %d   images %d   bad %d\nlast packet %.1f s ago"
-                   % (pose.x, pose.y, pose.z, yaw_deg(pose), rx.n_pose, rx.n_map, rx.n_img,
-                      rx.n_bad, age))
+            txt.set_text("x = %+8.3f m\ny = %+8.3f m\nz = %+8.3f m\nyaw = %+6.1f deg\n\n"
+                         "poses %d   maps %d   images %d   bad %d\nlast packet %.1f s ago"
+                         % (pose.x, pose.y, pose.z, yaw_deg(pose), rx.n_pose, rx.n_map, rx.n_img,
+                            rx.n_bad, age))
         else:
-            txt = "Waiting for Jetson VIO on UDP port %d ..." % rx.port
-        axt.text(0.02, 0.95, txt, va="top", family="monospace", fontsize=13,
-                 color="#ef4444" if age > 2 else "#e2e8f0")
+            txt.set_text("Waiting for Jetson VIO on UDP port %d ..." % rx.port)
+        txt.set_color("#ef4444" if age > 2 else "#e2e8f0")
 
         if img and img[0] != state["img_id"] and PILImage is not None:
             state["img_id"] = img[0]
             try:
                 frame = PILImage.open(io.BytesIO(img[3]))
                 if state["im"] is None:
-                    state["im"] = axi.imshow(frame, cmap="gray")
+                    state["im"] = axi.imshow(frame, cmap="gray", animated=animated)
+                    state["new_im"] = True
                 else:
                     state["im"].set_data(frame)
             except Exception:  # noqa: BLE001 - corrupted JPEG, wait for the next one
                 pass
+        return [a for a in (state["im"], txt) if a is not None]
 
+    draw.state = state
     return fig, draw
 
 
-def run_gui(rx, refresh_hz=10.0):
+def run_gui(rx, refresh_hz=10.0, map_hz=2.0):
+    """Image + text at refresh_hz (blitted over a cached background), 3D view at map_hz."""
     import matplotlib.pyplot as plt
-    fig, draw = build_figure(rx)
     plt.ion()
+    probe = plt.figure()
+    blit = bool(getattr(probe.canvas, "supports_blit", False))
+    plt.close(probe)
+    fig, draw = build_figure(rx, animated=blit)
     plt.show()
+    canvas = fig.canvas
     period = 1.0 / refresh_hz
+    st = {"bg": None, "last_3d": 0.0}
+    canvas.mpl_connect("resize_event", lambda _e: st.update(bg=None))
     while plt.fignum_exists(fig.number):
-        draw()
-        fig.canvas.draw_idle()
-        plt.pause(period)
+        t0 = time.monotonic()
+        full = t0 - st["last_3d"] >= 1.0 / map_hz
+        if full:
+            st["last_3d"] = t0
+        dyn = draw(update_3d=full)
+        if not blit:
+            canvas.draw_idle()
+            plt.pause(period)
+            continue
+        if full or st["bg"] is None or draw.state.pop("new_im", False):
+            canvas.draw()                                  # everything except the animated artists
+            st["bg"] = canvas.copy_from_bbox(fig.bbox)
+        else:
+            canvas.restore_region(st["bg"])
+        for art in dyn:
+            fig.draw_artist(art)
+        canvas.blit(fig.bbox)
+        canvas.flush_events()
+        time.sleep(max(0.0, period - (time.monotonic() - t0)))
 
 
 def main():

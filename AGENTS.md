@@ -193,6 +193,7 @@
   - [x] `pc_link.py` + `--pc-host`: Ethernet UDP x,y,z + quaternion, bản đồ voxel, điểm đặc trưng KLT 3D, ảnh KLT → `companion/pc/vio_viewer.py`.
   - [x] Kiểm định: `companion/jetson/vio/tests` **41 passed / 3 skipped** (MSCKF thật + Pixhawk giả lập), `companion/tests` **13/13**, build ARM OK. Chưa thử phần cứng.
   - [x] **Xsens MTi-3 cắm thẳng USB vào Jetson (bỏ ESP32), nguồn IMU mặc định:** `companion/jetson/xsens_imu/` (Xbus: GoToConfig → SetOutputConfiguration 100 Hz → GoToMeasurement, SampleTimeFine 10 kHz → `DeviceClockSync`, hệ trục y hệt firmware ESP32 đảo X/Z), `vio_system/xsens_usb_stream.py`, `--imu-source xsens_usb` (mặc định), udev `/dev/xsens_imu` (VID 2639). Test **71 passed / 3 skipped**. Chi tiết: mục 10 của [JETSON_PIXHAWK_IMU_VIO.md](docs/JETSON_PIXHAWK_IMU_VIO.md). Chưa thử phần cứng.
+  - [x] **Phân tích log thử nghiệm VIO đầu tiên (trôi 77 m + nhảy 26 m khi chỉ di chuyển ngắn) & chống trôi:** `MSCKF.end_frame()` chặn vận tốc khi > 1 s không có cập nhật camera, dừng ghi bản đồ; `--max-speed` (2 m/s), `--vision-timeout`, `--xsens-axes native|esp32`, log từng khung `vio_log.csv` + `tools/analyze_vio_log.py`; viewer PC vẽ 3D 2 Hz + blit ảnh 10 Hz (390 → 35 ms). Test **80 passed / 3 skipped**, `companion/tests` **14/14**. Chi tiết: mục 11 của [JETSON_PIXHAWK_IMU_VIO.md](docs/JETSON_PIXHAWK_IMU_VIO.md).
 ---
 
 ## 6. Kế Hoạch Tiếp Theo (Phase 5 - Autonomous Navigation & Flight Testing Readiness)
