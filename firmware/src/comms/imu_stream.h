@@ -22,10 +22,15 @@
  *   [4 .. 4+N-1] payload
  *   [4+N .. 5+N] CRC16-CCITT (init 0xFFFF, poly 0x1021) over bytes [2 .. 3+N]
  *
- * IMU6 payload (N = 40):
+ * IMU6 payload (N = 52, protocol v2):
  *   u16 seq | u8 flags | u8 n_avg | u64 t_us | f32 ax ay az | f32 gx gy gz | f32 temp_c
+ *   | f32 roll pitch yaw
  *   t_us = device time (us since boot, DWT/DRDY) at the CENTRE of the averaging window.
- *   flags: bit0 IMU healthy, bit1 gyro calibrated, bit2 accel near clipping (|a| > 15 g)
+ *   roll/pitch/yaw = Mahony AHRS attitude [rad], body FRD w.r.t. NED (yaw from magnetometer),
+ *   taken from the middle sample of the window (angles are not averaged: yaw wraps at +-pi).
+ *   NaN when the AHRS is not converged (flags bit3 = 0).
+ *   flags: bit0 IMU healthy, bit1 gyro calibrated, bit2 accel near clipping (|a| > 15 g),
+ *          bit3 attitude valid
  *
  * STATUS payload (N = 16), 1 Hz:
  *   u32 produced | u32 ring_overflow | u32 usb_short_writes | u16 rate_hz | u16 fw_proto
@@ -49,9 +54,9 @@ extern "C" {
 #define IMU_STREAM_SYNC1            0x5AU
 #define IMU_STREAM_TYPE_IMU6        0x01U
 #define IMU_STREAM_TYPE_STATUS      0x02U
-#define IMU_STREAM_IMU6_PAYLOAD     40U
+#define IMU_STREAM_IMU6_PAYLOAD     52U
 #define IMU_STREAM_STATUS_PAYLOAD   16U
-#define IMU_STREAM_PROTO_VERSION    1U
+#define IMU_STREAM_PROTO_VERSION    2U
 #define IMU_STREAM_KEEPALIVE_MS     5000U
 
 /** One averaged IMU sample (body FRD, SI units). */
@@ -60,6 +65,7 @@ typedef struct {
   float    acc[3];
   float    gyr[3];
   float    temp_c;
+  float    att[3];      /**< roll, pitch, yaw [rad] FRD->NED (NaN if invalid) */
   uint8_t  n_avg;
   uint8_t  flags;
 } imu_stream_sample_t;
@@ -76,7 +82,8 @@ void imu_stream_init(void);
 
 /** 1 kHz producer hook, called from the IMU thread for every valid sample. */
 void imu_stream_push(uint32_t t_us32, const float acc_frd[3], const float gyr_frd[3],
-                     float temp_c, bool healthy, bool gyro_calibrated);
+                     float temp_c, bool healthy, bool gyro_calibrated,
+                     const float att_rpy[3] /* NULL if AHRS not valid */);
 
 /** Sets output rate (0 = off) and refreshes the host keep-alive. Returns false if invalid. */
 bool imu_stream_set_rate(uint16_t hz);
@@ -88,7 +95,7 @@ void imu_stream_get_stats(imu_stream_stats_t *out);
 
 /* --- Pure helpers (host-testable, no ChibiOS dependency) --- */
 uint16_t imu_stream_crc16(const uint8_t *data, uint32_t len);
-/** Encodes an IMU6 packet into out (>= 46 bytes). Returns packet length. */
+/** Encodes an IMU6 packet into out (>= 58 bytes). Returns packet length. */
 uint32_t imu_stream_encode_imu6(uint8_t *out, uint16_t seq, const imu_stream_sample_t *s);
 /** Encodes a STATUS packet into out (>= 22 bytes). Returns packet length. */
 uint32_t imu_stream_encode_status(uint8_t *out, const imu_stream_stats_t *st);

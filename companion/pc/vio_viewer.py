@@ -3,8 +3,9 @@
 
 Shows, live:
   * the VIO position x, y, z (+ yaw) and the 3D trajectory,
-  * the feature-point map: current sliding-window landmarks (orange) and the accumulated
-    permanent map (blue, voxel-deduplicated),
+  * the maps: MAP REPLACE snapshot (orange - e.g. ISILAB MSCKF dense voxel map, or the VIO
+    sliding-window landmarks) and the accumulated MAP APPEND feature-point map (blue,
+    voxel-deduplicated),
   * the tracked-feature image from the VIO front-end (if the Jetson sends it).
 Records every pose to CSV with --csv.
 
@@ -168,10 +169,10 @@ def build_figure(rx):
         ax3.set_zlabel("z [m]")
         if mp:
             xs, ys, zs = zip(*mp[:: max(1, len(mp) // 30000)])
-            ax3.scatter(xs, ys, zs, s=1, c="#38bdf8", alpha=0.5, label="map %d" % len(mp))
+            ax3.scatter(xs, ys, zs, s=1, c="#38bdf8", alpha=0.5, label="feature map %d" % len(mp))
         if win:
             xs, ys, zs = zip(*win)
-            ax3.scatter(xs, ys, zs, s=4, c="#f59e0b", label="window %d" % len(win))
+            ax3.scatter(xs, ys, zs, s=2, c="#f59e0b", alpha=0.6, label="map snapshot %d" % len(win))
         if traj:
             xs, ys, zs = zip(*traj)
             ax3.plot(xs, ys, zs, c="#22c55e", lw=1.5, label="trajectory")

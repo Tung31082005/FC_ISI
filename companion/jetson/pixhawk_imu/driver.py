@@ -14,10 +14,11 @@ Each callback receives an XsensLikeSample(t, t_dev, acc, gyr, temp_c, seq, flags
 """
 
 import logging
+import math
 import threading
 import time
 
-from .frames import FrameConverter, XsensLikeSample
+from .frames import FrameConverter, XsensLikeSample, ned_frd_euler_to_zup_flu_rpy_deg
 from .protocol import ImuPacket, StatusPacket, StreamParser
 from .time_sync import DeviceClockSync
 
@@ -120,7 +121,12 @@ class PixhawkImu:
         t_dev = pkt.t_us * 1e-6
         t = self.sync.update(t_dev, t_rx)
         acc, gyr = self.conv.convert(pkt.acc, pkt.gyr)
-        s = XsensLikeSample(t, t_dev, acc, gyr, pkt.temp_c, pkt.seq, pkt.flags)
+        rpy = None
+        if pkt.att is not None and self.conv.target == "flu":
+            rpy = ned_frd_euler_to_zup_flu_rpy_deg(*pkt.att)
+        elif pkt.att is not None:
+            rpy = tuple(math.degrees(a) for a in pkt.att)
+        s = XsensLikeSample(t, t_dev, acc, gyr, pkt.temp_c, pkt.seq, pkt.flags, rpy)
         self.samples += 1
         for fn in self._callbacks:
             fn(s)

@@ -80,6 +80,7 @@ int main(void) {
     s.t_us = 123456789012ULL + (uint64_t)i * 5000U; s.n_avg = 5; s.flags = 0x03;
     s.acc[0] = 0.5f; s.acc[1] = -0.25f; s.acc[2] = -9.80665f;
     s.gyr[0] = 0.001f * i; s.gyr[1] = -0.002f; s.gyr[2] = 0.003f; s.temp_c = 41.25f;
+    s.att[0] = 0.1f; s.att[1] = -0.2f; s.att[2] = 3.0f; s.flags = (i == 1) ? 0x0B : 0x03;
     uint32_t n = imu_stream_encode_imu6(b, (uint16_t)(65534 + i), &s); fwrite(b, 1, n, stdout);
   }
   imu_stream_stats_t st = {1000, 2, 3, 200};
@@ -97,7 +98,9 @@ int main(void) {
         self.assertAlmostEqual(out[0].acc[2], -9.80665, places=5)
         self.assertAlmostEqual(out[2].gyr[0], 0.002, places=6)
         self.assertAlmostEqual(out[0].temp_c, 41.25, places=4)
-        self.assertEqual(out[3], P.StatusPacket(1000, 2, 3, 200, 1))
+        self.assertIsNone(out[0].att, "bit3 clear -> attitude not valid")
+        self.assertAlmostEqual(out[1].att[2], 3.0, places=5)
+        self.assertEqual(out[3], P.StatusPacket(1000, 2, 3, 200, 2))   # protocol v2
         shutil.rmtree(tmp)
 
 
@@ -125,6 +128,9 @@ class TestFirmwareRuntime(unittest.TestCase):
         self.assertEqual([o.t_us for o in out], [t0 + 2000 + 5000 * k for k in range(4)],
                          "centre-of-window stamps, monotonic across the 32-bit wrap")
         self.assertEqual(out[0].flags & 0x03, 0x03)
+        self.assertEqual(out[0].flags & 0x08, 0x08, "attitude valid")
+        # attitude = middle sample (#3 of 5) of each window: yaw = 0.01 * sample index
+        self.assertEqual([round(o.att[2], 4) for o in out], [0.02, 0.07, 0.12, 0.17])
         shutil.rmtree(tmp)
 
 

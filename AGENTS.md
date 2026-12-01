@@ -187,6 +187,11 @@
   - [x] **Jetson `companion/jetson/pixhawk_imu`:** parser tự đồng bộ, đồng bộ đồng hồ đường bao dưới + slew (stamp tăng đều), FRD→FLU giống Xsens, node ROS 2 `/imu/data` (`sensor_msgs/Imu`, `imu_link`) thay `xsens_mti_node`, udev `/dev/pixhawk_imu`.
   - [x] **Ethernet `companion/jetson/vio_link` + `companion/pc/vio_viewer.py`:** UDP pose x,y,z + quaternion, bản đồ điểm đặc trưng (REPLACE/APPEND, gộp voxel), ảnh feature JPEG; cầu ROS 2 cho VINS-Fusion/OpenVINS.
   - [x] **Kiểm định:** build ARM OK, `companion/tests` **13/13** (gồm chạy `imu_stream.c` thật trên host). Chưa thử trên phần cứng thật.
+- [x] **Nhánh `feat/vio`: Thuật toán ISILAB VIO (MSCKF) chạy với IMU Pixhawk** - Chi tiết: [JETSON_PIXHAWK_IMU_VIO.md](docs/JETSON_PIXHAWK_IMU_VIO.md) mục 9:
+  - [x] Đưa `vio_system` từ `23020889-netizen/VIO` (`jetson-nano-optimization` @ `1bff578`) vào `companion/jetson/vio/` (bỏ `models/`, driver Windows, docx/pdf).
+  - [x] `imu_stream` protocol v2 (58 B): thêm tư thế Mahony AHRS (roll/pitch/yaw, cờ bit3) thay `rpy_deg` của Xsens; `PixhawkImuStream` cùng giao diện `ImuStream`; `--imu-source pixhawk` (mặc định), `--imu-rate`, sigma yaw 10°.
+  - [x] `pc_link.py` + `--pc-host`: Ethernet UDP x,y,z + quaternion, bản đồ voxel, điểm đặc trưng KLT 3D, ảnh KLT → `companion/pc/vio_viewer.py`.
+  - [x] Kiểm định: `companion/jetson/vio/tests` **41 passed / 3 skipped** (MSCKF thật + Pixhawk giả lập), `companion/tests` **13/13**, build ARM OK. Chưa thử phần cứng.
 ---
 
 ## 6. Kế Hoạch Tiếp Theo (Phase 5 - Autonomous Navigation & Flight Testing Readiness)

@@ -11,7 +11,8 @@ type 1 POSE   (fixed 72 B payload)
 type 2 MAP    one chunk of a feature-point map snapshot
     u32 map_id, u16 chunk_idx, u16 chunk_count, u16 n_points, u8 mode, u8 reserved
     then n_points * (f32 x, f32 y, f32 z)
-    mode 0 = REPLACE (current sliding-window landmarks), 1 = APPEND (marginalised / persistent)
+    mode 0 = REPLACE (snapshot shown as-is: dense map or current landmarks),
+    mode 1 = APPEND (feature points accumulated + voxel-deduplicated on the PC)
 type 3 IMAGE  one chunk of a JPEG (tracked-feature image)
     u32 frame_id, u16 chunk_idx, u16 chunk_count, u16 width, u16 height, then JPEG bytes
 

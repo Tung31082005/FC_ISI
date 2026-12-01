@@ -41,6 +41,7 @@ uint32_t imu_stream_encode_imu6(uint8_t *out, uint16_t seq, const imu_stream_sam
   memcpy(&p[12], s->acc, 12);
   memcpy(&p[24], s->gyr, 12);
   memcpy(&p[36], &s->temp_c, 4);
+  memcpy(&p[40], s->att, 12);
   return finish_packet(out, IMU_STREAM_TYPE_IMU6, IMU_STREAM_IMU6_PAYLOAD);
 }
 
@@ -75,6 +76,8 @@ static float     acc_sum[3], gyr_sum[3], temp_sum;
 static uint16_t  n_sum = 0U;
 static uint64_t  t_first64 = 0U;
 static uint8_t   flags_and = 0xFFU, flags_or = 0U;
+static float     att_mid[3];
+static bool      att_mid_valid = false;
 static uint32_t  last_t32 = 0U;
 static uint64_t  t_hi = 0U;
 
@@ -98,7 +101,7 @@ static uint64_t extend_time(uint32_t t32) {
 }
 
 void imu_stream_push(uint32_t t_us32, const float acc_frd[3], const float gyr_frd[3],
-                     float temp_c, bool healthy, bool gyro_calibrated) {
+                     float temp_c, bool healthy, bool gyro_calibrated, const float att_rpy[3]) {
   uint64_t t64 = extend_time(t_us32);
   uint16_t d = decim;
   if (d == 0U) {
@@ -128,6 +131,14 @@ void imu_stream_push(uint32_t t_us32, const float acc_frd[3], const float gyr_fr
   flags_and &= f;                               /* healthy/calibrated only if ALL samples are */
   flags_or  |= (a2 > CLIP_SQ_M_S2) ? 0x04U : 0U; /* clipping if ANY sample is */
   n_sum++;
+  if (n_sum == (uint16_t)((cur_decim + 1U) / 2U)) {   /* middle sample of the window */
+    att_mid_valid = (att_rpy != NULL);
+    if (att_mid_valid) {
+      att_mid[0] = att_rpy[0];
+      att_mid[1] = att_rpy[1];
+      att_mid[2] = att_rpy[2];
+    }
+  }
 
   if (n_sum >= cur_decim) {
     uint32_t head = ring_head;
@@ -143,7 +154,10 @@ void imu_stream_push(uint32_t t_us32, const float acc_frd[3], const float gyr_fr
       s->temp_c = temp_sum * inv;
       s->t_us = t_first64 + (t64 - t_first64) / 2U;   /* centre of the averaging window */
       s->n_avg = (uint8_t)(n_sum > 255U ? 255U : n_sum);
-      s->flags = (uint8_t)((flags_and & 0x03U) | flags_or);
+      s->flags = (uint8_t)((flags_and & 0x03U) | flags_or | (att_mid_valid ? 0x08U : 0U));
+      for (int i = 0; i < 3; i++) {
+        s->att[i] = att_mid_valid ? att_mid[i] : __builtin_nanf("");
+      }
       __atomic_thread_fence(__ATOMIC_RELEASE);
       ring_head = head + 1U;
       st_produced++;

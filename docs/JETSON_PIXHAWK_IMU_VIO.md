@@ -1,11 +1,10 @@
 # IMU Pixhawk 2.4.8 thay Xsens cho VIO trên Jetson, và gửi VIO về PC qua Ethernet
 
-Nhánh `feat/jetson_imu_usb` (từ `base_dev` @ `be19803`).
+Nhánh `feat/vio` (từ `feat/jetson_imu_usb`, nền `base_dev` @ `be19803`). Thuật toán VIO: **ISILAB MSCKF** từ `23020889-netizen/VIO` (nhánh `jetson-nano-optimization` @ `1bff578`), đặt tại `companion/jetson/vio/`.
 
 > ⚠️ **Trạng thái:**
-> - Đã kiểm thử bằng build firmware, **13 bài test tự động** (chạy cả code C thật của firmware trên máy host) và chạy thử viewer với dữ liệu giả lập.
-> - **Chưa thử trên Pixhawk + Jetson thật.**
-> - Chưa đọc được repo thuật toán VIO (`23020889-netizen/VIO`, hệ thống chặn truy cập trong phiên làm việc). Phần "đưa vào VIO" (mục 5) vì vậy viết theo chuẩn của driver Xsens và ROS. Cần đối chiếu lại với code VIO thật.
+> - Đã kiểm thử bằng build firmware, **13 test** phía `companion/tests` (chạy cả code C thật của firmware trên máy host) và **41 test** phía `companion/jetson/vio/tests` (17 test gốc của VIO + 24 test tích hợp, trong đó có test chạy **MSCKF thật** với dữ liệu Pixhawk giả lập), cùng chạy thử viewer với dữ liệu giả lập.
+> - **Chưa thử trên Pixhawk + Jetson + Xtion thật.**
 
 ---
 
@@ -18,13 +17,14 @@ Nhánh `feat/jetson_imu_usb` (từ `base_dev` @ `be19803`).
 │                            trung bình N mẫu (chống aliasing)       │
 │                            ring 128 ─► ImuStreamThread ─► USB CDC  │
 └────────────────────────────────────────────────┬─────────────────┘
-                                micro-USB ↔ USB-A │ gói nhị phân 46 B, CRC16
+                                micro-USB ↔ USB-A │ gói nhị phân 58 B, CRC16 
 ┌──────────────────────────── Jetson ────────────▼─────────────────┐
 │ pixhawk_imu (Python): parser CRC + tự đồng bộ lại                 │
 │   + đồng bộ đồng hồ Pixhawk→Jetson + đổi FRD→FLU (giống Xsens)    │
+│   ├─► ISILAB VIO (không ROS): PixhawkImuStream ─► MSCKF + Xtion   │
+│   │      └─► PcLink ─► UDP  (mục 9)                              │
 │   └─► ROS 2: /imu/data (sensor_msgs/Imu), y hệt driver Xsens      │
-│ Thuật toán VIO (không sửa) ─► odometry + point cloud + ảnh track  │
-│ vio_link.ros2_bridge ─► UDP                                       │
+│        VIO ROS (VINS/OpenVINS) ─► vio_link.ros2_bridge ─► UDP     │
 └────────────────────────────────────────────────┬─────────────────┘
                                          Ethernet │ UDP :14660
 ┌──────────────────────────── PC ────────────────▼─────────────────┐
@@ -45,6 +45,7 @@ Nhánh `feat/jetson_imu_usb` (từ `base_dev` @ `be19803`).
 | `companion/jetson/launch/pixhawk_imu_vio.launch.py` | Chạy cả 2 node bằng một lệnh |
 | `companion/pc/vio_viewer.py` | Chương trình xem trên PC |
 | `companion/tests/` | 13 bài test tự động |
+| `companion/jetson/vio/` | **Thuật toán ISILAB VIO (MSCKF)** + `PixhawkImuStream` (thay ESP32-C6/Xsens) + `PcLink` (Ethernet) |
 
 ---
 
@@ -76,14 +77,16 @@ Nhánh `feat/jetson_imu_usb` (từ `base_dev` @ `be19803`).
 ### 3.2. Định dạng gói (little-endian)
 ```
 A5 5A | type | len | payload[len] | CRC16-CCITT (init 0xFFFF, poly 0x1021) trên type..payload
-type 0x01 IMU6   (len 40, tổng 46 B):
+type 0x01 IMU6   (len 52, tổng 58 B, protocol v2):
    u16 seq | u8 flags | u8 n_avg | u64 t_us | f32 ax ay az [m/s²] | f32 gx gy gz [rad/s] | f32 temp [°C]
-   flags: bit0 IMU khỏe, bit1 gyro đã calib, bit2 gần bão hòa (|a| > 15 g)
+   | f32 roll pitch yaw [rad]  (tư thế Mahony AHRS, FRD so với NED, lấy ở mẫu giữa cửa sổ; NaN nếu chưa hội tụ)
+   flags: bit0 IMU khỏe, bit1 gyro đã calib, bit2 gần bão hòa (|a| > 15 g), bit3 tư thế hợp lệ
+   (gói len 40 của protocol v1 vẫn đọc được, khi đó không có tư thế)
 type 0x02 STATUS (len 16, 1 Hz):
    u32 produced | u32 ring_overflow | u32 usb_short_writes | u16 rate_hz | u16 proto=1
 ```
 - Các khoảng trống trong `seq` cho biết số mẫu bị mất.
-- Băng thông ở 1000 Hz là 46 kB/s, rất nhỏ so với USB Full-Speed.
+- Băng thông ở 1000 Hz là 58 kB/s, rất nhỏ so với USB Full-Speed.
 
 ### 3.3. Build & nạp
 ```bat
@@ -344,4 +347,51 @@ cd companion && python3 -m unittest discover -s tests -v
 - **MPU-6000 nhiễu và nhạy rung hơn Xsens nhiều**, cần đệm chống rung và tinh chỉnh lại nhiễu IMU trong VIO. Chất lượng VIO có thể kém hơn khi còn dùng Xsens cho tới khi calib xong.
 - **Không có hướng tuyệt đối** (Xsens có thể xuất quaternion có la bàn). Nếu VIO cũ dùng `orientation` của Xsens (ví dụ để khởi tạo yaw) thì cần sửa, vì `/imu/data` mới không có hướng (`orientation_covariance[0] = -1`).
 - **Tần số tối đa 1000 Hz.** Gyro hiện dùng DLPF 188 Hz của MPU-6000 (theo `AGENTS.md`).
-- **Chưa đối chiếu với repo VIO thật** vì phiên làm việc không truy cập được `23020889-netizen/VIO`. Cần kiểm tra: tên topic, VIO dùng ROS 1 hay ROS 2, có dùng `orientation` của Xsens không.
+- Mục 4.3, 4.4 và 5 dành cho VIO chạy trên ROS (VINS-Fusion / OpenVINS). Thuật toán ISILAB **không dùng ROS**; cách nối với nó nằm ở **mục 9**.
+
+---
+
+## 9. Tích hợp vào thuật toán ISILAB VIO (MSCKF, `companion/jetson/vio/`)
+
+### 9.1. Thuật toán gốc dùng Xsens như thế nào
+Đọc từ repo `23020889-netizen/VIO`:
+- **Đường dữ liệu cũ:** Xsens MTi-3 → ESP32-C6 (`firmware/esp32c6`, đảo trục x và z) → USB, dạng dòng chữ `[Xsens] R: P: Y: | Acc:[…] | Gyr:[…]` ở **50 Hz** → `vio_system/imu_stream.py`.
+- **`ImuSample`:** `timestamp` (giờ nhận gói trên Jetson, `time.time()`), `accel` (m/s²), `gyro` (rad/s), **`rpy_deg`** (góc Euler do bộ lọc của Xsens tính).
+- **MSCKF (`msckf.py`):**
+  - Trọng lực thế giới `g = (0, 0, −9.81)`, nên lúc đứng yên `accel = R_wiᵀ(−g)`, tức **+9.81 trên trục z (FLU)**.
+  - Dùng `rpy_deg` để **khởi tạo hướng** (`R.from_euler('xyz', rpy_deg)`).
+  - Dùng `rpy_deg` để làm **phép đo hướng** trong mỗi bước truyền IMU (`_update_attitude`, sigma 1.5°/1.5°/5°).
+
+→ Để thay Xsens "y như cũ", Pixhawk phải cung cấp **cả 6 trục lẫn tư thế**.
+
+### 9.2. Những gì đã làm
+| Bước | Ở đâu | Nội dung |
+|---|---|---|
+| 1 | Firmware `imu_stream` (protocol v2) | Gửi thêm **roll/pitch/yaw của Mahony AHRS** (cờ bit3), lấy ở mẫu giữa cửa sổ |
+| 2 | `pixhawk_imu/frames.py` | Đổi tư thế FRD/NED sang quy ước của MSCKF: `(roll, pitch, yaw) → (roll, −pitch, −yaw)` (FLU trong thế giới z-up) |
+| 3 | `vio/vio_system/pixhawk_imu_stream.py` | `PixhawkImuStream`: **cùng giao diện** với `ImuStream`, trả về đúng `ImuSample` |
+| 4 | `vio/vio_system/main_vio.py` | `--imu-source pixhawk` (mặc định), `--imu-rate` (mặc định 100 Hz), sigma yaw 10° cho Pixhawk (yaw lấy từ la bàn) |
+| 5 | `vio/vio_system/pc_link.py` + `--pc-host` | Mỗi khung gửi x, y, z + quaternion + vận tốc; ≤ 1 Hz bản đồ voxel dày đặc; ≤ 2 Hz điểm đặc trưng KLT 3D (theo độ sâu Xtion, PC tích lũy thành bản đồ); ≤ 5 Hz ảnh KLT |
+
+### 9.3. Kiểm chứng (`cd companion/jetson/vio && python3 -m pytest -q tests`)
+Kết quả: **41 passed, 3 skipped**.
+- **20 bộ tư thế ngẫu nhiên:** `R_wi` mà MSCKF dựng từ `rpy_deg` của Pixhawk dự đoán **đúng tuyệt đối** gia tốc mà Pixhawk gửi (sai số < 1e-9). Tức là quy ước trục và tư thế khớp với mô hình trọng lực của MSCKF.
+- Cách khởi tạo bằng gia tốc của MSCKF cho **cùng roll/pitch** với tư thế Pixhawk.
+- **Pixhawk giả lập qua cổng serial ảo → `PixhawkImuStream`:** khoảng 100 Hz, `tag = "Pixhawk"`, timestamp theo `time.time()` và luôn tăng, `get_between` đúng nửa khoảng (t0, t1].
+- **MSCKF thật**, bo mạch nghiêng đứng yên 2.5 s: tư thế khởi tạo đúng (sai lệch < 0.5°), vận tốc < 0.05 m/s, trôi vị trí < 5 cm.
+- **`PcLink` → viewer PC:** đúng x, y, z, yaw, số điểm đặc trưng, bản đồ voxel, điểm đặc trưng 3D và ảnh.
+
+### 9.4. Chạy thật
+```bash
+python3 companion/jetson/vio/run_vio.py --mode xtion --port /dev/pixhawk_imu --imu-rate 100 \
+    --cam-imu-preset forward_flu --pc-host 192.168.10.1 --jetson --headless
+```
+```bash
+python3 companion/pc/vio_viewer.py
+```
+
+**Lưu ý:**
+- **Extrinsic camera–IMU:** IMU giờ là Pixhawk, ở vị trí và hướng khác Xsens. Phải đo lại `--extrinsic-x/y/z` và hướng (`--cam-imu-preset forward_flu` nếu Pixhawk đặt phẳng, mũi tên hướng về phía camera nhìn), hoặc dùng `--extrinsic-rpy` từ Kalibr.
+- **Hiệu chuẩn la bàn Pixhawk trước khi chạy** (tab CAL của app GCS). Nếu yaw vẫn nhảy, MSCKF sẽ tự loại phép đo đó (đếm vào `stats["att_rejected"]`).
+- **Tần số IMU:** 100 Hz là mức cân bằng cho Python trên Jetson Nano. Dùng `--profile` để xem thời gian từng công đoạn trước khi tăng lên 200 Hz.
+- **Quay lại Xsens:** `--imu-source xsens --port /dev/ttyACM0`; code ESP32-C6 cũ vẫn ở repo gốc.

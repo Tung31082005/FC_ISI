@@ -16,7 +16,21 @@ from collections import namedtuple
 
 #: One sample ready for the VIO, in the Xsens/ROS FLU convention.
 #: t: host time [s] (aligned to the Jetson clock), t_dev: Pixhawk time [s]
-XsensLikeSample = namedtuple("XsensLikeSample", "t t_dev acc gyr temp_c seq flags")
+#: rpy_deg: attitude like the Xsens Euler output used by the ISILAB MSCKF
+#:          (roll, pitch, yaw) [deg] of the FLU body in a z-up world, scipy 'xyz' convention,
+#:          or None if the Pixhawk AHRS is not valid yet
+XsensLikeSample = namedtuple("XsensLikeSample", "t t_dev acc gyr temp_c seq flags rpy_deg")
+
+
+def ned_frd_euler_to_zup_flu_rpy_deg(roll, pitch, yaw):
+    """Pixhawk Mahony Euler (FRD body w.r.t. NED, rad) -> (roll, pitch, yaw) deg of the FLU body
+    w.r.t. a z-up world (north-west-up), as consumed by the MSCKF (R.from_euler('xyz', rpy)).
+
+    With F = diag(1,-1,-1):  R_zup_flu = F * R_ned_frd * F
+    and F Rz(a) F = Rz(-a), F Ry(b) F = Ry(-b), F Rx(c) F = Rx(c)
+    => (roll, pitch, yaw) -> (roll, -pitch, -yaw).
+    """
+    return (math.degrees(roll), -math.degrees(pitch), -math.degrees(yaw))
 
 
 def frd_to_flu(v):

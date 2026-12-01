@@ -531,15 +531,6 @@ static THD_FUNCTION(FastSensorThread, arg) {
       const float ay_body_raw = -sample.accel_m_s2[0];
       const float az_body_raw =  sample.accel_m_s2[2];
 
-      /* Companion-computer IMU stream (micro-USB, Jetson VIO): calibrated, unfiltered,
-       * body FRD, averaged/decimated inside imu_stream (no-op when streaming is off). */
-      {
-        const float acc_frd[3] = { ax_body_raw, ay_body_raw, az_body_raw };
-        const float gyr_frd[3] = { gx_body, gy_body, gz_body };
-        imu_stream_push(edge_timestamp_us, acc_frd, gyr_frd, sample.temp_deg_c,
-                        true, gyro_calibrated);
-      }
-
       /*
        * Data Path Separation (Layer 3 Roadmap Mục 1.2 & Mục 3.1):
        * - Accel: 30Hz 2nd-order Butterworth Biquad (Transposed DF-II) rejects 180Hz blade vibration (>33dB)
@@ -561,7 +552,21 @@ static THD_FUNCTION(FastSensorThread, arg) {
 
         /* 1000Hz Inertial Prediction Step for Altitude & Position Estimators */
         ahrs_state_t ahrs_cur;
-        if (mahony_ahrs_get_state(&ahrs_cur)) {
+        bool ahrs_ok = mahony_ahrs_get_state(&ahrs_cur);
+
+        /* Companion-computer IMU stream (micro-USB, Jetson VIO, replaces Xsens): calibrated,
+         * unfiltered accel/gyro (body FRD) + Mahony attitude (FRD->NED Euler), averaged /
+         * decimated inside imu_stream (no-op when streaming is off). */
+        {
+          const float acc_frd[3] = { ax_body_raw, ay_body_raw, az_body_raw };
+          const float gyr_frd[3] = { gx_body, gy_body, gz_body };
+          const float att_rpy[3] = { ahrs_cur.euler.roll, ahrs_cur.euler.pitch, ahrs_cur.euler.yaw };
+          imu_stream_push(edge_timestamp_us, acc_frd, gyr_frd, sample.temp_deg_c,
+                          true, gyro_calibrated,
+                          (ahrs_ok && ahrs_cur.converged) ? att_rpy : NULL);
+        }
+
+        if (ahrs_ok) {
           altitude_kf_predict_imu(ax_filt, ay_filt, az_filt, &ahrs_cur.q, dt);
           position_kf_predict_imu(ax_filt, ay_filt, az_filt, &ahrs_cur.q, dt);
 

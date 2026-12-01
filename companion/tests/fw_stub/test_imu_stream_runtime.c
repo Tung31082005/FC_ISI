@@ -21,7 +21,7 @@ int main(void) {
   imu_stream_init();
   float g[3] = {0.1f, 0.2f, 0.3f};
   /* off: pushes are ignored */
-  for (int i = 0; i < 10; i++) { float a[3] = {0, 0, -9.8f}; imu_stream_push(1000u * i, a, g, 30, true, true); }
+  for (int i = 0; i < 10; i++) { float a[3] = {0, 0, -9.8f}; imu_stream_push(1000u * i, a, g, 30, true, true, NULL); }
   run_thread_steps(2);
   if (out_len != 0) { printf("FAIL off\n"); return 1; }
   /* 200 Hz = average of 5 samples; time crosses the 32-bit microsecond wrap */
@@ -29,7 +29,8 @@ int main(void) {
   uint32_t t = 0xFFFFFFFFu - 2500u;
   for (int i = 0; i < 20; i++) {
     float a[3] = {(float)i, 0, -9.8f};
-    imu_stream_push(t, a, g, 30, true, true);
+    float att[3] = {0.1f, -0.2f, 0.01f * (float)i};
+    imu_stream_push(t, a, g, 30, true, true, att);
     t += 1000u;
   }
   run_thread_steps(2);
