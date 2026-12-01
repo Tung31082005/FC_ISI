@@ -295,3 +295,15 @@ size_t telemetry_write(uint8_t port, const uint8_t *data, size_t len) {
   (void)port; if (sil_telem_tx_len + len > sizeof(sil_telem_tx)) sil_telem_tx_len = 0;
   memcpy(&sil_telem_tx[sil_telem_tx_len], data, len); sil_telem_tx_len += len; return len;
 }
+
+/* ---- imu_stream (companion USB IMU stream) stubs: CLI links against these ---- */
+#include "imu_stream.h"
+static uint16_t sil_imu_stream_rate = 0;
+bool imu_stream_set_rate(uint16_t hz) {
+  if (hz != 0 && hz != 100 && hz != 200 && hz != 250 && hz != 500 && hz != 1000) return false;
+  sil_imu_stream_rate = hz; return true;
+}
+bool imu_stream_is_active(void) { return sil_imu_stream_rate != 0; }
+void imu_stream_get_stats(imu_stream_stats_t *out) {
+  if (out) { memset(out, 0, sizeof(*out)); out->rate_hz = sil_imu_stream_rate; }
+}

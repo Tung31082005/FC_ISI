@@ -15,6 +15,7 @@
 #include "safety/safety.h"
 #include "drivers/logger.h"
 #include "control/flight_controller.h"
+#include "comms/imu_stream.h"
 
 /*
  * SPI1 Configuration for MPU-6000 (Initial / Low-Speed Probe):
@@ -529,6 +530,15 @@ static THD_FUNCTION(FastSensorThread, arg) {
       const float ax_body_raw =  sample.accel_m_s2[1];
       const float ay_body_raw = -sample.accel_m_s2[0];
       const float az_body_raw =  sample.accel_m_s2[2];
+
+      /* Companion-computer IMU stream (micro-USB, Jetson VIO): calibrated, unfiltered,
+       * body FRD, averaged/decimated inside imu_stream (no-op when streaming is off). */
+      {
+        const float acc_frd[3] = { ax_body_raw, ay_body_raw, az_body_raw };
+        const float gyr_frd[3] = { gx_body, gy_body, gz_body };
+        imu_stream_push(edge_timestamp_us, acc_frd, gyr_frd, sample.temp_deg_c,
+                        true, gyro_calibrated);
+      }
 
       /*
        * Data Path Separation (Layer 3 Roadmap Mục 1.2 & Mục 3.1):

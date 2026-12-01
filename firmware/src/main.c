@@ -19,6 +19,7 @@
 #include "param_mgr.h"
 #include "logger.h"
 #include "cli.h"
+#include "imu_stream.h"
 #include "hrt.h"
 #include "px4io.h"
 #include "pwm_aux.h"
@@ -303,6 +304,12 @@ int main(void) {
   cli_init();
 
   /*
+   * Binary IMU stream for a companion computer on the same micro-USB port
+   * (off until the host sends `imu_stream <hz>`).
+   */
+  imu_stream_init();
+
+  /*
    * Initialize Telemetry Ports (TELEM1 / USART2 & TELEM2 / USART3).
    * TELEM1 runs dedicated MAVLink v2 (TELEM1_LINK_BAUD, shared/telem1_link.h) in MavlinkThread @ NORMALPRIO - 1.
    */
@@ -533,7 +540,7 @@ int main(void) {
     }
 
     /* Full 50 Hz High-Speed Telemetry Streaming (Every 20ms cycle - PX4 Native USB Rate) */
-    if (!cli_is_dumping()) {
+    if (!cli_is_dumping() && !imu_stream_is_active()) {
       static char msg_buf[1024];
       char l3g_str[64];
       char sd_str[32];

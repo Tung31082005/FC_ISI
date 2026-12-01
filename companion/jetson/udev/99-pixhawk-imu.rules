@@ -1,0 +1,4 @@
+# Pixhawk 2.4.8 running FC_ISI ChibiOS firmware (USB CDC, ST VID/PID from firmware/src/drivers/usbcfg.c)
+# -> stable name /dev/pixhawk_imu, readable without sudo.
+# The PX4 bootloader (26AC:0011) enumerates for ~1-5 s after power-up; it is intentionally NOT matched.
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="5740", SYMLINK+="pixhawk_imu", MODE="0666", ENV{ID_MM_DEVICE_IGNORE}="1"

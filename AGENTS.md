@@ -182,6 +182,11 @@
   - [x] **ALT_HOLD (port từ `fix/althold-telemetry`):** tích phân 6 m/s², gain PX4 `MPC_Z_*`, học `MPC_THR_HOVER`, đường cong ga, trim `SENS_BOARD_X/Y_OFF` + CLI `cal_level`, dt vòng ngoài đo thực, nâng cấp bảng FRAM giữ giá trị cũ.
   - [x] **GCS tab `TUN`:** đồ thị thời gian thực Roll/Pitch/Yaw (setpoint vs đáp ứng), p/q/r, motor M1-M4 (egui_plot), thanh chỉnh PID theo trục (Roll/Pitch/Yaw/Altitude) gửi `param_set` + `param_save`; dữ liệu từ USB `CTL:[...]` hoặc MAVLink `ATTITUDE_TARGET`/`SERVO_OUTPUT_RAW`.
   - [x] **Kiểm định:** build ARM sạch (170,760 B Flash), Host-SIL **11/11**, `cargo test` **25/25**, test auto-baud ESP32 (host stub) PASS.
+- [x] **Nhánh `feat/jetson_imu_usb`: IMU Pixhawk thay Xsens cho VIO trên Jetson + Ethernet về PC** - Chi tiết: [JETSON_PIXHAWK_IMU_VIO.md](docs/JETSON_PIXHAWK_IMU_VIO.md):
+  - [x] **Firmware `comms/imu_stream.c/.h`:** hook lock-free trong `FastSensorThread` 1 kHz (calib, body FRD), trung bình hộp N mẫu → 100/200/250/500/1000 Hz, timestamp DWT 64-bit giữa cửa sổ, gói nhị phân `A5 5A` + CRC16 qua USB CDC (micro-USB), lệnh CLI `imu_stream <hz>` có keep-alive 5 s (tự trả cổng cho GCS), tắt telemetry ASCII khi stream.
+  - [x] **Jetson `companion/jetson/pixhawk_imu`:** parser tự đồng bộ, đồng bộ đồng hồ đường bao dưới + slew (stamp tăng đều), FRD→FLU giống Xsens, node ROS 2 `/imu/data` (`sensor_msgs/Imu`, `imu_link`) thay `xsens_mti_node`, udev `/dev/pixhawk_imu`.
+  - [x] **Ethernet `companion/jetson/vio_link` + `companion/pc/vio_viewer.py`:** UDP pose x,y,z + quaternion, bản đồ điểm đặc trưng (REPLACE/APPEND, gộp voxel), ảnh feature JPEG; cầu ROS 2 cho VINS-Fusion/OpenVINS.
+  - [x] **Kiểm định:** build ARM OK, `companion/tests` **13/13** (gồm chạy `imu_stream.c` thật trên host). Chưa thử trên phần cứng thật.
 ---
 
 ## 6. Kế Hoạch Tiếp Theo (Phase 5 - Autonomous Navigation & Flight Testing Readiness)

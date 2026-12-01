@@ -4,6 +4,7 @@
  */
 
 #include "cli.h"
+#include "imu_stream.h"
 #include "mpu6000.h"
 #include "sdcard.h"
 #include "logger.h"
@@ -141,6 +142,7 @@ static void print_help(BaseSequentialStream *chp) {
   chprintf(chp, "  safety_test           : Test dynamic crash debounce, acrobatic shield & clipping\r\n");
   chprintf(chp, "  sys_diag / threads    : Dump all RTOS threads, CPU%%, stack free & subsystem health\r\n");
   chprintf(chp, "  pos                   : Display live local NED position & ground velocity\r\n");
+  chprintf(chp, "  imu_stream <hz>       : Binary IMU stream to companion (0/100/200/250/500/1000)\r\n");
   chprintf(chp, "  cal_level             : Level-horizon trim -> SENS_BOARD_X/Y_OFF (frame level & still)\r\n");
   chprintf(chp, "  pid_test              : Benchmark Aviation PID controller FPU cycles & anti-windup\r\n");
   chprintf(chp, "  rate_test             : Benchmark 3-axis Rate Controller @ 1000Hz (Roll, Pitch, Yaw)\r\n");
@@ -1080,6 +1082,32 @@ static void cmd_cal_level(BaseSequentialStream *chp) {
     const param_entry_t *e = param_get_entry((param_id_t)id);
     chprintf(chp, "[PARAM_VAL] %d %s %.4f %.4f %.4f %.4f\r\n",
              id, e->name, (double)e->val, (double)e->default_val, (double)e->min_val, (double)e->max_val);
+  }
+}
+
+/**
+ * @brief   imu_stream <hz>: binary 6-axis IMU stream on this USB port for a companion
+ *          computer (0 = off; 100/200/250/500/1000). Repeat within 5 s as keep-alive.
+ *          Prints only when the rate actually changes, so periodic keep-alives do not
+ *          inject text into the binary stream.
+ */
+static void cmd_imu_stream(BaseSequentialStream *chp, const char *arg) {
+  int hz = (arg != NULL && *arg != '\0') ? parse_int(arg) : -1;
+  imu_stream_stats_t before;
+  imu_stream_get_stats(&before);
+  if (hz < 0) {
+    chprintf(chp, "[IMU_STREAM] rate=%u Hz produced=%u overflow=%u usb_short=%u\r\n",
+             (unsigned)before.rate_hz, (unsigned)before.produced,
+             (unsigned)before.ring_overflow, (unsigned)before.usb_short_writes);
+    return;
+  }
+  if (!imu_stream_set_rate((uint16_t)hz)) {
+    chprintf(chp, "[IMU_STREAM] ERROR rate %d (use 0,100,200,250,500,1000)\r\n", hz);
+    return;
+  }
+  if ((int)before.rate_hz != hz) {
+    chprintf(chp, "[IMU_STREAM] rate=%d Hz%s\r\n", hz,
+             hz ? " (binary 0xA5 0x5A packets, keep-alive 5 s)" : " (off)");
   }
 }
 
@@ -2433,6 +2461,8 @@ static void execute_command(char *cmd) {
     cmd_mag_info(chp);
   } else if (strcasecmp(cmd, "cal_level") == 0) {
     cmd_cal_level(chp);
+  } else if (strcasecmp(cmd, "imu_stream") == 0) {
+    cmd_imu_stream(chp, arg);
   } else if (strcasecmp(cmd, "cal_gyro") == 0) {
     cmd_cal_gyro(chp);
   } else if (strcasecmp(cmd, "reboot") == 0) {

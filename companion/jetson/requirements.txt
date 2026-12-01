@@ -1,0 +1,2 @@
+pyserial>=3.4
+# vio_link image stream (optional): opencv-python / python3-opencv, numpy

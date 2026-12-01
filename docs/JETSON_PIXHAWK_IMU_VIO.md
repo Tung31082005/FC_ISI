@@ -1,0 +1,347 @@
+# IMU Pixhawk 2.4.8 thay Xsens cho VIO trên Jetson, và gửi VIO về PC qua Ethernet
+
+Nhánh `feat/jetson_imu_usb` (từ `base_dev` @ `be19803`).
+
+> ⚠️ **Trạng thái:**
+> - Đã kiểm thử bằng build firmware, **13 bài test tự động** (chạy cả code C thật của firmware trên máy host) và chạy thử viewer với dữ liệu giả lập.
+> - **Chưa thử trên Pixhawk + Jetson thật.**
+> - Chưa đọc được repo thuật toán VIO (`23020889-netizen/VIO`, hệ thống chặn truy cập trong phiên làm việc). Phần "đưa vào VIO" (mục 5) vì vậy viết theo chuẩn của driver Xsens và ROS. Cần đối chiếu lại với code VIO thật.
+
+---
+
+## 1. Kiến trúc
+
+```
+┌──────────────── Pixhawk 2.4.8 (FC_ISI firmware) ────────────────┐
+│ MPU-6000 @1 kHz ─DRDY/EXTI─► FastSensorThread (HIGHPRIO)          │
+│   (calib, hệ thân FRD) ──► imu_stream_push()  ← lock-free ~0.3 µs │
+│                            trung bình N mẫu (chống aliasing)       │
+│                            ring 128 ─► ImuStreamThread ─► USB CDC  │
+└────────────────────────────────────────────────┬─────────────────┘
+                                micro-USB ↔ USB-A │ gói nhị phân 46 B, CRC16
+┌──────────────────────────── Jetson ────────────▼─────────────────┐
+│ pixhawk_imu (Python): parser CRC + tự đồng bộ lại                 │
+│   + đồng bộ đồng hồ Pixhawk→Jetson + đổi FRD→FLU (giống Xsens)    │
+│   └─► ROS 2: /imu/data (sensor_msgs/Imu), y hệt driver Xsens      │
+│ Thuật toán VIO (không sửa) ─► odometry + point cloud + ảnh track  │
+│ vio_link.ros2_bridge ─► UDP                                       │
+└────────────────────────────────────────────────┬─────────────────┘
+                                         Ethernet │ UDP :14660
+┌──────────────────────────── PC ────────────────▼─────────────────┐
+│ vio_viewer.py: x, y, z, yaw │ quỹ đạo 3D │ bản đồ điểm đặc trưng  │
+│                ảnh điểm đặc trưng │ ghi CSV                       │
+└───────────────────────────────────────────────────────────────────┘
+```
+
+| Thư mục / file | Nội dung |
+|---|---|
+| `firmware/src/comms/imu_stream.c/.h` | Module firmware: gom, trung bình và gửi IMU qua micro-USB |
+| `firmware/src/drivers/mpu6000.c` | 1 lời gọi `imu_stream_push()` trong luồng 1 kHz |
+| `firmware/src/comms/cli.c` | Lệnh `imu_stream <hz>` |
+| `firmware/src/main.c` | Khởi động module; tắt telemetry ASCII khi đang stream |
+| `companion/jetson/pixhawk_imu/` | Driver Jetson: protocol, đồng bộ thời gian, hệ trục, driver, node ROS 2, công cụ kiểm tra |
+| `companion/jetson/vio_link/` | Giao thức UDP, bộ gửi, cầu ROS 2 cho VIO → PC |
+| `companion/jetson/udev/99-pixhawk-imu.rules` | Đặt tên cố định `/dev/pixhawk_imu` |
+| `companion/jetson/launch/pixhawk_imu_vio.launch.py` | Chạy cả 2 node bằng một lệnh |
+| `companion/pc/vio_viewer.py` | Chương trình xem trên PC |
+| `companion/tests/` | 13 bài test tự động |
+
+---
+
+## 2. Phần cứng & đấu nối
+
+| Kết nối | Cách nối | Ghi chú |
+|---|---|---|
+| Pixhawk ↔ Jetson | Cáp **micro-USB (Pixhawk) ↔ USB-A (Jetson)** | Dùng cáp ngắn, có lõi dữ liệu (không dùng cáp chỉ sạc) |
+| Jetson ↔ PC | Cáp **Ethernet RJ45** (nối thẳng hoặc qua switch) | IP tĩnh, xem mục 6.1 |
+| Nguồn Pixhawk | Power module (pin) **và/hoặc** 5V từ USB | Khi bay phải có power module; chỉ cấp qua USB thì động cơ không chạy |
+
+- **Bootloader:** khi cấp nguồn, Pixhawk chạy PX4 bootloader khoảng 1–5 s (USB ID `26AC:0011`), sau đó mới chạy firmware (USB ID `0483:5740`). Driver Jetson chỉ nhận `0483:5740` và tự chờ.
+- **Gắn IMU:** gắn Pixhawk lên đệm chống rung. Rung từ motor ảnh hưởng VIO nặng hơn Xsens vì MPU-6000 nhiễu hơn.
+- **Gắn cứng với camera:** Pixhawk phải gắn **cứng** với camera. Đổi vị trí IMU thì **bắt buộc hiệu chuẩn lại extrinsic camera–IMU** (mục 5.4).
+
+---
+
+## 3. Firmware Pixhawk
+
+### 3.1. Đã thêm gì
+- **Lấy mẫu:** trong `FastSensorThread` (1 kHz, có ngắt DRDY và timestamp phần cứng DWT 1 µs), mỗi mẫu đã calib (bias/scale gia tốc, bias gyro) và đã xoay về **hệ thân FRD** được đưa vào `imu_stream_push()`. Đây đúng là dữ liệu mà Mahony AHRS và bộ điều khiển bay đang dùng, tức là hệ trục đã được kiểm chứng khi bay.
+- **Giảm tần số có chống aliasing:** từ 1 kHz xuống tần số yêu cầu bằng **trung bình hộp** (box-car) N mẫu, không bỏ mẫu. Timestamp đặt ở **giữa cửa sổ** trung bình.
+- **Timestamp 64-bit:** mở rộng bộ đếm 32 bit µs (tràn sau khoảng 71 phút) lên 64 bit, nên không bao giờ nhảy lùi.
+- **Không chặn luồng bay:** producer lock-free khoảng 0.3 µs/mẫu; ring buffer 128 mẫu. Một luồng riêng (`NORMALPRIO+1`, chu kỳ 2 ms) đóng gói theo lô và ghi USB với timeout 5 ms. Jetson không đọc kịp thì luồng bay **không bao giờ** bị ảnh hưởng (mẫu bị đếm vào `ring_overflow`).
+- **Bật / tắt:** lệnh CLI `imu_stream <hz>` với `hz ∈ {0, 100, 200, 250, 500, 1000}`.
+  - Jetson phải lặp lại lệnh **mỗi ≤ 5 s** (driver gửi mỗi 1 s). Nếu không, firmware **tự tắt stream** và cổng USB quay lại hoạt động bình thường cho app GCS (telemetry ASCII + CLI).
+- **Khi đang stream:** telemetry ASCII 50 Hz trên USB bị tắt để không chen vào luồng nhị phân. CLI vẫn nhận lệnh.
+
+### 3.2. Định dạng gói (little-endian)
+```
+A5 5A | type | len | payload[len] | CRC16-CCITT (init 0xFFFF, poly 0x1021) trên type..payload
+type 0x01 IMU6   (len 40, tổng 46 B):
+   u16 seq | u8 flags | u8 n_avg | u64 t_us | f32 ax ay az [m/s²] | f32 gx gy gz [rad/s] | f32 temp [°C]
+   flags: bit0 IMU khỏe, bit1 gyro đã calib, bit2 gần bão hòa (|a| > 15 g)
+type 0x02 STATUS (len 16, 1 Hz):
+   u32 produced | u32 ring_overflow | u32 usb_short_writes | u16 rate_hz | u16 proto=1
+```
+- Các khoảng trống trong `seq` cho biết số mẫu bị mất.
+- Băng thông ở 1000 Hz là 46 kB/s, rất nhỏ so với USB Full-Speed.
+
+### 3.3. Build & nạp
+```bat
+build.bat
+upload.bat
+```
+- Bản build tham khảo: 180,624 byte.
+- Kiểm tra nhanh bằng terminal USB (hoặc tab CLI của app GCS): gõ `imu_stream` không kèm số để xem trạng thái. Gõ `imu_stream 200` thì terminal sẽ hiện ký tự rác, đó là luồng nhị phân. Sau 5 s không gửi lại lệnh, telemetry ASCII tự chạy lại.
+
+---
+
+## 4. Jetson: đọc IMU
+
+### 4.1. Cài đặt (một lần)
+```bash
+sudo apt install python3-serial
+```
+```bash
+sudo cp companion/jetson/udev/99-pixhawk-imu.rules /etc/udev/rules.d/
+```
+```bash
+sudo udevadm control --reload-rules && sudo udevadm trigger
+```
+```bash
+echo 'export PYTHONPATH=$PYTHONPATH:'"$(pwd)"'/companion/jetson' >> ~/.bashrc
+```
+- `ModemManager` có thể "chiếm" cổng `/dev/ttyACM*` vài giây đầu. Rule udev đã đặt `ID_MM_DEVICE_IGNORE`; nếu vẫn bị thì `sudo systemctl disable --now ModemManager`.
+- Code Python tương thích **3.8+** (JetPack 5 / Ubuntu 20.04 trở lên). Chỉ cần thư viện `pyserial`.
+
+### 4.2. Kiểm tra không cần ROS
+```bash
+python3 -m pixhawk_imu --port /dev/pixhawk_imu --rate 200 --csv imu_static.csv
+```
+Mỗi giây in một dòng:
+```
+ 200 Hz | acc [ +0.02  -0.05  +9.80] m/s2 | gyr [+0.0003 -0.0002 +0.0001] rad/s | lost 0 crc 0
+```
+**Đạt khi:**
+- Khoảng **200 Hz**.
+- Đặt phẳng thì `acc z ≈ +9.81` (hệ FLU, giống Xsens). Chúc mũi xuống thì `acc x` âm. Lăn phải (cánh phải xuống) thì `acc y` dương. (Trục nào chĩa xuống đất thì đọc ra −g.)
+- `lost` và `crc` gần như không tăng.
+
+### 4.3. Node ROS 2 (thay `xsens_mti_node`)
+```bash
+python3 -m pixhawk_imu.ros2_node --ros-args -p port:=/dev/pixhawk_imu -p rate_hz:=200
+```
+
+| Driver Xsens (cũ) | Node Pixhawk (mới) | Ghi chú |
+|---|---|---|
+| `/imu/data` `sensor_msgs/Imu` | `/imu/data` `sensor_msgs/Imu` | `angular_velocity` + `linear_acceleration`, **FLU**, `orientation_covariance[0] = -1` (không có hướng) |
+| `/imu/acceleration` `Vector3Stamped` | giống | |
+| `/imu/angular_velocity` `Vector3Stamped` | giống | |
+| `/imu/temperature` | giống (khoảng 2 Hz) | |
+| `frame_id: imu_link` | `imu_link` | đổi bằng `-p frame_id:=...` |
+| `/filter/quaternion`, `/imu/mag`… | **không có** | VIO chỉ dùng 6 trục; hướng do VIO tự ước lượng |
+
+Tham số: `port`, `rate_hz`, `frame_id`, `topic_prefix`, `frame` (`flu`/`frd`), `mount_rpy_deg`, `accel_noise_density`, `gyro_noise_density`.
+
+Chạy cả IMU lẫn cầu Ethernet bằng một lệnh:
+```bash
+ros2 launch companion/jetson/launch/pixhawk_imu_vio.launch.py pc_host:=192.168.10.1
+```
+
+### 4.4. API Python (cho VIO không dùng ROS)
+```python
+from pixhawk_imu import PixhawkImu
+imu = PixhawkImu(port="/dev/pixhawk_imu", rate_hz=200)      # FLU như Xsens
+imu.add_callback(lambda s: vio.feed_imu(s.t, s.acc, s.gyr))  # s.t: giây, đồng hồ Jetson
+imu.start()
+```
+`s` là `XsensLikeSample(t, t_dev, acc, gyr, temp_c, seq, flags)`. Chỗ nào code cũ nhận mẫu từ SDK Xsens thì thay bằng callback này.
+
+### 4.5. Đồng bộ thời gian (quan trọng cho VIO)
+- **Bài toán:** mỗi gói tới Jetson với độ trễ USB thay đổi (0.5–5 ms). Nếu dùng giờ nhận gói làm timestamp thì IMU bị rung thời gian và VIO kém đi.
+- **Cách làm** (`time_sync.py`):
+  - Dùng **timestamp phần cứng của Pixhawk** (không rung).
+  - Ước lượng `offset = giờ Jetson − giờ Pixhawk` bằng **đường bao dưới**: gói nào ít trễ nhất thì gần đúng nhất. Đường bao chỉ được tăng chậm theo trôi thạch anh (≤ 100 ppm), nên gai trễ không làm sai.
+  - Offset thực dùng được **trượt dần** (≤ 1 ms/s), nên timestamp luôn **tăng đều** (VIO yêu cầu điều này).
+  - 2 s đầu của mỗi phiên cho hiệu chỉnh nhanh. Pixhawk khởi động lại thì tự reset.
+- **Đã test:** mô phỏng USB trễ 0.4–20 ms, có gai 30 ms, trôi 30 ppm trong 60 s. Dao động timestamp dưới 1.5 ms, timestamp luôn tăng.
+- Node ROS 2 đóng dấu thời gian theo **ROS clock**. Driver camera phải dùng cùng đồng hồ hệ thống. Phần độ trễ USB còn lại (cố định, khoảng 1 ms) để VIO tự ước lượng (`estimate_td`, mục 5.3).
+
+---
+
+## 5. Đưa vào thuật toán VIO "y như dữ liệu Xsens"
+
+### 5.1. Những gì giữ nguyên
+- **Topic và kiểu message:** vẫn `/imu/data` (`sensor_msgs/Imu`, frame `imu_link`).
+- **Hệ trục:** FLU, giống hệ cảm biến của Xsens. Đặt phẳng thì `az = +9.81`.
+- **Đơn vị:** m/s² (lực riêng, có trọng lực) và rad/s.
+
+→ VIO subscribe `/imu/data` thì **chỉ cần tắt driver Xsens và chạy node Pixhawk**. Nếu VIO dùng topic khác thì remap, ví dụ `-p topic_prefix:=/xsens/imu`.
+
+### 5.2. Những gì PHẢI cập nhật trong cấu hình VIO
+
+| Mục | Xsens (cũ) | Pixhawk MPU-6000 (mới) | Hành động |
+|---|---|---|---|
+| Nhiễu gyro | rất thấp (theo datasheet model Xsens đang dùng) | 0.005 °/s/√Hz = **8.7e-5 rad/s/√Hz** | Tăng `gyr_n` |
+| Nhiễu gia tốc | rất thấp | 400 µg/√Hz = **3.9e-3 m/s²/√Hz** | Tăng `acc_n` |
+| Bias random walk | ổn định | kém hơn, đổi theo nhiệt | Tăng `acc_w`, `gyr_w` |
+| Tần số | theo cấu hình Xsens | `rate_hz` 200 (hoặc 250/500) | Đặt đúng trong config nếu VIO yêu cầu |
+| Extrinsic camera–IMU | `T_cam_imu` cũ | **khác** (IMU đổi vị trí và hướng) | **Calib lại** (5.4) |
+| Lệch thời gian cam–IMU `td` | ~0 | vài ms | Bật ước lượng online |
+
+Giá trị khởi đầu gợi ý (lấy từ datasheet, nhân hệ số 5–10 vì rung khi bay):
+
+**VINS-Fusion (`*.yaml`):**
+```yaml
+imu_topic: "/imu/data"
+acc_n: 0.04        # m/s^2/sqrt(Hz)
+gyr_n: 0.002       # rad/s/sqrt(Hz)
+acc_w: 0.002
+gyr_w: 4.0e-5
+g_norm: 9.81
+estimate_td: 1
+td: 0.0
+```
+
+**OpenVINS (`kalibr_imu_chain.yaml`):**
+```yaml
+imu0:
+  rostopic: /imu/data
+  update_rate: 200.0
+  accelerometer_noise_density: 0.04
+  accelerometer_random_walk: 0.002
+  gyroscope_noise_density: 0.002
+  gyroscope_random_walk: 4.0e-5
+```
+(trong `estimator_config.yaml` bật `calib_camimu_dt: true`)
+
+**Giá trị chuẩn hơn:** đặt Pixhawk đứng yên 2–3 giờ và ghi dữ liệu bằng `python3 -m pixhawk_imu --csv imu_static.csv` (hoặc `ros2 bag record /imu/data`). Sau đó chạy phân tích Allan variance (`allan_variance_ros` / `imu_utils`), rồi dùng kết quả nhân 2–3.
+
+### 5.3. Thời gian
+- **Timestamp:** IMU đã ở cùng đồng hồ với Jetson (mục 4.5). Camera cũng phải lấy timestamp theo đồng hồ hệ thống. Không dùng đồng hồ nội của camera nếu chưa đồng bộ.
+- **Bật `estimate_td`** (VINS) hoặc `calib_camimu_dt` (OpenVINS) để VIO bù phần lệch cố định còn lại.
+
+### 5.4. Calib lại camera–IMU (bắt buộc)
+1. Ghi bag khoảng 60–90 s, lắc đều đủ 6 bậc tự do trước bảng AprilGrid:
+   ```bash
+   ros2 bag record /imu/data /camera/image_raw
+   ```
+2. Chạy **Kalibr** `kalibr_calibrate_imu_camera` (bag ROS 2 cần đổi sang ROS 1 bằng `rosbags-convert`). Dùng thông số nhiễu IMU ở mục 5.2.
+3. Thay `body_T_cam0` (VINS) hoặc `T_imu_cam` (OpenVINS) bằng kết quả mới.
+
+### 5.5. Nếu Pixhawk vừa là IMU cho VIO vừa điều khiển bay
+- Module chạy song song với bộ điều khiển bay và không ảnh hưởng luồng bay (đã giải thích ở mục 3.1).
+- Trong lúc stream, **telemetry ASCII qua USB bị tắt**. Theo dõi drone qua WiFi (ESP32 MAVLink) hoặc tắt stream khi cần dùng app GCS qua USB.
+
+---
+
+## 6. Jetson → PC qua Ethernet: VIO x, y, z + bản đồ điểm đặc trưng
+
+### 6.1. Mạng
+| Máy | IP tĩnh | Lệnh (ví dụ, interface `eth0`) |
+|---|---|---|
+| PC | `192.168.10.1/24` | Windows: Network adapter → IPv4. Linux: `sudo ip addr add 192.168.10.1/24 dev eth0` |
+| Jetson | `192.168.10.2/24` | `sudo nmcli con mod "Wired connection 1" ipv4.method manual ipv4.addresses 192.168.10.2/24 && sudo nmcli con up "Wired connection 1"` |
+
+Mở **UDP 14660** trên firewall của PC (Windows Defender Firewall → Inbound rule → UDP 14660).
+
+### 6.2. Dữ liệu gửi đi (`vio_link`, UDP)
+| Loại | Nội dung | Tần số |
+|---|---|---|
+| **POSE** | x, y, z [m], quaternion, vận tốc, timestamp VIO | mỗi lần VIO xuất odometry |
+| **MAP REPLACE** | điểm đặc trưng 3D đang theo dõi (cửa sổ trượt) | ≤ 2 Hz |
+| **MAP APPEND** | điểm đã cố định / bị loại khỏi cửa sổ → PC **tích lũy thành bản đồ** (gộp theo voxel 5 cm) | mỗi lần VIO xuất |
+| **IMAGE** | ảnh có vẽ điểm đặc trưng (JPEG, rộng ≤ 640 px) | ≤ 5 Hz |
+
+- Mỗi gói < 1472 byte, nên không bị phân mảnh IP.
+- Mất gói UDP thì chỉ mất frame đó; viewer tự bỏ các phần chưa đủ.
+- Bộ gửi không bao giờ làm VIO bị chặn.
+
+### 6.3. Chạy trên Jetson
+```bash
+python3 -m vio_link.ros2_bridge --ros-args -p pc_host:=192.168.10.1 \
+    -p odom_topic:=/vins_estimator/odometry \
+    -p points_topic:=/vins_estimator/point_cloud \
+    -p margin_topic:=/vins_estimator/margin_cloud \
+    -p image_topic:=/vins_estimator/image_track
+```
+
+| VIO | odom_topic | points_topic | margin_topic | image_topic | cloud_type |
+|---|---|---|---|---|---|
+| VINS-Fusion (mặc định) | `/vins_estimator/odometry` | `/vins_estimator/point_cloud` | `/vins_estimator/margin_cloud` | `/vins_estimator/image_track` | `PointCloud` |
+| OpenVINS | `/ov_msckf/odomimu` | `/ov_msckf/points_msckf` | `/ov_msckf/points_slam` | `/ov_msckf/trackhist` | `PointCloud2` |
+| VIO tự viết (không ROS) | dùng trực tiếp `VioLinkSender` (bên dưới) | | | | |
+
+Ảnh cần OpenCV (`sudo apt install python3-opencv`). Truyền `image_topic:=""` để tắt.
+
+**VIO không dùng ROS:**
+```python
+from vio_link import VioLinkSender, MAP_REPLACE, MAP_APPEND
+tx = VioLinkSender("192.168.10.1", 14660)
+tx.send_pose(t_ns, (x, y, z), (qw, qx, qy, qz))
+tx.send_map(t_ns, active_landmarks_xyz, MAP_REPLACE)
+tx.send_map(t_ns, new_permanent_landmarks_xyz, MAP_APPEND)
+tx.send_image_jpeg(t_ns, jpeg_bytes, w, h)
+```
+
+### 6.4. PC
+```bash
+pip install matplotlib pillow
+```
+```bash
+python3 companion/pc/vio_viewer.py --csv flight1.csv
+```
+Viewer hiển thị:
+- **x, y, z, yaw** và thời gian từ gói cuối (chữ đỏ khi mất link > 2 s).
+- **Quỹ đạo 3D** (xanh lá).
+- **Bản đồ điểm đặc trưng:** điểm đang theo dõi (cam) và bản đồ tích lũy (xanh dương).
+- **Ảnh** điểm đặc trưng.
+
+Thêm `--headless` để chỉ in ra màn hình và ghi CSV.
+
+---
+
+## 7. Kiểm thử
+
+### 7.1. Tự động (không cần phần cứng)
+```bash
+cd companion && python3 -m unittest discover -s tests -v
+```
+13 bài test, **13/13 PASS**:
+
+| Test | Kiểm tra |
+|---|---|
+| `test_c_firmware_encoder_matches_python_parser` | Biên dịch **chính `imu_stream.c` của firmware** trên máy host; parser Python đọc đúng (cả khi `seq` tràn u16) |
+| `test_real_imu_stream_runtime_on_host` | Chạy phần runtime firmware với stub ChibiOS: trung bình 5 mẫu, timestamp giữa cửa sổ, **qua mốc tràn 32-bit**, tự tắt khi hết keep-alive |
+| `test_roundtrip_and_byte_by_byte`, `test_text_garbage_and_corruption_resync` | Đọc từng byte; lẫn chữ CLI, rác, gói hỏng CRC vẫn đồng bộ lại |
+| `test_frd_to_flu_like_xsens`, `test_mount_rotation` | Đặt phẳng → `+9.81` trên z (FLU); xoay theo cách gắn |
+| `test_lower_envelope…`, `test_reset_on_device_reboot` | Đồng bộ đồng hồ (trễ, gai, trôi, khởi động lại) |
+| `test_driver_over_pty` | Driver ↔ "Pixhawk giả" qua cổng serial ảo: 200 Hz, keep-alive, đếm mất mẫu, timestamp tăng đều, gửi `imu_stream 0` khi dừng |
+| `test_pose_roundtrip`, `test_map_and_image_chunking_with_loss`, `test_pointcloud_msg_conversion` | Giao thức Ethernet, chia và ghép gói, PointCloud/PointCloud2 |
+| `test_sender_to_viewer_over_udp` | Jetson → viewer qua UDP thật, gộp voxel, ghi CSV |
+
+### 7.2. Thử trên phần cứng (theo thứ tự)
+1. **Firmware:** nạp, mở app GCS hoặc terminal, gõ `imu_stream` → `rate=0`.
+2. **USB:** cắm vào Jetson, chạy `ls -l /dev/pixhawk_imu`, rồi `python3 -m pixhawk_imu --rate 200`.
+   - **Đạt:** khoảng 200 Hz, đặt phẳng thì `acc z ≈ +9.81`, đứng yên thì `gyr ≈ 0`, `lost`/`crc` không tăng trong 10 phút.
+3. **Dấu trục:**
+   - Chúc mũi xuống: `acc x < 0` (trục x chĩa xuống đất nên đọc ra −g).
+   - Lăn phải (cánh phải xuống): `acc y > 0` (trục y hướng trái, chĩa lên trên).
+   - Quay mũi sang trái (nhìn từ trên): `gyr z > 0`.
+   - Cùng thao tác như với Xsens thì dấu phải **giống Xsens**.
+4. **Rút/cắm lại cáp, khởi động lại Pixhawk:** driver tự kết nối lại sau khoảng 5 s, timestamp vẫn tăng đều.
+5. **ROS 2:** `ros2 topic hz /imu/data` khoảng 200 Hz; `ros2 topic echo /imu/data --once` cho `frame_id: imu_link`.
+6. **Allan variance** (khoảng 3 giờ đứng yên) → cập nhật thông số nhiễu (5.2).
+7. **Kalibr** cam–IMU → cập nhật extrinsic (5.4).
+8. **VIO:** cầm tay đi một vòng kín khoảng 20 m, so sai số điểm cuối với khi dùng Xsens.
+9. **Ethernet:** ping `192.168.10.1` từ Jetson, chạy bridge và viewer. Thấy x/y/z cập nhật, bản đồ điểm tăng dần, có ảnh đặc trưng.
+10. **Hai trường hợp đặc biệt:**
+    - Rút cáp Ethernet: VIO trên Jetson **vẫn chạy bình thường**, viewer báo mất link.
+    - Tắt node Jetson: sau 5 s, app GCS dùng lại được cổng USB.
+
+---
+
+## 8. Giới hạn & lưu ý
+- **MPU-6000 nhiễu và nhạy rung hơn Xsens nhiều**, cần đệm chống rung và tinh chỉnh lại nhiễu IMU trong VIO. Chất lượng VIO có thể kém hơn khi còn dùng Xsens cho tới khi calib xong.
+- **Không có hướng tuyệt đối** (Xsens có thể xuất quaternion có la bàn). Nếu VIO cũ dùng `orientation` của Xsens (ví dụ để khởi tạo yaw) thì cần sửa, vì `/imu/data` mới không có hướng (`orientation_covariance[0] = -1`).
+- **Tần số tối đa 1000 Hz.** Gyro hiện dùng DLPF 188 Hz của MPU-6000 (theo `AGENTS.md`).
+- **Chưa đối chiếu với repo VIO thật** vì phiên làm việc không truy cập được `23020889-netizen/VIO`. Cần kiểm tra: tên topic, VIO dùng ROS 1 hay ROS 2, có dùng `orientation` của Xsens không.
