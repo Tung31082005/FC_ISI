@@ -17,7 +17,7 @@ if __name__ == '__main__':
     parser.add_argument("--mode", type=str, default="auto", choices=["auto", "opencv", "xtion"],
                         help="Camera mode: 'opencv' (UVC + Real-time AI Depth), 'xtion' (OpenNI2), 'auto' (default: auto)")
     parser.add_argument("--camera", type=int, default=0, help="Camera device index (default: 0)")
-    parser.add_argument("--port", type=str, default=None, help="COM port (default: auto detect COM13)")
+    parser.add_argument("--port", type=str, default=None, help="Cong IMU (mac dinh tu do: Xsens VID 2639 / Pixhawk / ESP32)")
     parser.add_argument("--baud", type=int, default=115200, help="Baudrate (default: 115200)")
     parser.add_argument("--features", type=int, default=200, help="Feature count (default: 200 - VINS-Mono standard)")
     parser.add_argument("--openni2-dir", type=str, default=None, help="Path to OpenNI2 Redist folder")

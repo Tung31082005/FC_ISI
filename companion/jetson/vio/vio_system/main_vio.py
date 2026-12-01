@@ -26,6 +26,7 @@ if hasattr(sys.stdout, 'reconfigure'):
 
 from vio_system.imu_stream import ImuStream
 from vio_system.pixhawk_imu_stream import PixhawkImuStream
+from vio_system.xsens_usb_stream import XsensUsbStream
 from vio_system.pc_link import PcLink
 from vio_system.feature_tracker import FeatureTracker
 from vio_system.msckf import MSCKF
@@ -86,18 +87,25 @@ def run_vio_pipeline(camera_id: int = 0, port: str = None, baudrate: int = 11520
                      cam_imu_preset: str = "identity", extrinsic_rpy=None, intrinsics=None,
                      resolution: str = "vga", threaded_camera: bool = False, profile: bool = False,
                      fast_klt: bool = False, map_step: int = 20,
-                     imu_rate: int = 100, pc_host: str = None, pc_port: int = 14660):
+                     imu_rate: int = 100, pc_host: str = None, pc_port: int = 14660,
+                     xsens_configure: bool = True):
     print("=" * 70)
     print("   ISILAB - HE THONG DINH VI QUAN TINH THI GIAC VIO (MSCKF)")
-    imu_name = ("Pixhawk 2.4.8 MPU-6000 qua USB (FC_ISI imu_stream)" if imu_source == "pixhawk"
-                else "ESP32-C6 Xsens MTi-3")
+    imu_name = {"pixhawk": "Pixhawk 2.4.8 MPU-6000 qua USB (FC_ISI imu_stream)",
+                "xsens_usb": "Xsens MTi-3 cam truc tiep USB vao Jetson"}.get(imu_source, "ESP32-C6 Xsens MTi-3")
     print(f"   Che do Camera: {mode.upper()} | IMU: {imu_name} (nguon: {imu_source})")
     print(f"   Cau hinh Extrinsic: Lech truc X = {extrinsic_x:+.3f} m (Y={extrinsic_y:+.3f}, Z={extrinsic_z:+.3f})")
     print("=" * 70)
 
     # 1. Khởi tạo IMU Stream
     print(f"[STEP 1/4] Khoi tao bo thu nhan IMU (Baudrate {baudrate})...")
-    if imu_source == "pixhawk":
+    if imu_source == "xsens_usb":
+        # Xsens MTi-3 cam thang vao Jetson (USB-A <-> micro-USB), khong qua ESP32
+        xs_rate = imu_rate if imu_rate in (50, 100) else 100
+        if xs_rate != imu_rate:
+            print(f"[WARN] Xsens MTi-3 toi da 100 Hz: dung {xs_rate} Hz thay vi {imu_rate} Hz")
+        imu = XsensUsbStream(port=port, baudrate=baudrate, rate_hz=xs_rate, configure=xsens_configure)
+    elif imu_source == "pixhawk":
         # Pixhawk thay Xsens: cung giao dien ImuStream (ImuSample: accel FLU m/s^2, gyro rad/s, rpy_deg)
         imu = PixhawkImuStream(port=port, rate_hz=imu_rate)
     else:
@@ -432,11 +440,15 @@ def _float_list(n):
 
 def add_vio_upgrade_args(parser):
     """Tham số dòng lệnh dùng chung cho main_vio.py và run_vio.py."""
-    parser.add_argument("--imu-source", type=str, default="pixhawk", choices=["pixhawk", "auto", "xsens", "px4_ekf"],
-                        help="Nguon IMU cho VIO: 'pixhawk' (Pixhawk 2.4.8 qua micro-USB, mac dinh), "
-                             "'xsens' / 'px4_ekf' / 'auto' (ESP32-C6 + Xsens nhu cu)")
-    parser.add_argument("--imu-rate", type=int, default=100, choices=[100, 200, 250, 500, 1000],
-                        help="Tan so IMU Pixhawk (Hz, mac dinh 100; Xsens cu la 50)")
+    parser.add_argument("--imu-source", type=str, default="xsens_usb",
+                        choices=["xsens_usb", "pixhawk", "auto", "xsens", "px4_ekf"],
+                        help="Nguon IMU cho VIO: 'xsens_usb' (Xsens MTi-3 cam truc tiep USB vao Jetson, mac dinh), "
+                             "'pixhawk' (Pixhawk 2.4.8 qua micro-USB), "
+                             "'xsens' / 'px4_ekf' / 'auto' (qua ESP32-C6 nhu cu)")
+    parser.add_argument("--imu-rate", type=int, default=100, choices=[50, 100, 200, 250, 500, 1000],
+                        help="Tan so IMU (Hz, mac dinh 100). Xsens: 50/100; Pixhawk: 100..1000")
+    parser.add_argument("--xsens-keep-config", action="store_true", default=False,
+                        help="xsens_usb: khong ghi cau hinh output vao MTi (giu cau hinh da dat bang MT Manager)")
     parser.add_argument("--pc-host", type=str, default=None,
                         help="IP may tinh nhan VIO qua Ethernet (UDP vio_link), vd 192.168.10.1; bo trong = tat")
     parser.add_argument("--pc-port", type=int, default=14660, help="Cong UDP tren may tinh (mac dinh 14660)")
@@ -471,13 +483,14 @@ def vio_upgrade_kwargs(args):
                 cam_imu_preset=args.cam_imu_preset, extrinsic_rpy=args.extrinsic_rpy, intrinsics=args.intrinsics,
                 resolution=args.resolution, threaded_camera=args.threaded_camera or jetson,
                 fast_klt=args.fast_klt or jetson, profile=args.profile, map_step=args.map_step,
-                imu_rate=args.imu_rate, pc_host=args.pc_host, pc_port=args.pc_port)
+                imu_rate=args.imu_rate, pc_host=args.pc_host, pc_port=args.pc_port,
+                xsens_configure=not args.xsens_keep_config)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description="ISILAB VIO System - Asus Xtion Pro RGB-D MSCKF")
     parser.add_argument("--camera", type=int, default=0, help="Camera device index (default: 0)")
-    parser.add_argument("--port", type=str, default=None, help="Serial COM port for ESP32 IMU (default: auto-detect COM13)")
+    parser.add_argument("--port", type=str, default=None, help="Cong IMU: xsens_usb /dev/ttyUSB0 hoac /dev/xsens_imu, pixhawk /dev/pixhawk_imu, ESP32 COMx (mac dinh: tu do)")
     parser.add_argument("--baud", type=int, default=115200, help="Serial baudrate (default: 115200)")
     parser.add_argument("--features", type=int, default=120, help="Max KLT features to track (default: 120)")
     parser.add_argument("--openni2-dir", type=str, default=None, help="Path to OpenNI2 Redist folder (containing OpenNI2.dll)")

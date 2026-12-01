@@ -1,0 +1,4 @@
+# Xsens MTi 1-series Development Board (MTi-3) on micro-USB -> /dev/xsens_imu, readable without sudo.
+# Kernel driver: ftdi_sio / xsens_mt (both know VID 0x2639). If no /dev/ttyUSB* appears:
+#   sudo modprobe ftdi_sio && echo 2639 0300 | sudo tee /sys/bus/usb-serial/drivers/ftdi_sio/new_id
+SUBSYSTEM=="tty", ATTRS{idVendor}=="2639", SYMLINK+="xsens_imu", MODE="0666", ENV{ID_MM_DEVICE_IGNORE}="1"

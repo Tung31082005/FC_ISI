@@ -426,3 +426,69 @@ python3 companion/pc/vio_viewer.py
 - **Hiệu chuẩn la bàn Pixhawk trước khi chạy** (tab CAL của app GCS). Nếu yaw vẫn nhảy, MSCKF sẽ tự loại phép đo đó (đếm vào `stats["att_rejected"]`).
 - **Tần số IMU:** 100 Hz là mức cân bằng cho Python trên Jetson Nano. Dùng `--profile` để xem thời gian từng công đoạn trước khi tăng lên 200 Hz.
 - **Quay lại Xsens:** `--imu-source xsens --port /dev/ttyACM0`; code ESP32-C6 cũ vẫn ở repo gốc.
+
+## 10. Xsens MTi-3 cắm thẳng USB vào Jetson (bỏ ESP32) — nguồn IMU mặc định
+
+Đường cũ: Xsens MTi-3 → UART → ESP32-C6 → USB, gửi dạng dòng chữ 50 Hz → `imu_stream.py`.
+Đường mới: **Xsens MTi-3 (bo MTi 1-series DK) → cáp USB-A ↔ micro-USB → Jetson**. Jetson đọc thẳng giao thức nhị phân Xbus, không cần ESP32.
+
+### 10.1. Phần cứng
+- Công tắc *Peripheral selection* trên bo DK: **UART full duplex** (PSEL0 = 0, PSEL1 = 0). Khi cắm USB, bo tự chuyển sang giao tiếp USB (theo user manual DK, bảng 3).
+- Jetson nhận thiết bị Xsens **VID `0x2639`** qua driver kernel `ftdi_sio` hoặc `xsens_mt`, thành `/dev/ttyUSB*`. Cài udev để có tên cố định `/dev/xsens_imu`:
+  ```bash
+  sudo cp companion/jetson/udev/99-xsens-imu.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules && sudo udevadm trigger
+  ```
+  Nếu `lsusb` thấy `2639:xxxx` mà không có `/dev/ttyUSB*`:
+  ```bash
+  sudo modprobe ftdi_sio && echo 2639 0300 | sudo tee /sys/bus/usb-serial/drivers/ftdi_sio/new_id
+  ```
+- Phải tắt MT Manager hoặc mọi chương trình khác đang mở cổng này.
+
+### 10.2. Phần mềm
+| File | Nội dung |
+|---|---|
+| `companion/jetson/xsens_imu/xbus.py` | Đóng/giải khung Xbus (`FA FF MID LEN … CS`, độ dài mở rộng), bộ tách luồng tự đồng bộ lại khi gặp rác hoặc checksum sai, giải mã MTData2: PacketCounter, **SampleTimeFine 10 kHz**, Euler (hoặc quaternion), gia tốc, vận tốc góc, StatusWord |
+| `companion/jetson/xsens_imu/driver.py` | `XsensImu`: tự dò cổng (VID 2639 / `/dev/xsens_imu`). Gửi `GoToConfig` → `SetOutputConfiguration` (100 Hz) → `GoToMeasurement` và chờ ACK. Đổi đồng hồ thiết bị sang `time.time()` (`DeviceClockSync`). Đếm mất gói, bão hòa cảm biến. Tự kết nối lại |
+| `companion/jetson/vio/vio_system/xsens_usb_stream.py` | `XsensUsbStream`: **cùng giao diện** với `ImuStream` / `PixhawkImuStream`, trả `ImuSample(tag="Xsens")` |
+| `main_vio.py` | `--imu-source xsens_usb` (**mặc định**), `--imu-rate 50/100`, `--xsens-keep-config` |
+
+**Hệ trục giữ y hệt firmware ESP32** (`xsens_mti.cpp`):
+- Đảo trục X và Z.
+- `roll' = −(roll ∓ 180)`, `pitch' = −pitch`, `yaw` giữ nguyên.
+
+Nhờ vậy extrinsic camera–IMU và tham số MSCKF đã chỉnh với đường ESP32 vẫn dùng được. Test kiểm chứng quy ước này khớp chính xác mô hình trọng lực của MSCKF. Phần yaw tương đương xoay hệ thế giới 180°, không ảnh hưởng đến kết quả.
+
+**Hơn đường ESP32:**
+- **100 mẫu thật/giây.** ESP32 lấy giá trị mới nhất lặp lại ở 50 Hz.
+- Timestamp theo đồng hồ của cảm biến, không bị trễ dao động của USB và dòng chữ.
+- Có checksum, đếm được gói mất.
+
+**Lưu ý:**
+- `SetOutputConfiguration` **được lưu vào bộ nhớ của MTi** (giữ sau khi tắt nguồn). Dùng `--xsens-keep-config` nếu muốn giữ cấu hình đặt bằng MT Manager. Khi đó cấu hình phải có gia tốc (0x4020), rate of turn (0x8020), nên có Euler (0x2030) và SampleTimeFine (0x1060).
+- Ở 115200 baud, gói 100 Hz chiếm khoảng 54% băng thông. MTi 1-series xuất tối đa 100 Hz.
+
+### 10.3. Chạy
+Kiểm tra nhanh: phải thấy khoảng 100 Hz, `|a| ≈ 9.81`, `lost = 0`.
+```bash
+cd companion/jetson && python3 -m xsens_imu --port /dev/xsens_imu
+```
+Chạy VIO:
+```bash
+python3 companion/jetson/vio/run_vio.py --mode xtion --port /dev/xsens_imu \
+    --pc-host 192.168.10.1 --jetson --headless
+```
+Nguồn khác:
+- `--imu-source pixhawk --port /dev/pixhawk_imu`: Pixhawk.
+- `--imu-source xsens --port /dev/ttyACM0`: qua ESP32 như cũ.
+
+### 10.4. Kiểm thử (`cd companion/jetson/vio && python3 -m pytest -q tests`)
+Kết quả: **71 passed, 3 skipped** (thêm 30 test trong `tests/test_xsens_usb.py`).
+- Checksum khớp lệnh `FA FF 10 00 F1` của repo gốc.
+- Bộ tách gói vượt qua rác, checksum sai và dữ liệu bị cắt nhỏ. Xử lý đúng khung độ dài mở rộng, gói chỉ có quaternion, và SampleTimeFine tràn số 32 bit.
+- Quy ước trục giống ESP32. 20 tư thế ngẫu nhiên đều khớp mô hình trọng lực MSCKF (sai số < 1e-9).
+- **MTi-3 giả lập nói Xbus qua pty:**
+  - Thứ tự lệnh đúng (`GoToConfig`, `SetOutputConfiguration`, `GoToMeasurement`), xuất 100 Hz.
+  - Timestamp luôn tăng, kể cả khi đồng hồ thiết bị tràn số.
+  - **MSCKF thật** đứng yên 2.5 s: trôi dưới 5 cm, vận tốc dưới 0.05 m/s.
+
+Chưa thử trên phần cứng thật.

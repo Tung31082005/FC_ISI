@@ -192,6 +192,7 @@
   - [x] `imu_stream` protocol v2 (58 B): thêm tư thế Mahony AHRS (roll/pitch/yaw, cờ bit3) thay `rpy_deg` của Xsens; `PixhawkImuStream` cùng giao diện `ImuStream`; `--imu-source pixhawk` (mặc định), `--imu-rate`, sigma yaw 10°.
   - [x] `pc_link.py` + `--pc-host`: Ethernet UDP x,y,z + quaternion, bản đồ voxel, điểm đặc trưng KLT 3D, ảnh KLT → `companion/pc/vio_viewer.py`.
   - [x] Kiểm định: `companion/jetson/vio/tests` **41 passed / 3 skipped** (MSCKF thật + Pixhawk giả lập), `companion/tests` **13/13**, build ARM OK. Chưa thử phần cứng.
+  - [x] **Xsens MTi-3 cắm thẳng USB vào Jetson (bỏ ESP32), nguồn IMU mặc định:** `companion/jetson/xsens_imu/` (Xbus: GoToConfig → SetOutputConfiguration 100 Hz → GoToMeasurement, SampleTimeFine 10 kHz → `DeviceClockSync`, hệ trục y hệt firmware ESP32 đảo X/Z), `vio_system/xsens_usb_stream.py`, `--imu-source xsens_usb` (mặc định), udev `/dev/xsens_imu` (VID 2639). Test **71 passed / 3 skipped**. Chi tiết: mục 10 của [JETSON_PIXHAWK_IMU_VIO.md](docs/JETSON_PIXHAWK_IMU_VIO.md). Chưa thử phần cứng.
 ---
 
 ## 6. Kế Hoạch Tiếp Theo (Phase 5 - Autonomous Navigation & Flight Testing Readiness)
