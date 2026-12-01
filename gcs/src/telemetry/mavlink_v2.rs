@@ -18,6 +18,9 @@ pub const MAV_MSG_ID_COMMAND_ACK: u32 = 77;
 pub const MAV_MSG_ID_SERVO_OUTPUT_RAW: u32 = 36;
 pub const MAV_MSG_ID_ATTITUDE_TARGET: u32 = 83;
 
+pub const MAV_CMD_NAV_RETURN_TO_LAUNCH: u16 = 20;
+pub const MAV_CMD_NAV_LAND: u16 = 21;
+pub const MAV_CMD_NAV_TAKEOFF: u16 = 22;
 pub const MAV_CMD_COMPONENT_ARM_DISARM: u16 = 400;
 pub const MAV_CMD_PREFLIGHT_STORAGE: u16 = 245;
 pub const MAV_PARAM_TYPE_REAL32: u8 = 9;
@@ -501,6 +504,24 @@ pub fn encode_cli_command_to_mavlink(cmd_str: &str, seq: &mut u8) -> Option<Vec<
             1,
             1,
             MAV_CMD_COMPONENT_ARM_DISARM,
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        ));
+    }
+    if trimmed.eq_ignore_ascii_case("takeoff") {
+        return Some(encode_command_long(
+            255, 190, seq, 1, 1, MAV_CMD_NAV_TAKEOFF,
+            [0.0, 0.0, 0.0, f32::NAN, f32::NAN, f32::NAN, 1.5],
+        ));
+    }
+    if trimmed.eq_ignore_ascii_case("land") {
+        return Some(encode_command_long(
+            255, 190, seq, 1, 1, MAV_CMD_NAV_LAND,
+            [0.0, 0.0, 0.0, f32::NAN, f32::NAN, f32::NAN, 0.0],
+        ));
+    }
+    if trimmed.eq_ignore_ascii_case("rtl") {
+        return Some(encode_command_long(
+            255, 190, seq, 1, 1, MAV_CMD_NAV_RETURN_TO_LAUNCH,
             [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         ));
     }

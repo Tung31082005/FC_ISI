@@ -187,6 +187,12 @@ static void handle_command_long(const mavlink_v2_msg_t *msg) {
       safety_disarm();
       result = MAV_RESULT_ACCEPTED;
     }
+  } else if (cmd.command == MAV_CMD_NAV_LAND) {
+    if (safety_request_autoland()) {
+      result = MAV_RESULT_ACCEPTED;
+    } else {
+      result = MAV_RESULT_TEMPORARILY_REJECTED;
+    }
   }
 
   uint8_t tx_buf[MAVLINK_V2_MAX_PACKET_LEN];

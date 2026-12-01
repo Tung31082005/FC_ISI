@@ -1,5 +1,5 @@
 use crate::actuator::ActuatorConfig;
-use crate::filter::{AttitudeFilter, FilterPreset};
+use crate::filter::AttitudeFilter;
 use crate::param::ParamManager;
 use crate::state::FlightState;
 use crate::telemetry::SerialControl;
@@ -41,10 +41,9 @@ pub struct GcsApp {
     pub cli_cmd_history: Vec<String>,
     pub cli_history_idx: Option<usize>,
     pub param_synced_on_connect: bool,
-    // Slide-to-Confirm Arming Safety Supervisor
-    pub arm_slider_open: bool,
-    pub arm_slider_val: f32,
-    pub arm_slider_open_time: f64,
+    // HUD Action Strip 2-Step Confirmation: (cli_cmd, warning_msg, opened_at)
+    pub hud_confirm: Option<(&'static str, &'static str, std::time::Instant)>,
+    pub hud_confirm_slider: f32,
     // 60 FPS Visual Effects State (HUD Wingtip Trails & MAP Flight Trail)
     pub wingtip_trails: [std::collections::VecDeque<Pos2>; 2],
     pub map_trail: std::collections::VecDeque<egui::Vec2>,
@@ -92,9 +91,8 @@ impl GcsApp {
             cli_cmd_history: Vec::new(),
             cli_history_idx: None,
             param_synced_on_connect: false,
-            arm_slider_open: false,
-            arm_slider_val: 0.0_f32,
-            arm_slider_open_time: 0.0_f64,
+            hud_confirm: None,
+            hud_confirm_slider: 0.0_f32,
             wingtip_trails: [
                 std::collections::VecDeque::with_capacity(18),
                 std::collections::VecDeque::with_capacity(18),
@@ -218,40 +216,61 @@ impl eframe::App for GcsApp {
 
                     ui.add_space(6.0_f32);
 
-                    // Interactive Telemetry Filter Selector Pill
-                    let filter_text = format!("⚡ {}", self.filter.preset.name());
-                    let (filter_bg, filter_border, filter_fg) = match self.filter.preset {
-                        FilterPreset::UltraSmooth => (
-                            Color32::from_rgb(0x06, 0x2E, 0x20),
-                            Color32::from_rgb(0x05, 0x96, 0x69),
-                            Color32::from_rgb(0x34, 0xD3, 0x99),
-                        ),
-                        FilterPreset::Balanced => (
+                    // Active Drone Flight Mode Status Pill
+                    let is_failsafe = self.state.safety_desc.contains("FAILSAFE")
+                        || self.state.rc_protocol == "FAILSAFE";
+                    let (mode_text, mode_bg, mode_border, mode_fg) = if !self.state.connected {
+                        (
+                            "MODE: ---",
                             Color32::from_rgb(0x13, 0x1C, 0x2E),
-                            Color32::from_rgb(0x02, 0x84, 0xC7),
-                            Color32::from_rgb(0x38, 0xBD, 0xF8),
-                        ),
-                        FilterPreset::Direct => (
-                            Color32::from_rgb(0x31, 0x15, 0x10),
-                            Color32::from_rgb(0xEA, 0x58, 0x0C),
-                            Color32::from_rgb(0xFB, 0x92, 0x3C),
-                        ),
+                            Color32::from_rgb(0x33, 0x41, 0x55),
+                            Color32::from_rgb(0x64, 0x74, 0x8B),
+                        )
+                    } else if is_failsafe {
+                        (
+                            "FAILSAFE",
+                            Color32::from_rgb(0x45, 0x0A, 0x0A),
+                            Color32::from_rgb(0xEF, 0x44, 0x44),
+                            Color32::from_rgb(0xFC, 0xA5, 0xA5),
+                        )
+                    } else {
+                        match self.state.flight_mode {
+                            1 => (
+                                "ALT HOLD",
+                                Color32::from_rgb(0x06, 0x2E, 0x20),
+                                Color32::from_rgb(0x05, 0x96, 0x69),
+                                Color32::from_rgb(0x34, 0xD3, 0x99),
+                            ),
+                            2 => (
+                                "ACRO",
+                                Color32::from_rgb(0x31, 0x15, 0x10),
+                                Color32::from_rgb(0xEA, 0x58, 0x0C),
+                                Color32::from_rgb(0xFB, 0x92, 0x3C),
+                            ),
+                            _ => (
+                                "STABILIZE",
+                                Color32::from_rgb(0x13, 0x1C, 0x2E),
+                                Color32::from_rgb(0x02, 0x84, 0xC7),
+                                Color32::from_rgb(0x38, 0xBD, 0xF8),
+                            ),
+                        }
                     };
 
-                    let (filter_rect, filter_resp) = ui.allocate_exact_size(vec2(92.0_f32, 22.0_f32), egui::Sense::click());
-                    if filter_resp.clicked() {
-                        self.filter.preset = self.filter.preset.next();
-                    }
-                    ui.painter().rect_filled(filter_rect, 3.0_f32, filter_bg);
-                    ui.painter().rect_stroke(filter_rect, 3.0_f32, Stroke::new(1.0_f32, filter_border));
+                    let (mode_rect, mode_resp) = ui.allocate_exact_size(vec2(92.0_f32, 22.0_f32), egui::Sense::hover());
+                    ui.painter().rect_filled(mode_rect, 3.0_f32, mode_bg);
+                    ui.painter().rect_stroke(mode_rect, 3.0_f32, Stroke::new(1.0_f32, mode_border));
                     ui.painter().text(
-                        filter_rect.center(),
+                        mode_rect.center(),
                         egui::Align2::CENTER_CENTER,
-                        filter_text,
+                        mode_text,
                         egui::FontId::monospace(9.5_f32),
-                        filter_fg,
+                        mode_fg,
                     );
-                    filter_resp.on_hover_text("Click to toggle Attitude Filter Mode:\n• SMOOTH: Zero jitter, maximum stability (Desk/Demo)\n• BALANCED: Optimal 30ms latency with noise filtering (Default)\n• DIRECT: Raw telemetry pass-through (Acro/Tuning)");
+                    mode_resp.on_hover_text(format!(
+                        "Active Flight Mode: {}\nState: {}",
+                        mode_text,
+                        self.state.safety_desc
+                    ));
 
                     ui.add_space(6.0_f32);
 
@@ -426,153 +445,6 @@ impl eframe::App for GcsApp {
                                 baud_rate: self.selected_baud,
                             });
                         }
-                    }
-
-                    ui.add_space(6.0_f32);
-
-                    // --- UNIFIED FLIGHT SAFETY ARMING & SLIDE-TO-CONFIRM CONTROL ---
-                    if self.arm_slider_open {
-                        let cur_time = ui.input(|i| i.time);
-                        // Auto-close slider after 8 seconds of inactivity
-                        if cur_time - self.arm_slider_open_time > 8.0 {
-                            self.arm_slider_open = false;
-                            self.arm_slider_val = 0.0;
-                        }
-
-                        let slider_w = 175.0_f32;
-                        let slider_h = 22.0_f32;
-                        let (slider_rect, slider_resp) = ui.allocate_exact_size(vec2(slider_w, slider_h), egui::Sense::click_and_drag());
-
-                        // Handle drag interaction
-                        if slider_resp.dragged() {
-                            if let Some(mouse_pos) = ui.input(|i| i.pointer.hover_pos()) {
-                                let progress = ((mouse_pos.x - slider_rect.left() - 11.0) / (slider_rect.width() - 22.0)).clamp(0.0, 1.0);
-                                self.arm_slider_val = progress;
-                                self.arm_slider_open_time = cur_time;
-                            }
-                        } else if !slider_resp.dragged() && self.arm_slider_val < 0.90 {
-                            // Spring-back to 0 if released before completion (Safety barrier)
-                            self.arm_slider_val = 0.0;
-                        }
-
-                        // Colors and Text depending on whether we are Arming or Disarming
-                        let (track_bg, track_border, fill_color, label_text, knob_color) = if self.state.is_armed {
-                            (
-                                Color32::from_rgb(0x3B, 0x0D, 0x0D),
-                                Color32::from_rgb(0xDC, 0x26, 0x26),
-                                Color32::from_rgb(0xEF, 0x44, 0x44),
-                                "SLIDE TO DISARM ❯❯",
-                                Color32::from_rgb(0xFE, 0xCA, 0xCA),
-                            )
-                        } else {
-                            (
-                                Color32::from_rgb(0x3D, 0x22, 0x03),
-                                Color32::from_rgb(0xF5, 0x9E, 0x0B),
-                                Color32::from_rgb(0xFB, 0xBF, 0x24),
-                                "SLIDE TO ARM ❯❯",
-                                Color32::from_rgb(0xFE, 0xF3, 0xC7),
-                            )
-                        };
-
-                        // 1. Draw Track
-                        ui.painter().rect_filled(slider_rect, 4.0_f32, track_bg);
-                        ui.painter().rect_stroke(slider_rect, 4.0_f32, Stroke::new(1.0_f32, track_border));
-
-                        // 2. Draw Progress Fill behind knob
-                        let knob_min_x = slider_rect.left() + 2.0;
-                        let knob_max_x = slider_rect.right() - 24.0;
-                        let knob_x = knob_min_x + self.arm_slider_val * (knob_max_x - knob_min_x);
-
-                        let fill_rect = Rect::from_min_max(slider_rect.left_top(), pos2(knob_x + 12.0, slider_rect.bottom()));
-                        ui.painter().rect_filled(fill_rect, 4.0_f32, Color32::from_rgba_unmultiplied(fill_color.r(), fill_color.g(), fill_color.b(), 65));
-
-                        // 3. Draw Track Label
-                        ui.painter().text(
-                            pos2(slider_rect.center().x + 8.0, slider_rect.center().y),
-                            egui::Align2::CENTER_CENTER,
-                            label_text,
-                            egui::FontId::monospace(8.5_f32),
-                            Color32::from_rgba_unmultiplied(240, 240, 240, 160),
-                        );
-
-                        // 4. Draw Draggable Knob
-                        let knob_rect = Rect::from_min_size(pos2(knob_x, slider_rect.top() + 2.0), vec2(22.0, slider_h - 4.0));
-                        ui.painter().rect_filled(knob_rect, 3.0_f32, fill_color);
-                        ui.painter().rect_stroke(knob_rect, 3.0_f32, Stroke::new(1.0_f32, knob_color));
-                        ui.painter().text(
-                            knob_rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            "❯",
-                            egui::FontId::monospace(10.0_f32),
-                            Color32::from_rgb(0x06, 0x0B, 0x14),
-                        );
-
-                        // 5. Cancel Button (✕)
-                        ui.add_space(2.0_f32);
-                        let cancel_btn = egui::Button::new(
-                            egui::RichText::new("✕")
-                                .monospace()
-                                .size(9.0_f32)
-                                .color(Color32::from_rgb(0x94, 0xA3, 0xB8)),
-                        )
-                        .fill(Color32::from_rgb(0x13, 0x1C, 0x2E));
-                        if ui.add(cancel_btn).on_hover_text("Cancel").clicked() {
-                            self.arm_slider_open = false;
-                            self.arm_slider_val = 0.0;
-                        }
-
-                        // 6. Threshold Trigger Execution (>= 90%)
-                        if self.arm_slider_val >= 0.90 {
-                            if self.state.is_armed {
-                                self.dispatch_cmd("disarm");
-                                self.dispatch_cmd("safety_on");
-                            } else {
-                                self.dispatch_cmd("safety_off");
-                                self.dispatch_cmd("arm force");
-                            }
-                            self.arm_slider_open = false;
-                            self.arm_slider_val = 0.0;
-                        }
-                    } else {
-                        // Default Standby Badge / Button (Click to reveal slider)
-                        let (arm_bg, arm_border, arm_fg, arm_text) = if self.state.is_armed {
-                            (
-                                Color32::from_rgb(0x45, 0x0A, 0x0A),
-                                Color32::from_rgb(0xEF, 0x44, 0x44),
-                                Color32::from_rgb(0xEF, 0x44, 0x44),
-                                "● ARMED",
-                            )
-                        } else {
-                            (
-                                Color32::from_rgb(0x2D, 0x16, 0x00),
-                                Color32::from_rgb(0xF5, 0x9E, 0x0B),
-                                Color32::from_rgb(0xF5, 0x9E, 0x0B),
-                                "○ DISARMED",
-                            )
-                        };
-
-                        let (arm_rect, arm_resp) = ui.allocate_exact_size(vec2(88.0_f32, 22.0_f32), egui::Sense::click());
-                        if arm_resp.clicked() {
-                            self.arm_slider_open = true;
-                            self.arm_slider_val = 0.0;
-                            self.arm_slider_open_time = ui.input(|i| i.time);
-                        }
-
-                        ui.painter().rect_filled(arm_rect, 3.0_f32, arm_bg);
-                        ui.painter().rect_stroke(arm_rect, 3.0_f32, Stroke::new(1.0_f32, arm_border));
-                        ui.painter().text(
-                            arm_rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            arm_text,
-                            egui::FontId::monospace(9.5_f32),
-                            arm_fg,
-                        );
-
-                        arm_resp.on_hover_text(if self.state.is_armed {
-                            "Aircraft is ARMED! Click to reveal 'Slide to Disarm / Kill'"
-                        } else {
-                            "Aircraft is DISARMED. Click to reveal 'Slide to Arm'"
-                        });
                     }
 
                     // Right-to-Left System Health Telemetry Chips (Responsive & Collision-Free)
@@ -1655,6 +1527,310 @@ impl GcsApp {
                     egui::FontId::monospace(9.0_f32),
                     Color32::from_rgb(0x94, 0xA3, 0xB8),
                 );
+            }
+
+            // 7. LEFT VERTICAL FLIGHT ACTION STRIP (Compact QGroundControl Icon-Above-Label Style)
+            if self.state.connected {
+                if let Some((_, _, opened_at)) = self.hud_confirm {
+                    if opened_at.elapsed().as_secs_f32() > 5.0_f32 {
+                        self.hud_confirm = None;
+                    }
+                }
+
+                let bar_w = 66.0_f32;
+                let bar_h = 258.0_f32.min(rect.height() - 120.0_f32);
+                let bar_rect = Rect::from_min_size(
+                    pos2(rect.left() + 14.0_f32, rect.top() + 16.0_f32),
+                    vec2(bar_w, bar_h),
+                );
+                painter.rect_filled(bar_rect, 10.0_f32, Color32::from_rgba_unmultiplied(0x0C, 0x12, 0x1E, 0xEC));
+                painter.rect_stroke(bar_rect, 10.0_f32, Stroke::new(1.0_f32, Color32::from_rgb(0x1E, 0x29, 0x3B)));
+
+                let mut pending_direct: Option<&'static str> = None;
+                let mut pending_confirm_req: Option<(&'static str, &'static str)> = None;
+                let is_armed = self.state.is_armed;
+                let flight_mode = self.state.flight_mode;
+                let in_failsafe = self.state.safety_desc.contains("FAILSAFE") || self.state.rc_protocol == "FAILSAFE";
+                let low_batt = self.state.battery_volt >= 5.5_f32 && self.state.battery_soc > 0 && self.state.battery_soc < 15;
+                let usb_only = self.state.battery_volt > 0.1_f32 && self.state.battery_volt < 5.5_f32;
+                let gps_fix = self.state.gps_has_fix;
+                let alt_m = self.state.altitude_m;
+
+                ui.allocate_ui_at_rect(bar_rect.shrink(6.0_f32), |ui| {
+                    ui.set_width(bar_w - 12.0_f32);
+                    ui.vertical_centered(|ui| {
+                        ui.spacing_mut().item_spacing.y = 5.0_f32;
+
+                        let qgc_tile = |ui: &mut egui::Ui,
+                                          icon: &str,
+                                          label: &str,
+                                          enabled: bool,
+                                          reason: &str,
+                                          fill: Color32,
+                                          accent: Color32|
+                         -> bool {
+                            let resp = ui.add_enabled_ui(enabled, |ui| {
+                                let (tile_rect, tile_resp) = ui.allocate_exact_size(
+                                    vec2(54.0_f32, 44.0_f32),
+                                    egui::Sense::click(),
+                                );
+                                let p = ui.painter();
+                                let bg = if !enabled {
+                                    Color32::from_rgba_unmultiplied(0x0F, 0x17, 0x2A, 150)
+                                } else if tile_resp.hovered() {
+                                    fill.linear_multiply(1.2)
+                                } else {
+                                    fill
+                                };
+                                let border = if !enabled {
+                                    Color32::from_rgb(0x1E, 0x29, 0x3B)
+                                } else if tile_resp.hovered() {
+                                    accent
+                                } else {
+                                    Color32::from_rgb(0x33, 0x41, 0x55)
+                                };
+                                let fg = if enabled {
+                                    accent
+                                } else {
+                                    Color32::from_rgb(0x47, 0x55, 0x69)
+                                };
+
+                                p.rect_filled(tile_rect, 7.0_f32, bg);
+                                p.rect_stroke(tile_rect, 7.0_f32, Stroke::new(1.0_f32, border));
+                                p.text(
+                                    pos2(tile_rect.center().x, tile_rect.center().y - 7.0_f32),
+                                    egui::Align2::CENTER_CENTER,
+                                    icon,
+                                    egui::FontId::proportional(14.0_f32),
+                                    fg,
+                                );
+                                p.text(
+                                    pos2(tile_rect.center().x, tile_rect.center().y + 11.0_f32),
+                                    egui::Align2::CENTER_CENTER,
+                                    label,
+                                    egui::FontId::proportional(8.5_f32),
+                                    fg,
+                                );
+                                tile_resp
+                            }).inner;
+                            if !enabled {
+                                resp.clone().on_disabled_hover_text(reason);
+                            }
+                            enabled && resp.clicked()
+                        };
+
+                        if is_armed {
+                            if qgc_tile(ui, "⏻", "Disarm", true, "", Color32::from_rgb(0x7F, 0x1D, 0x1D), Color32::WHITE) {
+                                let msg = if alt_m > 0.5_f32 {
+                                    "CANH BAO: Drone dang o do cao >0.5m! Chac chan DISARM cat motor?"
+                                } else {
+                                    "Xac nhan DISARM tat dong co?"
+                                };
+                                pending_confirm_req = Some(("disarm", msg));
+                            }
+                        } else {
+                            let can_arm = !in_failsafe && !low_batt;
+                            if qgc_tile(
+                                ui,
+                                "⏻",
+                                "Arm",
+                                can_arm,
+                                "Khoa ARM: Dang Failsafe hoac Pin yeu (<15%)",
+                                Color32::from_rgb(0x06, 0x4E, 0x3B),
+                                Color32::from_rgb(0x6E, 0xE7, 0xB7),
+                            ) {
+                                pending_confirm_req = Some(("arm", "Xac nhan ARM motor? (Thao canh neu test ban)"));
+                            }
+                        }
+
+                        if qgc_tile(
+                            ui,
+                            "▲",
+                            "Takeoff",
+                            is_armed && !in_failsafe && !usb_only,
+                            "Yeu cau: Da ARM, khong Failsafe va dung Pin LiPo (>5.5V)",
+                            Color32::from_rgb(0x0C, 0x4A, 0x6E),
+                            Color32::from_rgb(0x7D, 0xD3, 0xFC),
+                        ) {
+                            pending_confirm_req = Some(("takeoff", "Xac nhan cat canh tu dong (TAKEOFF 1.5m)?"));
+                        }
+
+                        if qgc_tile(
+                            ui,
+                            "▼",
+                            "Land",
+                            is_armed,
+                            "Chi kha dung khi drone dang ARM",
+                            Color32::from_rgb(0x78, 0x35, 0x0F),
+                            Color32::from_rgb(0xFD, 0xE6, 0x8A),
+                        ) {
+                            pending_confirm_req = Some(("land", "Xac nhan ha canh tu dong (LAND)?"));
+                        }
+
+                        if qgc_tile(
+                            ui,
+                            "↩",
+                            "RTL",
+                            is_armed && gps_fix && !in_failsafe,
+                            "Yeu cau: Da ARM va co GPS 3D Fix",
+                            Color32::from_rgb(0x31, 0x2E, 0x81),
+                            Color32::from_rgb(0xC7, 0xD2, 0xFE),
+                        ) {
+                            pending_confirm_req = Some(("rtl", "Xac nhan quay ve diem xuat phat (RTL)?"));
+                        }
+
+                        let (mode_lbl, mode_fill, mode_fg, next_cmd) = if flight_mode == 1 {
+                            (
+                                "Stabilize",
+                                Color32::from_rgb(0x04, 0x78, 0x57),
+                                Color32::from_rgb(0xD1, 0xFA, 0xE5),
+                                "mode stabilize",
+                            )
+                        } else {
+                            (
+                                "AltHold",
+                                Color32::from_rgb(0x16, 0x20, 0x32),
+                                Color32::from_rgb(0xE2, 0xE8, 0xF0),
+                                "mode althold",
+                            )
+                        };
+                        if qgc_tile(
+                            ui,
+                            "⏸",
+                            mode_lbl,
+                            !in_failsafe,
+                            "Khong the doi Mode khi dang Failsafe",
+                            mode_fill,
+                            mode_fg,
+                        ) {
+                            pending_direct = Some(next_cmd);
+                        }
+                    });
+                });
+
+                if let Some(cmd) = pending_direct {
+                    let _ = self.tx_cmd.send(format!("{}\r\n", cmd));
+                    self.hud_confirm = None;
+                    self.hud_confirm_slider = 0.0_f32;
+                }
+                if let Some((cmd, msg)) = pending_confirm_req {
+                    self.hud_confirm = Some((cmd, msg, std::time::Instant::now()));
+                    self.hud_confirm_slider = 0.0_f32;
+                }
+
+                // 2-Step QGC Slide-to-Confirm Card next to Flight Actions Strip
+                if let Some((confirm_cmd, confirm_msg, opened_at)) = self.hud_confirm {
+                    let secs_left = (5.0_f32 - opened_at.elapsed().as_secs_f32()).ceil().max(1.0_f32) as u32;
+                    let conf_rect = Rect::from_min_size(
+                        pos2(bar_rect.right() + 12.0_f32, bar_rect.top()),
+                        vec2(268.0_f32, 122.0_f32),
+                    );
+                    painter.rect_filled(conf_rect, 8.0_f32, Color32::from_rgba_unmultiplied(0x14, 0x18, 0x24, 0xFA));
+                    painter.rect_stroke(conf_rect, 8.0_f32, Stroke::new(1.5_f32, Color32::from_rgb(0xF5, 0x9E, 0x0B)));
+
+                    let mut do_execute = false;
+                    let mut do_cancel = false;
+                    let mut slider_val = self.hud_confirm_slider;
+
+                    ui.allocate_ui_at_rect(conf_rect.shrink(10.0_f32), |ui| {
+                        ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new("SAFETY CONFIRM")
+                                        .size(10.5_f32)
+                                        .strong()
+                                        .color(Color32::from_rgb(0xFB, 0xBF, 0x24)),
+                                );
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui.add_sized(
+                                        [46.0_f32, 20.0_f32],
+                                        egui::Button::new(egui::RichText::new("HUY").size(9.5_f32).color(Color32::from_rgb(0xCB, 0xD5, 0xE1)))
+                                            .fill(Color32::from_rgb(0x1E, 0x29, 0x3B))
+                                            .rounding(4.0_f32),
+                                    ).clicked() {
+                                        do_cancel = true;
+                                    }
+                                    ui.label(
+                                        egui::RichText::new(format!("{}s", secs_left))
+                                            .size(10.0_f32)
+                                            .color(Color32::from_rgb(0x94, 0xA3, 0xB8)),
+                                    );
+                                });
+                            });
+                            ui.add_space(4.0_f32);
+                            ui.label(
+                                egui::RichText::new(confirm_msg)
+                                    .size(11.0_f32)
+                                    .color(Color32::from_rgb(0xE2, 0xE8, 0xF0)),
+                            );
+                            ui.add_space(8.0_f32);
+
+                            // QGC-style Slide-to-Confirm Track
+                            let track_h = 30.0_f32;
+                            let track_w = ui.available_width();
+                            let (track_rect, track_resp) = ui.allocate_exact_size(
+                                vec2(track_w, track_h),
+                                egui::Sense::click_and_drag(),
+                            );
+                            let knob_w = 40.0_f32;
+                            let usable_w = (track_rect.width() - knob_w).max(1.0_f32);
+
+                            if track_resp.dragged() {
+                                if let Some(ptr) = track_resp.interact_pointer_pos() {
+                                    let rel = (ptr.x - track_rect.left() - knob_w * 0.5_f32) / usable_w;
+                                    slider_val = rel.clamp(0.0_f32, 1.0_f32);
+                                }
+                            } else if slider_val < 0.92_f32 {
+                                // Snap back smoothly if released before threshold
+                                slider_val *= 0.75_f32;
+                                if slider_val < 0.02_f32 {
+                                    slider_val = 0.0_f32;
+                                }
+                            }
+
+                            if slider_val >= 0.92_f32 {
+                                do_execute = true;
+                            }
+
+                            let p = ui.painter();
+                            p.rect_filled(track_rect, 15.0_f32, Color32::from_rgb(0x1E, 0x29, 0x3B));
+                            p.rect_stroke(track_rect, 15.0_f32, Stroke::new(1.0_f32, Color32::from_rgb(0x47, 0x55, 0x69)));
+
+                            let fill_w = knob_w + usable_w * slider_val;
+                            let fill_rect = Rect::from_min_size(track_rect.min, vec2(fill_w, track_h));
+                            p.rect_filled(fill_rect, 15.0_f32, Color32::from_rgba_unmultiplied(0xDC, 0x26, 0x26, 175));
+
+                            p.text(
+                                track_rect.center() + vec2(12.0_f32, 0.0_f32),
+                                egui::Align2::CENTER_CENTER,
+                                "TRUOT DE XAC NHAN >>>",
+                                egui::FontId::monospace(9.5_f32),
+                                Color32::from_rgba_unmultiplied(0xF8, 0xFA, 0xFC, 210),
+                            );
+
+                            let knob_x = track_rect.left() + usable_w * slider_val;
+                            let knob_rect = Rect::from_min_size(pos2(knob_x, track_rect.top() + 2.0_f32), vec2(knob_w, track_h - 4.0_f32));
+                            p.rect_filled(knob_rect, 13.0_f32, Color32::from_rgb(0xF5, 0x9E, 0x0B));
+                            p.text(
+                                knob_rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                ">>",
+                                egui::FontId::monospace(12.0_f32),
+                                Color32::from_rgb(0x0F, 0x17, 0x2A),
+                            );
+                        });
+                    });
+
+                    self.hud_confirm_slider = slider_val;
+                    if do_execute {
+                        let _ = self.tx_cmd.send(format!("{}\r\n", confirm_cmd));
+                        self.hud_confirm = None;
+                        self.hud_confirm_slider = 0.0_f32;
+                    } else if do_cancel {
+                        self.hud_confirm = None;
+                        self.hud_confirm_slider = 0.0_f32;
+                    }
+                }
             }
 
             // QGroundControl Disconnected Blur Overlay & Quick Connect Action Card

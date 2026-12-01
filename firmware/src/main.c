@@ -13,6 +13,7 @@
 #include "mpu6000.h"
 #include "ms5611.h"
 #include "ist8310.h"
+#include "lsm303d.h"
 #include "l3gd20.h"
 #include "sdcard.h"
 #include "fram.h"
@@ -96,13 +97,11 @@ int main(void) {
   chSysInit();
 
   /*
-   * PX4 board_spi_reset hardware power-cycle sequence:
-   * Power-cycle the 3.3V sensor rail via PE3 (LINE_VDD_3V3_SENSORS_EN)
-   * to eliminate any latched-up sensor states, brownouts, or bus lockups.
+   * Keep 3.3V sensor rail enabled via PE3 (LINE_VDD_3V3_SENSORS_EN) as set in boardInit().
+   * Avoid blind off/on power-cycling at boot, which causes 3.3V LDO inrush brownout resets
+   * on some Pixhawk 2.4.8 hardware revisions.
    */
-  palClearLine(LINE_VDD_3V3_SENSORS_EN); /* Cut 3.3V power to sensors */
-  chThdSleepMilliseconds(50);            /* Wait for rail capacitance discharge */
-  palSetLine(LINE_VDD_3V3_SENSORS_EN);   /* Re-enable 3.3V power to sensors */
+  palSetLine(LINE_VDD_3V3_SENSORS_EN);   /* Ensure 3.3V sensor rail is enabled */
   chThdSleepMilliseconds(50);            /* Wait for internal sensor oscillator stabilization */
 
   /*
@@ -202,6 +201,14 @@ int main(void) {
   memset(&mag_data, 0, sizeof(mag_data));
 
   /*
+   * Probe and initialize ST LSM303D Internal Magnetometer on SPI1 (PC15 CS).
+   * Used as automatic internal magnetometer fallback when IST8310 is offline.
+   */
+  msg_t lsm_status = lsm303d_init();
+  lsm303d_data_t lsm_data;
+  memset(&lsm_data, 0, sizeof(lsm_data));
+
+  /*
    * Probe and initialize Honeywell HMC5883L External Magnetometer on I2C1 (Address 0x1E).
    * Typically mounted on external GPS mast with ROTATION_ROLL_180.
    */
@@ -262,6 +269,7 @@ int main(void) {
     hmc5883l_set_offsets(mx_off, my_off, mz_off);
     hmc5883l_set_rotation((uint8_t)param_get(PARAM_CAL_MAG_ROT));
     ist8310_set_offsets(mx_off, my_off, mz_off);
+    lsm303d_set_offsets(mx_off, my_off, mz_off);
   }
 
   /*
@@ -469,6 +477,25 @@ int main(void) {
       }
     }
 
+    /* Read ST LSM303D Internal Magnetometer on SPI1 (Fallback when IST8310 is offline) */
+    if (lsm_status == MSG_OK) {
+      static uint8_t lsm_fail_streak = 0;
+      if (lsm303d_read(&lsm_data) != MSG_OK) {
+        if (++lsm_fail_streak >= 5U) {
+          lsm_fail_streak = 0;
+          lsm_status = MSG_RESET;
+        }
+      } else {
+        lsm_fail_streak = 0;
+      }
+    } else {
+      static uint8_t lsm_retry = 0;
+      if (++lsm_retry >= 50) {
+        lsm_retry = 0;
+        lsm_status = lsm303d_init();
+      }
+    }
+
     /* Read ST L3GD20 / L3GD20H Auxiliary Gyroscope on SPI1 if populated */
     if (l3g_status == MSG_OK) {
       l3gd20_read(&l3g_data);
@@ -492,10 +519,14 @@ int main(void) {
         pkt.mag[0] = hmc_data.mag_gauss[0];
         pkt.mag[1] = hmc_data.mag_gauss[1];
         pkt.mag[2] = hmc_data.mag_gauss[2];
-      } else {
+      } else if (ist_status == MSG_OK && mag_data.healthy) {
         pkt.mag[0] = mag_data.mag_gauss[0];
         pkt.mag[1] = mag_data.mag_gauss[1];
         pkt.mag[2] = mag_data.mag_gauss[2];
+      } else {
+        pkt.mag[0] = lsm_data.mag_gauss[0];
+        pkt.mag[1] = lsm_data.mag_gauss[1];
+        pkt.mag[2] = lsm_data.mag_gauss[2];
       }
       pkt.pressure = baro_data.pressure_hpa;
       pkt.altitude = baro_data.altitude_m;
@@ -525,6 +556,10 @@ int main(void) {
         last_mag_count = cur_mag_count;
       } else if (ist_status == MSG_OK) {
         uint32_t cur_mag_count = ist8310_get_sample_count();
+        mag_rate_hz = cur_mag_count - last_mag_count;
+        last_mag_count = cur_mag_count;
+      } else if (lsm_status == MSG_OK) {
+        uint32_t cur_mag_count = lsm303d_get_sample_count();
         mag_rate_hz = cur_mag_count - last_mag_count;
         last_mag_count = cur_mag_count;
       }
@@ -743,7 +778,9 @@ int main(void) {
         bool int_en = (param_get(PARAM_CAL_MAG1_EN) >= 0.5f);
 
         bool ext_avail = (ext_en && hmc_status == MSG_OK && hmc_data.healthy);
-        bool int_avail = (int_en && ist_status == MSG_OK && mag_data.healthy);
+        bool ist_avail = (int_en && ist_status == MSG_OK && mag_data.healthy);
+        bool lsm_avail = (int_en && lsm_status == MSG_OK && lsm_data.healthy);
+        bool int_avail = (ist_avail || lsm_avail);
 
         bool use_ext_mag = false;
         bool use_int_mag = false;
@@ -797,10 +834,12 @@ int main(void) {
                      "MAG:[EXT:HMC, B:[%+5.2f,%+5.2f,%+5.2f]G, Yaw:%5.1f deg %s]",
                      active_mag_g[0], active_mag_g[1], active_mag_g[2], active_yaw_deg, dir_str);
         } else if (use_int_mag) {
-          active_mag_g[0] = mag_data.mag_gauss[0];
-          active_mag_g[1] = mag_data.mag_gauss[1];
-          active_mag_g[2] = mag_data.mag_gauss[2];
-          float heading_rad = atan2f(-mag_data.mag_gauss[1], mag_data.mag_gauss[0]);
+          const float *int_mag_g = ist_avail ? mag_data.mag_gauss : lsm_data.mag_gauss;
+          const char *int_tag    = ist_avail ? "IST" : "LSM";
+          active_mag_g[0] = int_mag_g[0];
+          active_mag_g[1] = int_mag_g[1];
+          active_mag_g[2] = int_mag_g[2];
+          float heading_rad = atan2f(-active_mag_g[1], active_mag_g[0]);
           active_yaw_deg = heading_rad * (180.0f / 3.1415926535f);
           if (active_yaw_deg < 0.0f) active_yaw_deg += 360.0f;
 
@@ -814,8 +853,8 @@ int main(void) {
 
           const char *dir_str = get_heading_direction(active_yaw_deg);
           chsnprintf(mag_field_str, sizeof(mag_field_str),
-                     "MAG:[INT:IST, B:[%+5.2f,%+5.2f,%+5.2f]G, Yaw:%5.1f deg %s]",
-                     active_mag_g[0], active_mag_g[1], active_mag_g[2], active_yaw_deg, dir_str);
+                     "MAG:[INT:%s, B:[%+5.2f,%+5.2f,%+5.2f]G, Yaw:%5.1f deg %s]",
+                     int_tag, active_mag_g[0], active_mag_g[1], active_mag_g[2], active_yaw_deg, dir_str);
         } else {
           chsnprintf(mag_field_str, sizeof(mag_field_str), "MAG:[FAULT]");
         }

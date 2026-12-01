@@ -60,6 +60,7 @@ bool safety_arm(safety_prearm_error_t *error_out);
 void safety_disarm(void);
 bool safety_force_arm(void);
 void safety_trigger_failsafe(const char *reason);
+bool safety_request_autoland(void);
 
 /**
  * @brief High-rate dynamic crash & flip-over detection (called in FastSensorThread @ 1000Hz).

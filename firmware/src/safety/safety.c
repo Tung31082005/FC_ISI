@@ -32,6 +32,10 @@ static uint32_t arm_start_ms = 0;
 static uint32_t autoland_start_ms = 0;
 static uint32_t rc_recover_start_ms = 0;
 static volatile bool failsafe_autoland_flag = false;
+static bool gcs_autoland = false;
+static bool gcs_autoland_baseline_valid = false;
+static float gcs_autoland_init_thr = 0.0f;
+static rc_switch_state_t gcs_autoland_init_mode = RC_SWITCH_LOW;
 static mutex_t safety_mutex;
 static volatile bool pending_io_arm = false;
 static volatile bool pending_io_disarm = false;
@@ -126,6 +130,8 @@ static void safety_disarm_internal(void) {
   safety_status.is_armed = false;
   safety_status.failsafe_autoland = false;
   failsafe_autoland_flag = false;
+  gcs_autoland = false;
+  gcs_autoland_baseline_valid = false;
   autoland_start_ms = 0;
   rc_recover_start_ms = 0;
 
@@ -155,6 +161,8 @@ void safety_init(void) {
   safety_status.is_armed = false;
   safety_status.failsafe_autoland = false;
   failsafe_autoland_flag = false;
+  gcs_autoland = false;
+  gcs_autoland_baseline_valid = false;
   autoland_start_ms = 0;
   rc_recover_start_ms = 0;
   safety_status.safety_switch_off = false;
@@ -268,6 +276,8 @@ void safety_update(void) {
 
     if (rc_lost) {
       rc_recover_start_ms = 0;
+      gcs_autoland = false;
+      gcs_autoland_baseline_valid = false;
       if (!safety_status.failsafe_autoland) {
         if (flight_controller_is_landed()) {
           safety_disarm_internal();
@@ -305,7 +315,31 @@ void safety_update(void) {
         chMtxUnlock(&safety_mutex);
         if (do_disarm) px4io_disarm();
         return;
-      } else if (!rc_lost && rc.active && rc.status == RC_STATUS_OK) {
+      } else if (gcs_autoland && !rc_lost && rc.active && rc.status == RC_STATUS_OK) {
+        if (!gcs_autoland_baseline_valid) {
+          gcs_autoland_init_thr = rc.throttle;
+          gcs_autoland_init_mode = rc.mode_switch;
+          gcs_autoland_baseline_valid = true;
+        } else {
+          bool stick_moved = (fabsf(rc.roll) > 0.15f) ||
+                             (fabsf(rc.pitch) > 0.15f) ||
+                             (fabsf(rc.yaw) > 0.20f) ||
+                             (fabsf(rc.throttle - gcs_autoland_init_thr) > 0.15f) ||
+                             (rc.throttle > 0.55f && gcs_autoland_init_thr <= 0.50f) ||
+                             (rc.mode_switch != gcs_autoland_init_mode);
+          if (stick_moved) {
+            safety_status.failsafe_autoland = false;
+            failsafe_autoland_flag = false;
+            gcs_autoland = false;
+            gcs_autoland_baseline_valid = false;
+            autoland_start_ms = 0;
+            rc_recover_start_ms = 0;
+            safety_status.state = SAFETY_STATE_ARMED;
+            rgbled_set_status(RGBLED_STATUS_ARMED);
+            logger_log_event("GCS_AUTOLAND_RC_OVERRIDE");
+          }
+        }
+      } else if (!gcs_autoland && !rc_lost && rc.active && rc.status == RC_STATUS_OK) {
         if (rc_recover_start_ms == 0U) {
           rc_recover_start_ms = now_ms;
         } else if ((now_ms - rc_recover_start_ms) >= RC_RECOVER_HYST_MS) {
@@ -498,6 +532,30 @@ const char *safety_get_state_name(safety_state_t state) {
 
 bool safety_is_failsafe_landing(void) {
   return failsafe_autoland_flag;
+}
+
+bool safety_request_autoland(void) {
+  chMtxLock(&safety_mutex);
+  if (!safety_status.is_armed) {
+    chMtxUnlock(&safety_mutex);
+    return false;
+  }
+
+  uint32_t now_ms = (uint32_t)(hrt_micros() / 1000ULL);
+  gcs_autoland = true;
+  if (!safety_status.failsafe_autoland) {
+    gcs_autoland_baseline_valid = false;
+    safety_status.failsafe_autoland = true;
+    failsafe_autoland_flag = true;
+    autoland_start_ms = now_ms;
+    rc_recover_start_ms = 0;
+    safety_status.state = SAFETY_STATE_FAILSAFE_LAND;
+    rgbled_set_status(RGBLED_STATUS_FAILSAFE);
+    buzzer_play_tune(BUZZER_TUNE_ERROR);
+    logger_log_event("GCS_REQUESTED_AUTOLAND");
+  }
+  chMtxUnlock(&safety_mutex);
+  return true;
 }
 
 const char *safety_get_prearm_error_name(safety_prearm_error_t err) {

@@ -47,6 +47,7 @@ extern "C" {
 #define MAV_STATE_ACTIVE                4U
 #define MAV_STATE_CRITICAL              5U
 #define MAV_PARAM_TYPE_REAL32           9U
+#define MAV_CMD_NAV_LAND                21U
 #define MAV_CMD_PREFLIGHT_STORAGE       245U
 #define MAV_CMD_COMPONENT_ARM_DISARM    400U
 #define MAV_RESULT_ACCEPTED             0U

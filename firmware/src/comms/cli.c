@@ -26,6 +26,7 @@
 #include "flight_controller.h"
 #include "i2c_bus.h"
 #include "ist8310.h"
+#include "lsm303d.h"
 #include "hmc5883l.h"
 #include "fast_math.h"
 #include "quaternion.h"
@@ -410,6 +411,7 @@ void cli_apply_param(int id) {
     float mz_off = param_get(PARAM_CAL_MAG0_ZOFF);
     hmc5883l_set_offsets(mx_off, my_off, mz_off);
     ist8310_set_offsets(mx_off, my_off, mz_off);
+    lsm303d_set_offsets(mx_off, my_off, mz_off);
   } else if ((id >= PARAM_MC_ROLLRATE_P && id <= PARAM_MC_MAX_ANGLE_DEG) ||
              (id >= PARAM_FLT_MODE1 && id <= PARAM_FLT_MODE3) ||
              (id >= PARAM_MPC_THR_HOVER && id <= PARAM_SENS_BOARD_Y_OFF)) {
@@ -1327,6 +1329,13 @@ static void cmd_mag_info(BaseSequentialStream *chp) {
     ist8310_read(&ist);
   }
 
+  lsm303d_data_t lsm;
+  memset(&lsm, 0, sizeof(lsm));
+  bool lsm_online = lsm303d_is_online();
+  if (lsm_online) {
+    lsm303d_read(&lsm);
+  }
+
   float prio = param_get(PARAM_CAL_MAG_PRIO);
   float rot  = param_get(PARAM_CAL_MAG_ROT);
   bool m0_en = (param_get(PARAM_CAL_MAG0_EN) >= 0.5f);
@@ -1334,24 +1343,34 @@ static void cmd_mag_info(BaseSequentialStream *chp) {
 
   chprintf(chp, "\r\n---------------- Pixhawk 2.4.8 Dual Magnetometer Status ----------------\r\n");
   chprintf(chp, "  CONFIG [QGC]    : CAL_MAG_PRIO=%.0f (%s), ROT=%.0f, MAG0_EN=%d, MAG1_EN=%d\r\n",
-           prio, (prio == 1.0f) ? "Force Ext HMC5883L" : (prio == 2.0f) ? "Force Int IST8310" : "Auto Fallback",
+           prio, (prio == 1.0f) ? "Force Ext HMC5883L" : (prio == 2.0f) ? "Force Int IST/LSM" : "Auto Fallback",
            rot, m0_en ? 1 : 0, m1_en ? 1 : 0);
 
+  bool ist_ready = (m1_en && int_online && ist.healthy);
+  bool lsm_ready = (m1_en && lsm_online && lsm.healthy);
   bool active_is_ext = false;
-  bool active_is_int = false;
+  bool active_is_ist = false;
+  bool active_is_lsm = false;
   if (prio == 1.0f) {
     if (m0_en && ext_online && hmc.healthy) active_is_ext = true;
+    else if (ist_ready) active_is_ist = true;
+    else if (lsm_ready) active_is_lsm = true;
   } else if (prio == 2.0f) {
-    if (m1_en && int_online && ist.healthy) active_is_int = true;
+    if (ist_ready) active_is_ist = true;
+    else if (lsm_ready) active_is_lsm = true;
+    else if (m0_en && ext_online && hmc.healthy) active_is_ext = true;
   } else {
     if (m0_en && ext_online && hmc.healthy) active_is_ext = true;
-    else if (m1_en && int_online && ist.healthy) active_is_int = true;
+    else if (ist_ready) active_is_ist = true;
+    else if (lsm_ready) active_is_lsm = true;
   }
 
   if (active_is_ext) {
     chprintf(chp, "  ACTIVE COMPASS  : [1] EXTERNAL HMC5883L (GPS Mast @ I2C1) - SELECTED BY PARAM\r\n");
-  } else if (active_is_int) {
+  } else if (active_is_ist) {
     chprintf(chp, "  ACTIVE COMPASS  : [2] INTERNAL IST8310 (Onboard @ I2C2) - SELECTED BY PARAM\r\n");
+  } else if (active_is_lsm) {
+    chprintf(chp, "  ACTIVE COMPASS  : [3] INTERNAL LSM303D (Onboard @ SPI1) - SELECTED BY PARAM\r\n");
   } else {
     chprintf(chp, "  ACTIVE COMPASS  : NONE (Selected magnetometer disabled or offline)\r\n");
   }
@@ -1386,6 +1405,20 @@ static void cmd_mag_info(BaseSequentialStream *chp) {
     chprintf(chp, "      Heading (Yaw): %5.1f deg (%s)\r\n",
              heading_deg, cli_get_heading_dir(heading_deg));
     chprintf(chp, "      Samples      : %lu\r\n", (unsigned long)ist8310_get_sample_count());
+  }
+
+  chprintf(chp, "\r\n  [3] Internal LSM303D (SPI1 - PC15):\r\n");
+  chprintf(chp, "      Status       : %s\r\n", lsm_online ? "ONLINE (Standby/Backup)" : "OFFLINE");
+  chprintf(chp, "      Device ID    : 0x%02X\r\n", (unsigned int)lsm303d_get_device_id());
+  if (lsm_online && lsm.healthy) {
+    float heading_rad = atan2f(-lsm.mag_gauss[1], lsm.mag_gauss[0]);
+    float heading_deg = heading_rad * (180.0f / 3.1415926535f);
+    if (heading_deg < 0.0f) heading_deg += 360.0f;
+    chprintf(chp, "      Field Gauss  : X=%+6.3f, Y=%+6.3f, Z=%+6.3f Gauss (Norm: %5.3f G)\r\n",
+             lsm.mag_gauss[0], lsm.mag_gauss[1], lsm.mag_gauss[2], lsm.field_norm);
+    chprintf(chp, "      Heading (Yaw): %5.1f deg (%s)\r\n",
+             heading_deg, cli_get_heading_dir(heading_deg));
+    chprintf(chp, "      Samples      : %lu\r\n", (unsigned long)lsm303d_get_sample_count());
   }
   chprintf(chp, "------------------------------------------------------------------------\r\n\r\n");
 }
