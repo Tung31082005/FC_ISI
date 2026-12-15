@@ -23,6 +23,7 @@
 #include "hrt.h"
 #include "px4io.h"
 #include "pwm_aux.h"
+#include "ws2812b.h"
 #include "telemetry.h"
 #include "mavlink_service.h"
 #include "crsf.h"
@@ -157,18 +158,53 @@ int main(void) {
   }
 
   /*
+   * Probe and initialize Ramtron/Cypress FM25V02A FRAM on SPI2,
+   * Parameter Manager, AUX PWM, and WS2812B strip early so BOOTING & CALIBRATING
+   * LED effects are visible right from power-on.
+   */
+  bool fram_status = fram_init();
+  bool param_status = false;
+  if (fram_status) {
+    param_status = param_mgr_init();
+  }
+  pwm_aux_init();
+  ws2812b_init();
+  chThdSleepMilliseconds(600); /* Allow BOOTING Comet Spin to be clearly visible */
+
+  /*
    * Probe and initialize MPU-6000 IMU on SPI1 (PC2 CS).
    * If online, perform automatic Gyro zero-rate bias calibration,
    * then launch dedicated FastSensorThread running at 1000 Hz (HIGHPRIO).
    */
   msg_t mpu_status = mpu6000_init();
   if (mpu_status == MSG_OK) {
-    rgbled_set_status(RGBLED_STATUS_CALIBRATING); /* Fast Yellow Blinking during calibration */
+    rgbled_set_status(RGBLED_STATUS_CALIBRATING); /* Fast Yellow Blinking / Double Scanner during calibration */
     for (int attempt = 0; attempt < 2; attempt++) {
       if (mpu6000_calibrate_gyro(500) == MSG_OK) {
         break;
       }
       chThdSleepMilliseconds(200);
+    }
+    if (param_status) {
+      const float acc_bias[3] = {
+        param_get(PARAM_CAL_ACC0_XOFF),
+        param_get(PARAM_CAL_ACC0_YOFF),
+        param_get(PARAM_CAL_ACC0_ZOFF)
+      };
+      const float acc_scale[3] = {
+        param_get(PARAM_CAL_ACC0_XSCALE),
+        param_get(PARAM_CAL_ACC0_YSCALE),
+        param_get(PARAM_CAL_ACC0_ZSCALE)
+      };
+      mpu6000_set_accel_calib(acc_bias, acc_scale);
+      if (!mpu6000_is_gyro_calibrated()) {
+        const float gyro_bias_fram[3] = {
+          param_get(PARAM_CAL_GYRO0_XOFF),
+          param_get(PARAM_CAL_GYRO0_YOFF),
+          param_get(PARAM_CAL_GYRO0_ZOFF)
+        };
+        mpu6000_set_gyro_calib(gyro_bias_fram);
+      }
     }
     mpu6000_start_thread();                       /* Start dedicated 1000 Hz thread! */
     rgbled_set_status(RGBLED_STATUS_DISARMED);    /* Transition to smooth Breathing Cyan */
@@ -234,35 +270,7 @@ int main(void) {
     sdcard_test_write();
   }
 
-  /*
-   * Probe and initialize Ramtron/Cypress FM25V02A FRAM on SPI2.
-   * Then initialize Non-volatile Parameter & Calibration Storage Subsystem (CRC32).
-   */
-  bool fram_status = fram_init();
-  bool param_status = false;
-  if (fram_status) {
-    param_status = param_mgr_init();
-  }
   if (param_status) {
-    const float acc_bias[3] = {
-      param_get(PARAM_CAL_ACC0_XOFF),
-      param_get(PARAM_CAL_ACC0_YOFF),
-      param_get(PARAM_CAL_ACC0_ZOFF)
-    };
-    const float acc_scale[3] = {
-      param_get(PARAM_CAL_ACC0_XSCALE),
-      param_get(PARAM_CAL_ACC0_YSCALE),
-      param_get(PARAM_CAL_ACC0_ZSCALE)
-    };
-    mpu6000_set_accel_calib(acc_bias, acc_scale);
-    if (!mpu6000_is_gyro_calibrated()) {
-      const float gyro_bias_fram[3] = {
-        param_get(PARAM_CAL_GYRO0_XOFF),
-        param_get(PARAM_CAL_GYRO0_YOFF),
-        param_get(PARAM_CAL_GYRO0_ZOFF)
-      };
-      mpu6000_set_gyro_calib(gyro_bias_fram);
-    }
     float mx_off = param_get(PARAM_CAL_MAG0_XOFF);
     float my_off = param_get(PARAM_CAL_MAG0_YOFF);
     float mz_off = param_get(PARAM_CAL_MAG0_ZOFF);
@@ -284,12 +292,6 @@ int main(void) {
       logger_log_event("SYSTEM_BOOT_COMPLETE");
     }
   }
-
-  /*
-   * Initialize Direct Hardware PWM Driver on AUX OUT 1-6 (TIM1 & TIM4).
-   * Starts with all channels disarmed at 900 us.
-   */
-  pwm_aux_init();
 
   /*
    * Initialize Master Closed-Loop Flight Controller (Layer 4 Pipeline).

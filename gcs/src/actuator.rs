@@ -36,6 +36,7 @@ pub enum PinFunction {
     RcPass8,
     CameraTrigger,
     LandingGear,
+    Ws2812Led,
 }
 
 impl PinFunction {
@@ -64,6 +65,7 @@ impl PinFunction {
             Self::RcPass8 => "RC Pass-through CH8",
             Self::CameraTrigger => "Camera Shutter / Trigger",
             Self::LandingGear => "Landing Gear Retract",
+            Self::Ws2812Led => "WS2812B LED Strip (16 LEDs)",
         }
     }
 
@@ -92,6 +94,7 @@ impl PinFunction {
             Self::RcPass8 => "RC CH8",
             Self::CameraTrigger => "CAM TRIG",
             Self::LandingGear => "GEAR",
+            Self::Ws2812Led => "WS2812B LED",
         }
     }
 
@@ -148,6 +151,7 @@ impl PinFunction {
             Self::RcPass8 => 20,
             Self::CameraTrigger => 21,
             Self::LandingGear => 22,
+            Self::Ws2812Led => 23,
         }
     }
 
@@ -175,6 +179,7 @@ impl PinFunction {
             20 => Self::RcPass8,
             21 => Self::CameraTrigger,
             22 => Self::LandingGear,
+            23 => Self::Ws2812Led,
             _ => Self::Disabled,
         }
     }
@@ -199,6 +204,7 @@ impl PinFunction {
         PinFunction::RcPass6,
         PinFunction::CameraTrigger,
         PinFunction::LandingGear,
+        PinFunction::Ws2812Led,
     ];
 }
 
@@ -499,5 +505,21 @@ mod tests {
 
         assert!(cfg.parse_cli_line("[ACT_SYNC_DONE]"));
         assert!(!cfg.has_unsaved_changes);
+    }
+
+    #[test]
+    fn test_ws2812_aux_pin_roundtrip() {
+        let mut cfg = ActuatorConfig::new();
+        assert_eq!(PinFunction::Ws2812Led.to_u8(), 23);
+        assert_eq!(PinFunction::from_u8(23), PinFunction::Ws2812Led);
+        assert_eq!(PinFunction::Ws2812Led.name(), "WS2812B LED Strip (16 LEDs)");
+
+        assert!(cfg.parse_cli_line("[ACT_PIN] A 4 23 1000 2000 900 0"));
+        assert_eq!(cfg.aux_pins[4].function, PinFunction::Ws2812Led);
+        assert_eq!(cfg.aux_pins[4].function.to_u8(), 23);
+        assert_eq!(cfg.aux_pins[4].min_us, 1000);
+        assert_eq!(cfg.aux_pins[4].max_us, 2000);
+        assert_eq!(cfg.aux_pins[4].disarmed_us, 900);
+        assert!(!cfg.aux_pins[4].reversed);
     }
 }

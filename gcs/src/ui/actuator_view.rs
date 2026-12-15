@@ -1394,6 +1394,30 @@ fn render_pin_matrix(ui: &mut Ui, config: &mut ActuatorConfig, tx_cmd: &Sender<S
 
     ui.add_space(4.0_f32);
     render_pin_table(ui, config, 8, 6, false, tx_cmd);
+
+    if config.aux_pins.iter().any(|p| p.function == PinFunction::Ws2812Led) {
+        ui.add_space(6.0_f32);
+        egui::Frame::none()
+            .fill(Color32::from_rgb(0x1E, 0x1B, 0x3A))
+            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x8B, 0x5C, 0xF6)))
+            .rounding(4.0_f32)
+            .inner_margin(egui::Margin::symmetric(8.0_f32, 5.0_f32))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("WS2812B 16-LED (800kHz, external 5V BEC)")
+                            .strong()
+                            .size(10.0_f32)
+                            .color(Color32::from_rgb(0xC4, 0xB5, 0xFD)),
+                    );
+                    ui.label(
+                        egui::RichText::new("• Power the LED strip from an external 5V BEC (common GND with Pixhawk); AUX rail only provides 800kHz data.")
+                            .size(9.5_f32)
+                            .color(Color32::from_rgb(0x94, 0xA3, 0xB8)),
+                    );
+                });
+            });
+    }
 }
 
 fn render_pin_section_header(ui: &mut Ui, title: &str, subtitle: &str, accent_color: Color32) {
@@ -1559,6 +1583,8 @@ fn render_pin_table(
                                 .size(10.0_f32)
                                 .color(if current_fn.is_motor() {
                                     Color32::from_rgb(0x38, 0xBD, 0xF8)
+                                } else if current_fn == PinFunction::Ws2812Led {
+                                    Color32::from_rgb(0xC4, 0xB5, 0xFD)
                                 } else if current_fn == PinFunction::Disabled {
                                     Color32::from_rgb(0x64, 0x74, 0x8B)
                                 } else {
@@ -1568,6 +1594,10 @@ fn render_pin_table(
                         .width(128.0_f32)
                         .show_ui(ui, |ui| {
                             for func in PinFunction::ALL {
+                                // PX4IO MAIN 1..8 cannot output 800kHz WS2812B; restrict to AUX 1..6.
+                                if is_main && *func == PinFunction::Ws2812Led {
+                                    continue;
+                                }
                                 if ui.selectable_value(&mut pin.function, *func, func.name()).clicked() {
                                     config.has_unsaved_changes = true;
                                 }
@@ -1621,38 +1651,51 @@ fn render_pin_table(
                     if rev_chk.changed() { config.has_unsaved_changes = true; }
                 });
 
-                // 7. LIVE PWM OUTPUT BAR GRAPH
-                let cur_pwm = pin.current_pwm;
-                let min_u = pin.min_us.min(pin.disarmed_us);
-                let max_u = pin.max_us.max(2000);
-                let pwm_ratio = if max_u > min_u {
-                    ((cur_pwm.saturating_sub(min_u)) as f32 / (max_u - min_u) as f32).clamp(0.0_f32, 1.0_f32)
+                // 7. LIVE PWM OUTPUT BAR GRAPH (or WS2812B 800kHz status badge)
+                if pin.function == PinFunction::Ws2812Led {
+                    let (badge_rect, _) = ui.allocate_exact_size(vec2(124.0_f32, 14.0_f32), egui::Sense::hover());
+                    ui.painter().rect_filled(badge_rect, 2.0_f32, Color32::from_rgb(0x2E, 0x10, 0x65));
+                    ui.painter().rect_stroke(badge_rect, 2.0_f32, Stroke::new(1.0_f32, Color32::from_rgb(0x8B, 0x5C, 0xF6)));
+                    ui.painter().text(
+                        badge_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "800kHz • Ext 5V BEC",
+                        FontId::monospace(8.5_f32),
+                        Color32::from_rgb(0xE9, 0xD5, 0xFF),
+                    );
                 } else {
-                    0.0_f32
-                };
-
-                let (bar_rect, _) = ui.allocate_exact_size(vec2(100.0_f32, 14.0_f32), egui::Sense::hover());
-                ui.painter().rect_filled(bar_rect, 2.0_f32, Color32::from_rgb(0x13, 0x1C, 0x2E));
-                ui.painter().rect_stroke(bar_rect, 2.0_f32, Stroke::new(1.0_f32, Color32::from_rgb(0x1E, 0x29, 0x3B)));
-
-                if pwm_ratio > 0.02_f32 {
-                    let fill_w = bar_rect.width() * pwm_ratio;
-                    let fill_rect = Rect::from_min_size(bar_rect.min, vec2(fill_w, bar_rect.height()));
-                    let bar_color = if cur_pwm > 1050 {
-                        Color32::from_rgb(0x02, 0x84, 0xC7)
+                    let cur_pwm = pin.current_pwm;
+                    let min_u = pin.min_us.min(pin.disarmed_us);
+                    let max_u = pin.max_us.max(2000);
+                    let pwm_ratio = if max_u > min_u {
+                        ((cur_pwm.saturating_sub(min_u)) as f32 / (max_u - min_u) as f32).clamp(0.0_f32, 1.0_f32)
                     } else {
-                        Color32::from_rgb(0x33, 0x41, 0x55)
+                        0.0_f32
                     };
-                    ui.painter().rect_filled(fill_rect, 2.0_f32, bar_color);
-                }
 
-                ui.painter().text(
-                    bar_rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    format!("{} µs", cur_pwm),
-                    FontId::monospace(8.5_f32),
-                    if cur_pwm > 1000 { Color32::from_rgb(0xF8, 0xFA, 0xFC) } else { Color32::from_rgb(0x64, 0x74, 0x8B) },
-                );
+                    let (bar_rect, _) = ui.allocate_exact_size(vec2(100.0_f32, 14.0_f32), egui::Sense::hover());
+                    ui.painter().rect_filled(bar_rect, 2.0_f32, Color32::from_rgb(0x13, 0x1C, 0x2E));
+                    ui.painter().rect_stroke(bar_rect, 2.0_f32, Stroke::new(1.0_f32, Color32::from_rgb(0x1E, 0x29, 0x3B)));
+
+                    if pwm_ratio > 0.02_f32 {
+                        let fill_w = bar_rect.width() * pwm_ratio;
+                        let fill_rect = Rect::from_min_size(bar_rect.min, vec2(fill_w, bar_rect.height()));
+                        let bar_color = if cur_pwm > 1050 {
+                            Color32::from_rgb(0x02, 0x84, 0xC7)
+                        } else {
+                            Color32::from_rgb(0x33, 0x41, 0x55)
+                        };
+                        ui.painter().rect_filled(fill_rect, 2.0_f32, bar_color);
+                    }
+
+                    ui.painter().text(
+                        bar_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        format!("{} µs", cur_pwm),
+                        FontId::monospace(8.5_f32),
+                        if cur_pwm > 1000 { Color32::from_rgb(0xF8, 0xFA, 0xFC) } else { Color32::from_rgb(0x64, 0x74, 0x8B) },
+                    );
+                }
             });
         });
 

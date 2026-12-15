@@ -51,11 +51,13 @@ typedef struct __attribute__((packed)) {
   uint32_t  crc32;                  /* CRC32 of above fields */
 } param_calib_t;
 
+#define ACT_FUNC_WS2812_LED         23U
+
 typedef struct __attribute__((packed)) {
   uint16_t  min_us;     /* Min active PWM pulse (us) - 2-byte aligned */
   uint16_t  max_us;     /* Max active PWM pulse (us) - 2-byte aligned */
   uint16_t  disarm_us;  /* Disarmed PWM pulse (us) - 2-byte aligned */
-  uint8_t   func;       /* PinFunction ID (0=Disabled, 1..8=Motor1..8, 9..12=Servo1..4, 13..20=RcPass1..8, 21=Cam, 22=Gear) */
+  uint8_t   func;       /* PinFunction ID (0=Disabled, 1..8=Motor1..8, 9..12=Servo1..4, 13..20=RcPass1..8, 21=Cam, 22=Gear, 23=WS2812_LED) */
   uint8_t   reversed;   /* 1 if reversed, 0 otherwise */
 } param_pin_cfg_t;
 

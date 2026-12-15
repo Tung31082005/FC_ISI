@@ -55,9 +55,11 @@ static const PWMConfig pwm4_cfg = {
 };
 
 static uint16_t current_pulses[PWM_AUX_CHANNELS];
+static bool gpio_override[PWM_AUX_CHANNELS];
 
 void pwm_aux_init(void) {
   memset(current_pulses, 0, sizeof(current_pulses));
+  memset(gpio_override, 0, sizeof(gpio_override));
 
   /* Start PWM drivers */
   pwmStart(&PWMD1, &pwm1_cfg);
@@ -69,6 +71,10 @@ void pwm_aux_init(void) {
 
 void pwm_aux_set_pulse(uint8_t channel, uint16_t pulse_us) {
   if (channel == 0 || channel > PWM_AUX_CHANNELS) {
+    return;
+  }
+
+  if (gpio_override[channel - 1]) {
     return;
   }
 
@@ -117,6 +123,39 @@ void pwm_aux_set_throttle(uint8_t channel, float throttle_0_to_1) {
 void pwm_aux_disarm_all(void) {
   for (uint8_t ch = 1; ch <= PWM_AUX_CHANNELS; ch++) {
     pwm_aux_set_pulse(ch, PWM_AUX_DISARMED_US);
+  }
+}
+
+void pwm_aux_set_gpio_override(uint8_t channel, bool enable) {
+  if (channel == 0 || channel > PWM_AUX_CHANNELS) {
+    return;
+  }
+  if (gpio_override[channel - 1] == enable) {
+    return;
+  }
+  gpio_override[channel - 1] = enable;
+
+  if (enable) {
+    switch (channel) {
+      case 1: pwmDisableChannel(&PWMD1, 3); palSetLineMode(LINE_AUX_OUT1, PAL_MODE_OUTPUT_PUSHPULL | PAL_STM32_OSPEED_HIGHEST); palClearLine(LINE_AUX_OUT1); break;
+      case 2: pwmDisableChannel(&PWMD1, 2); palSetLineMode(LINE_AUX_OUT2, PAL_MODE_OUTPUT_PUSHPULL | PAL_STM32_OSPEED_HIGHEST); palClearLine(LINE_AUX_OUT2); break;
+      case 3: pwmDisableChannel(&PWMD1, 1); palSetLineMode(LINE_AUX_OUT3, PAL_MODE_OUTPUT_PUSHPULL | PAL_STM32_OSPEED_HIGHEST); palClearLine(LINE_AUX_OUT3); break;
+      case 4: pwmDisableChannel(&PWMD1, 0); palSetLineMode(LINE_AUX_OUT4, PAL_MODE_OUTPUT_PUSHPULL | PAL_STM32_OSPEED_HIGHEST); palClearLine(LINE_AUX_OUT4); break;
+      case 5: pwmDisableChannel(&PWMD4, 1); palSetLineMode(LINE_AUX_OUT5, PAL_MODE_OUTPUT_PUSHPULL | PAL_STM32_OSPEED_HIGHEST); palClearLine(LINE_AUX_OUT5); break;
+      case 6: pwmDisableChannel(&PWMD4, 2); palSetLineMode(LINE_AUX_OUT6, PAL_MODE_OUTPUT_PUSHPULL | PAL_STM32_OSPEED_HIGHEST); palClearLine(LINE_AUX_OUT6); break;
+      default: break;
+    }
+  } else {
+    switch (channel) {
+      case 1: palSetLineMode(LINE_AUX_OUT1, PAL_MODE_ALTERNATE(1) | PAL_STM32_OSPEED_HIGHEST); break;
+      case 2: palSetLineMode(LINE_AUX_OUT2, PAL_MODE_ALTERNATE(1) | PAL_STM32_OSPEED_HIGHEST); break;
+      case 3: palSetLineMode(LINE_AUX_OUT3, PAL_MODE_ALTERNATE(1) | PAL_STM32_OSPEED_HIGHEST); break;
+      case 4: palSetLineMode(LINE_AUX_OUT4, PAL_MODE_ALTERNATE(1) | PAL_STM32_OSPEED_HIGHEST); break;
+      case 5: palSetLineMode(LINE_AUX_OUT5, PAL_MODE_ALTERNATE(2) | PAL_STM32_OSPEED_HIGHEST); break;
+      case 6: palSetLineMode(LINE_AUX_OUT6, PAL_MODE_ALTERNATE(2) | PAL_STM32_OSPEED_HIGHEST); break;
+      default: break;
+    }
+    pwm_aux_set_pulse(channel, PWM_AUX_DISARMED_US);
   }
 }
 

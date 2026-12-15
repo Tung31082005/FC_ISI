@@ -11,6 +11,7 @@
 #include "usbcfg.h"
 #include "px4io.h"
 #include "pwm_aux.h"
+#include "ws2812b.h"
 #include "telemetry.h"
 #include "rc_input.h"
 #include "battery.h"
@@ -546,21 +547,44 @@ static void cmd_act_pin(BaseSequentialStream *chp, const char *arg) {
     while (*arg != '\0' && *arg != ' ' && *arg != '\t') arg++;
   }
   int idx = vals[0];
+  bool is_aux = (bank == 'A' || bank == 'a');
+  if (!is_aux && vals[1] == (int)ACT_FUNC_WS2812_LED) {
+    chprintf(chp, "[ERROR] WS2812B LED Strip (func=23) is only supported on AUX 1..6\r\n");
+    return;
+  }
+
   param_actuator_t *act = param_get_actuator();
   param_pin_cfg_t *pin = NULL;
-  if ((bank == 'M' || bank == 'm') && idx >= 0 && idx < 8) {
+  if (!is_aux && idx >= 0 && idx < 8) {
     pin = &act->main_pins[idx];
-  } else if ((bank == 'A' || bank == 'a') && idx >= 0 && idx < 6) {
+  } else if (is_aux && idx >= 0 && idx < 6) {
     pin = &act->aux_pins[idx];
   }
   if (pin != NULL) {
-    pin->func      = (uint8_t)((vals[1] >= 0 && vals[1] <= 22) ? vals[1] : 0);
+    int max_func = is_aux ? (int)ACT_FUNC_WS2812_LED : 22;
+    pin->func      = (uint8_t)((vals[1] >= 0 && vals[1] <= max_func) ? vals[1] : 0);
     pin->min_us    = (uint16_t)((vals[2] >= 800 && vals[2] <= 2200) ? vals[2] : 1000);
     pin->max_us    = (uint16_t)((vals[3] >= 800 && vals[3] <= 2200) ? vals[3] : 2000);
     pin->disarm_us = (uint16_t)((vals[4] >= 800 && vals[4] <= 2200) ? vals[4] : 900);
     pin->reversed  = (uint8_t)(vals[5] ? 1 : 0);
+    if (is_aux) {
+      ws2812b_apply_actuator_config();
+    }
     chprintf(chp, "[ACT_OK] %c%d func=%u\r\n", bank, idx, (unsigned)pin->func);
   }
+}
+
+static void cmd_ws2812_test(BaseSequentialStream *chp, const char *arg) {
+  int mode = 0;
+  if (arg != NULL && *arg != '\0') {
+    mode = parse_int(arg);
+  }
+  if (mode < 0 || mode > 3) {
+    chprintf(chp, "[ERROR] Usage: ws2812_test <0=FlightStatus|1=Rainbow|2=ColorStep|3=Off>\r\n");
+    return;
+  }
+  ws2812b_set_mode((ws2812_mode_t)mode);
+  chprintf(chp, "[WS2812] Mode=%d, ActiveAUX=%d\r\n", mode, (int)ws2812b_get_active_aux_channel());
 }
 
 static void cmd_act_save(BaseSequentialStream *chp) {
@@ -2444,6 +2468,8 @@ static void execute_command(char *cmd) {
     cmd_act_pin(chp, arg);
   } else if (strcasecmp(cmd, "act_save") == 0) {
     cmd_act_save(chp);
+  } else if (strcasecmp(cmd, "ws2812_test") == 0) {
+    cmd_ws2812_test(chp, arg);
   } else if (strcasecmp(cmd, "io_info") == 0 || strcasecmp(cmd, "io") == 0) {
     cmd_io_info(chp);
   } else if (strcasecmp(cmd, "safety_on") == 0) {

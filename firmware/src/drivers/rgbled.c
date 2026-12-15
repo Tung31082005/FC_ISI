@@ -7,6 +7,7 @@
  */
 
 #include "rgbled.h"
+#include "ws2812b.h"
 
 /*
  * I2C2 configuration: 100kHz standard mode, 50% duty cycle
@@ -421,14 +422,21 @@ const char* rgbled_get_status_string(rgbled_status_t status) {
 /*
  * Background thread for RGB LED animation (50 Hz)
  */
-static THD_WORKING_AREA(waRgbLed, 512);
+static THD_WORKING_AREA(waRgbLed, 1024);
 static THD_FUNCTION(RgbLedThread, arg) {
   (void)arg;
   chRegSetThreadName("rgbled_anim");
 
+  uint8_t ws2812_div = 0U;
   while (true) {
     rgbled_update();
-    chThdSleepMilliseconds(20); /* 50 Hz refresh */
+    if (++ws2812_div >= 2U) {
+      ws2812_div = 0U;
+      if (ws2812b_is_initialized()) {
+        ws2812b_update_20hz();
+      }
+    }
+    chThdSleepMilliseconds(20); /* 50 Hz refresh (25 Hz WS2812B) */
   }
 }
 

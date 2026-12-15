@@ -652,10 +652,46 @@ fn render_compass_wizard(
             let rect = resp.rect;
             painter.rect_filled(rect, 6.0_f32, Color32::from_rgb(0x08, 0x0B, 0x11));
             painter.rect_stroke(rect, 6.0_f32, Stroke::new(1.0_f32, Color32::from_rgb(0x1E, 0x29, 0x3B)));
+            let painter = painter.with_clip_rect(rect);
 
             let center = rect.center();
-            let scale_px = 190.0_f32;
-            let r_sphere = calib.mag_result.map(|(_, _, _, r, _)| r.clamp(0.25, 0.75)).unwrap_or(0.50_f32);
+            let (ox, oy, oz) = if let Some((x0, y0, z0, _, _)) = calib.mag_result {
+                (x0, y0, z0)
+            } else if calib.mag_samples.len() >= 2 {
+                let (mut min_x, mut max_x) = (f32::MAX, f32::MIN);
+                let (mut min_y, mut max_y) = (f32::MAX, f32::MIN);
+                let (mut min_z, mut max_z) = (f32::MAX, f32::MIN);
+                for s in &calib.mag_samples {
+                    min_x = min_x.min(s[0]); max_x = max_x.max(s[0]);
+                    min_y = min_y.min(s[1]); max_y = max_y.max(s[1]);
+                    min_z = min_z.min(s[2]); max_z = max_z.max(s[2]);
+                }
+                (0.5_f32 * (min_x + max_x), 0.5_f32 * (min_y + max_y), 0.5_f32 * (min_z + max_z))
+            } else {
+                (state.mag_gauss[0], state.mag_gauss[1], state.mag_gauss[2])
+            };
+
+            let mut max_r = 0.50_f32;
+            for s in &calib.mag_samples {
+                let dx = s[0] - ox;
+                let dy = s[1] - oy;
+                let dz = s[2] - oz;
+                let r = (dx * dx + dy * dy + dz * dz).sqrt();
+                if r > max_r {
+                    max_r = r;
+                }
+            }
+            let cur_dx = state.mag_gauss[0] - ox;
+            let cur_dy = state.mag_gauss[1] - oy;
+            let cur_dz = state.mag_gauss[2] - oz;
+            let cur_r = (cur_dx * cur_dx + cur_dy * cur_dy + cur_dz * cur_dz).sqrt();
+            if cur_r > max_r {
+                max_r = cur_r;
+            }
+
+            let r_sphere = calib.mag_result.map(|(_, _, _, r, _)| r.clamp(0.25, 0.95)).unwrap_or(0.50_f32);
+            let max_px = (rect.height().min(rect.width()) * 0.5_f32 - 28.0_f32).max(60.0_f32);
+            let scale_px = (max_px / max_r.max(r_sphere)).min(190.0_f32);
 
             let rot = (ui.input(|i| i.time) * 0.4) as f32;
             let (cos_r, sin_r) = (rot.cos(), rot.sin());
@@ -702,12 +738,6 @@ fn render_compass_wizard(
                 [pos2(center.x, center.y - 110.0), pos2(center.x, center.y + 110.0)],
                 Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0x33, 0x41, 0x55, 100)),
             );
-
-            let (ox, oy, oz) = if let Some((x0, y0, z0, _, _)) = calib.mag_result {
-                (x0, y0, z0)
-            } else {
-                (0.0, 0.0, 0.0)
-            };
 
             // Depth-shaded 3D sample point cloud (back points dim/small, front points bright/larger)
             for s in &calib.mag_samples {
