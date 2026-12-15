@@ -147,15 +147,13 @@ def _stride(seq, n_max):
     return seq[:: max(1, -(-len(seq) // n_max))]
 
 
-def build_figure(rx, max_map_draw=4000, max_win_draw=3000, max_traj_draw=3000, animated=False):
+def build_figure(rx, max_map_draw=4000, max_win_draw=3000, max_traj_draw=3000, animated=False,
+                 show_image=True):
     """Creates the viewer figure; returns (fig, draw).
 
     draw(update_3d=True) refreshes it from rx and returns the fast-changing artists (image,
     text); with animated=True those are left out of normal canvas draws so run_gui can blit
-    them over a cached background without re-rendering the 3D view. The artists are created once and only their
-    data is replaced; the 3D view is decimated to a few thousand points. matplotlib redraws
-    the whole figure on every canvas draw, so re-scattering ~22 000 points (old version) made
-    each refresh take hundreds of ms and the camera image looked slow."""
+    them over a cached background without re-rendering the 3D view."""
     import matplotlib.pyplot as plt
     import numpy as np
     try:
@@ -165,23 +163,29 @@ def build_figure(rx, max_map_draw=4000, max_win_draw=3000, max_traj_draw=3000, a
 
     plt.style.use("dark_background")
     fig = plt.figure("Jetson VIO link", figsize=(13, 7))
-    ax3 = fig.add_subplot(1, 2, 1, projection="3d")
-    axi = fig.add_subplot(2, 2, 2)
-    axt = fig.add_subplot(2, 2, 4)
-    axi.set_axis_off()
+    if show_image:
+        ax3 = fig.add_subplot(1, 2, 1, projection="3d")
+        axi = fig.add_subplot(2, 2, 2)
+        axt = fig.add_subplot(2, 2, 4)
+        axi.set_axis_off()
+        axi.set_title("Feature tracking image")
+    else:
+        gs = fig.add_gridspec(1, 3, width_ratios=[2.4, 0.05, 1.0])
+        ax3 = fig.add_subplot(gs[0, 0], projection="3d")
+        axi = None
+        axt = fig.add_subplot(gs[0, 2])
     axt.set_axis_off()
-    axi.set_title("Feature tracking image")
     for axis in (ax3.xaxis, ax3.yaxis, ax3.zaxis):
         axis.set_pane_color((0.06, 0.09, 0.16, 1.0))
-    ax3.set_title("Trajectory + feature-point map")
+    ax3.set_title("Trajectory + 3D Feature Map (Camera Stream Off)")
     ax3.set_xlabel("x [m]")
     ax3.set_ylabel("y [m]")
     ax3.set_zlabel("z [m]")
     empty = np.zeros(0)
-    sc_map = ax3.scatter(empty, empty, empty, s=1, c="#38bdf8", alpha=0.5, label="feature map")
-    sc_win = ax3.scatter(empty, empty, empty, s=2, c="#f59e0b", alpha=0.6, label="map snapshot")
-    (ln_traj,) = ax3.plot([], [], [], c="#22c55e", lw=1.5, label="trajectory")
-    sc_now = ax3.scatter(empty, empty, empty, s=60, c="#ef4444", label="now")
+    sc_map = ax3.scatter(empty, empty, empty, s=6, c="#38bdf8", alpha=0.85, label="feature map")
+    sc_win = ax3.scatter(empty, empty, empty, s=3, c="#f59e0b", alpha=0.65, label="map snapshot")
+    (ln_traj,) = ax3.plot([], [], [], c="#22c55e", lw=1.8, label="trajectory")
+    sc_now = ax3.scatter(empty, empty, empty, s=70, c="#ef4444", label="now")
     txt = axt.text(0.02, 0.95, "", va="top", family="monospace", fontsize=13, color="#e2e8f0",
                    transform=axt.transAxes, animated=animated)
     state = {"img_id": None, "im": None, "legend": None}
@@ -204,12 +208,15 @@ def build_figure(rx, max_map_draw=4000, max_win_draw=3000, max_traj_draw=3000, a
             sc_map.set_label("feature map %d" % len(mp))
             sc_win.set_label("map snapshot %d" % len(win))
             if pose:
+                p_now = np.array([pose.x, pose.y, pose.z])
                 sc_now._offsets3d = (np.array([pose.x]), np.array([pose.y]), np.array([pose.z]))
-                allp = traj[-5000:] + win
-                span = 1.0
-                if allp:
-                    d = np.abs(np.asarray(allp, dtype=float) - np.array([pose.x, pose.y, pose.z]))
-                    span = max(1.0, float(d.max()))
+                recent = traj[-300:] + mp[-500:]
+                span = 2.5
+                if recent:
+                    d = np.abs(np.asarray(recent, dtype=float) - p_now)
+                    near = d[d.max(axis=1) <= 8.0]
+                    if len(near):
+                        span = min(max(1.5, float(near.max()) * 1.15), 6.0)
                 ax3.set_xlim(pose.x - span, pose.x + span)
                 ax3.set_ylim(pose.y - span, pose.y + span)
                 ax3.set_zlim(pose.z - span, pose.z + span)
@@ -220,14 +227,14 @@ def build_figure(rx, max_map_draw=4000, max_win_draw=3000, max_traj_draw=3000, a
         age = time.time() - rx.last_rx if rx.last_rx else float("inf")
         if pose:
             txt.set_text("x = %+8.3f m\ny = %+8.3f m\nz = %+8.3f m\nyaw = %+6.1f deg\n\n"
-                         "poses %d   maps %d   images %d   bad %d\nlast packet %.1f s ago"
-                         % (pose.x, pose.y, pose.z, yaw_deg(pose), rx.n_pose, rx.n_map, rx.n_img,
-                            rx.n_bad, age))
+                         "poses  %d\nmaps   %d\nfeat   %d pts\nvoxel  %d pts\nbad    %d\n\nlast rx %.1f s ago"
+                         % (pose.x, pose.y, pose.z, yaw_deg(pose), rx.n_pose, rx.n_map,
+                            len(mp), len(win), rx.n_bad, age))
         else:
             txt.set_text("Waiting for Jetson VIO on UDP port %d ..." % rx.port)
         txt.set_color("#ef4444" if age > 2 else "#e2e8f0")
 
-        if img and img[0] != state["img_id"] and PILImage is not None:
+        if show_image and axi is not None and img and img[0] != state["img_id"] and PILImage is not None:
             state["img_id"] = img[0]
             try:
                 frame = PILImage.open(io.BytesIO(img[3]))
@@ -244,14 +251,14 @@ def build_figure(rx, max_map_draw=4000, max_win_draw=3000, max_traj_draw=3000, a
     return fig, draw
 
 
-def run_gui(rx, refresh_hz=10.0, map_hz=2.0):
-    """Image + text at refresh_hz (blitted over a cached background), 3D view at map_hz."""
+def run_gui(rx, refresh_hz=10.0, map_hz=2.0, show_image=False):
+    """Text at refresh_hz (blitted over a cached background), 3D view at map_hz."""
     import matplotlib.pyplot as plt
     plt.ion()
     probe = plt.figure()
     blit = bool(getattr(probe.canvas, "supports_blit", False))
     plt.close(probe)
-    fig, draw = build_figure(rx, animated=blit)
+    fig, draw = build_figure(rx, animated=blit, show_image=show_image)
     plt.show()
     canvas = fig.canvas
     period = 1.0 / refresh_hz

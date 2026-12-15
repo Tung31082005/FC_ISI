@@ -312,10 +312,12 @@ class MSCKF:
         # Đám mây điểm đặc trưng tức thời: {feature_id: np.ndarray([X, Y, Z])}
         self.point_cloud: Dict[int, np.ndarray] = {}
 
-        # Bản đồ đám mây điểm 3D tích lũy toàn cục (Global Voxel Map)
+        # Bản đồ đám mây điểm 3D tích lũy toàn cục (Global Voxel Map - vòng tròn FIFO khi đầy)
         self.voxel_size = voxel_size
         self.max_global_voxels = 35000
         self.voxel_set = set()
+        self._global_keys: List[Optional[Tuple[int, int, int]]] = [None] * self.max_global_voxels
+        self._global_write_idx = 0
         self.global_pts = np.zeros((self.max_global_voxels, 3), dtype=np.float32)
         self.global_pts_count = 0
         self.last_map_pos: np.ndarray = np.array([1e9, 1e9, 1e9])
@@ -1075,8 +1077,8 @@ class MSCKF:
         return (float(p_w[0]), float(p_w[1]), float(p_w[2]), float(np.linalg.norm(p_c)))
 
     def accumulate_dense_map(self, depth_map: np.ndarray, step: int = 20):
-        """Tích lũy đám mây điểm 3D vào Global Voxel Map."""
-        if depth_map is None or self.global_pts_count >= self.max_global_voxels:
+        """Tích lũy đám mây điểm 3D vào Global Voxel Map (ghi vòng tròn khi chạm trần để luôn giữ điểm quanh vị trí hiện tại)."""
+        if depth_map is None:
             return
 
         self.frame_accum_counter += 1
@@ -1095,16 +1097,23 @@ class MSCKF:
         for i in range(len(pts_w)):
             key = (int(v_coords[i, 0]), int(v_coords[i, 1]), int(v_coords[i, 2]))
             if key not in self.voxel_set:
-                if self.global_pts_count >= self.max_global_voxels:
-                    break
+                idx = self._global_write_idx
+                old_key = self._global_keys[idx]
+                if old_key is not None:
+                    self.voxel_set.discard(old_key)
                 self.voxel_set.add(key)
-                self.global_pts[self.global_pts_count] = pts_w[i]
-                self.global_pts_count += 1
+                self._global_keys[idx] = key
+                self.global_pts[idx] = pts_w[i]
+                self._global_write_idx = (idx + 1) % self.max_global_voxels
+                if self.global_pts_count < self.max_global_voxels:
+                    self.global_pts_count += 1
 
     def clear_map(self):
         """Xoá bản đồ 3D tích luỹ (phím 'C')."""
         self.point_cloud.clear()
         self.voxel_set.clear()
+        self._global_keys = [None] * self.max_global_voxels
+        self._global_write_idx = 0
         self.global_pts_count = 0
         self.last_map_pos = np.array([1e9, 1e9, 1e9])
         self.trajectory = [self.p_wi + self.R_wi @ self.p_ci]

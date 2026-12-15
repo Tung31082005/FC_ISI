@@ -328,13 +328,14 @@ def run_vio_pipeline(camera_id: int = 0, port: str = None, baudrate: int = 11520
             msckf.accumulate_dense_map(depth_meters, step=map_step)
             t_prof = _tick("map", t_prof)
 
-            # Vẽ các điểm đặc trưng KLT lên khung hình camera
-            for fid, (px, py) in current_pts.items():
-                cv2.circle(frame, (int(px), int(py)), 3, (0, 255, 0), -1, cv2.LINE_AA)
-                track_history = tracker.tracks.get(fid, [])
-                if len(track_history) >= 2:
-                    p_prev = track_history[-2]
-                    cv2.line(frame, (int(p_prev[0]), int(p_prev[1])), (int(px), int(py)), (0, 200, 255), 1, cv2.LINE_AA)
+            # Chỉ vẽ điểm đặc trưng KLT lên ảnh khi thật sự hiển thị cửa sổ hoặc phát web
+            if has_display or web_streamer is not None:
+                for fid, (px, py) in current_pts.items():
+                    cv2.circle(frame, (int(px), int(py)), 3, (0, 255, 0), -1, cv2.LINE_AA)
+                    track_history = tracker.tracks.get(fid, [])
+                    if len(track_history) >= 2:
+                        p_prev = track_history[-2]
+                        cv2.line(frame, (int(p_prev[0]), int(p_prev[1])), (int(px), int(py)), (0, 200, 255), 1, cv2.LINE_AA)
 
             # --- BƯỚC 5: TRÍCH XUẤT 2 KẾT QUẢ CỐT LÕI ---
             # Kết quả 2: Tọa độ 6 trục thời gian thực (X, Y, Z, Roll, Pitch, Yaw)
@@ -567,11 +568,12 @@ if __name__ == '__main__':
     args = parser.parse_args()
 
     upg = vio_upgrade_kwargs(args)  # phai goi truoc: --jetson co the giam args.features
+    use_web = (not args.no_web) and (not args.headless) and (not getattr(args, "jetson", False))
     run_vio_pipeline(camera_id=args.camera, port=args.port, baudrate=args.baud,
                      max_features=args.features, openni2_dir=args.openni2_dir,
                      min_depth=args.min_depth, max_depth=args.max_depth,
                      extrinsic_x=args.extrinsic_x, extrinsic_y=args.extrinsic_y, extrinsic_z=args.extrinsic_z,
                      voxel_size=args.voxel_size, allow_webcam=args.allow_webcam,
-                     headless=args.headless, web=(not args.no_web), web_port=args.web_port,
+                     headless=args.headless, web=use_web, web_port=args.web_port,
                      **upg)
 

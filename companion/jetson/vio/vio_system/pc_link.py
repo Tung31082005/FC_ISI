@@ -46,8 +46,8 @@ def _quat_wxyz(Rm: np.ndarray):
 
 
 class PcLink:
-    def __init__(self, host: str, port: int = 14660, map_hz: float = 1.0, feature_hz: float = 2.0,
-                 image_hz: float = 5.0, jpeg_quality: int = 60, max_map_points: int = 20000):
+    def __init__(self, host: str, port: int = 14660, map_hz: float = 1.0, feature_hz: float = 5.0,
+                 image_hz: float = 0.0, jpeg_quality: int = 60, max_map_points: int = 6000):
         self.tx = VioLinkSender(host, port, map_max_hz=0, image_max_hz=0, max_map_points=max_map_points)
         self.periods = {"map": 1.0 / map_hz if map_hz > 0 else None,
                         "feat": 1.0 / feature_hz if feature_hz > 0 else None,
