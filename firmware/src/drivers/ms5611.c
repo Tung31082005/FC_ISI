@@ -549,22 +549,7 @@ static THD_FUNCTION(AltitudeThread, arg) {
             latest_baro_data = sample;
             baro_sample_counter++;
             chSysUnlock();
-
-            static uint32_t last_baro_time_us = 0;
-            uint32_t now_us = sample.timestamp_us;
-            float dt_baro = 0.02f;
-            if (last_baro_time_us != 0) {
-              uint32_t elapsed_us = now_us - last_baro_time_us;
-              if (elapsed_us >= 5000 && elapsed_us <= 100000) {
-                dt_baro = (float)elapsed_us * 1e-6f;
-              }
-            }
-            last_baro_time_us = now_us;
-
-            if (!safety_is_armed()) {
-              altitude_kf_track_ground(alt_filt, dt_baro);
-            }
-            altitude_kf_update_baro(alt_filt, dt_baro, false);
+            /* MS5611 barometer is kept for diagnostics only; global altitude uses PX4FLOW sonar. */
           }
         }
         state = BARO_STATE_CONVERT_D1;

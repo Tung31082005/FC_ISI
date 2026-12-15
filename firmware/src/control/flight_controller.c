@@ -45,6 +45,7 @@ static fast_cmd_t        shared_cmd;
 
 /* Subsystem instances */
 static altitude_controller_t alt_ctrl;
+static pos_controller_t      pos_ctrl;
 static attitude_controller_t att_ctrl;
 static rate_controller_t     rate_ctrl;
 static mixer_quad_t          mixer;
@@ -65,6 +66,7 @@ static flight_mode_t decode_flt_mode_param(float val) {
   int idx = (int)lroundf(val);
   if (idx == 1) return FLIGHT_MODE_ALT_HOLD;
   if (idx == 2) return FLIGHT_MODE_ACRO;
+  if (idx == 3) return FLIGHT_MODE_POS_HOLD;
   return FLIGHT_MODE_STABILIZE;
 }
 static flight_controller_status_t  diag_status;
@@ -153,6 +155,11 @@ void flight_controller_sync_params(void) {
 
   /* Outer-loop-only state (same thread as flight_controller_update_outer_loop) */
   altitude_control_set_gains(&alt_ctrl, z_p, zv_p, zv_i, zv_d);
+  pos_control_set_gains(&pos_ctrl,
+                        param_get(PARAM_MPC_XY_P),
+                        param_get(PARAM_MPC_XY_VEL_P),
+                        param_get(PARAM_MPC_XY_VEL_I),
+                        param_get(PARAM_MPC_XY_VEL_D));
   hover_learn_en = learn;
   thr_curve_hover = curve;
   board_trim_roll_rad = trim_r;
@@ -170,6 +177,7 @@ void flight_controller_sync_params(void) {
 
 void flight_controller_init(void) {
   altitude_control_init(&alt_ctrl);
+  pos_control_init(&pos_ctrl);
   hover_param_synced = -1.0f;
   was_armed = false;
   hover_dirty = false;
@@ -198,6 +206,7 @@ void flight_controller_init(void) {
 
 void flight_controller_reset(void) {
   altitude_control_reset(&alt_ctrl, 0.0f);
+  pos_control_reset(&pos_ctrl, 0.0f, 0.0f);
   rate_control_reset(&rate_ctrl);
   target_yaw_rad = 0.0f;
   yaw_locked = false;
@@ -216,6 +225,7 @@ void flight_controller_reset(void) {
 void flight_controller_update_outer_loop(const rc_input_data_t *rc,
                                         const ahrs_state_t *ahrs,
                                         const altitude_state_t *alt,
+                                        const position_state_t *pos,
                                         bool armed,
                                         float dt) {
   if (dt <= 1e-5f) {
@@ -238,21 +248,26 @@ void flight_controller_update_outer_loop(const rc_input_data_t *rc,
   float current_climb_ms = (alt != NULL) ? alt->climb_rate_ms : 0.0f;
   float current_throttle = (rc != NULL && rc->active) ? rc->throttle : 0.0f;
 
-  /* Seamless mid-air handoff when entering ALT_HOLD from STABILIZE/ACRO */
-  if (active_mode == FLIGHT_MODE_ALT_HOLD && prev_mode != FLIGHT_MODE_ALT_HOLD) {
+  /* Seamless mid-air handoff when entering ALT_HOLD or POS_HOLD from STABILIZE/ACRO */
+  bool is_alt_mode  = (active_mode == FLIGHT_MODE_ALT_HOLD || active_mode == FLIGHT_MODE_POS_HOLD);
+  bool was_alt_mode = (prev_mode == FLIGHT_MODE_ALT_HOLD   || prev_mode == FLIGHT_MODE_POS_HOLD);
+  if (is_alt_mode && !was_alt_mode) {
     bool mid_air_entry = armed && (current_throttle > 0.25f);
     /* Seed ALT_HOLD feedforward with the hover thrust learned while flying STABILIZE */
     altitude_control_set_hover(&alt_ctrl, hover_est, hover_learn_en);
     altitude_control_notify_mode_entry(&alt_ctrl, current_height_m, mid_air_entry);
-  } else if (active_mode != FLIGHT_MODE_ALT_HOLD && prev_mode == FLIGHT_MODE_ALT_HOLD) {
-    /* Leaving ALT_HOLD: keep what the altitude controller learned */
+  } else if (!is_alt_mode && was_alt_mode) {
+    /* Leaving ALT_HOLD/POS_HOLD: keep what the altitude controller learned */
     hover_est = altitude_control_get_hover(&alt_ctrl);
+  }
+  if (active_mode == FLIGHT_MODE_POS_HOLD && prev_mode != FLIGHT_MODE_POS_HOLD) {
+    pos_control_reset(&pos_ctrl, (pos != NULL) ? pos->x : 0.0f, (pos != NULL) ? pos->y : 0.0f);
   }
   prev_mode = active_mode;
 
   /* Persist learned hover throttle to FRAM once per flight, on disarm (PX4 behaviour) */
   if (was_armed && !armed && hover_dirty && hover_learn_en) {
-    float learned = (active_mode == FLIGHT_MODE_ALT_HOLD) ? altitude_control_get_hover(&alt_ctrl) : hover_est;
+    float learned = is_alt_mode ? altitude_control_get_hover(&alt_ctrl) : hover_est;
     learned = clampf_local(learned, 0.15f, 0.80f);
     if (fabsf(learned - param_get(PARAM_MPC_THR_HOVER)) > 0.01f) {
       param_set(PARAM_MPC_THR_HOVER, learned);
@@ -265,13 +280,13 @@ void flight_controller_update_outer_loop(const rc_input_data_t *rc,
 
   /* Never declare in_air from barometer drift alone while throttle stick is at zero */
   bool in_air = armed && (apply_throttle_curve(current_throttle) > IN_AIR_MIN_THRUST);
-  if (active_mode == FLIGHT_MODE_ALT_HOLD) {
+  if (is_alt_mode) {
     in_air = armed && altitude_control_is_airborne(&alt_ctrl);
   }
 
   /* 3. Outer Loop Angle / Attitude Generation */
   bool autoland = safety_is_failsafe_landing();
-  if (prev_autoland && !autoland && armed && active_mode == FLIGHT_MODE_ALT_HOLD) {
+  if (prev_autoland && !autoland && armed && is_alt_mode) {
     altitude_control_notify_mode_entry(&alt_ctrl, current_height_m, true);
   }
 
@@ -283,6 +298,7 @@ void flight_controller_update_outer_loop(const rc_input_data_t *rc,
   if (!armed || (!autoland && (rc == NULL || !rc->active))) {
     /* Safe zero state when disarmed or signal lost on ground */
     altitude_control_reset(&alt_ctrl, current_height_m);
+    pos_control_reset(&pos_ctrl, (pos != NULL) ? pos->x : 0.0f, (pos != NULL) ? pos->y : 0.0f);
     land_detector_reset(&land_det);
     yaw_locked = false;
     yaw_sp_valid = false;
@@ -292,6 +308,7 @@ void flight_controller_update_outer_loop(const rc_input_data_t *rc,
     effective_thrust = 0.0f;
     in_air = false;
   } else if (autoland) {
+    pos_control_reset(&pos_ctrl, (pos != NULL) ? pos->x : 0.0f, (pos != NULL) ? pos->y : 0.0f);
     /* Indoor Failsafe Auto-Land: hold level + current yaw, descend smoothly at -0.50 m/s */
     target_roll_rad  = board_trim_roll_rad;
     target_pitch_rad = board_trim_pitch_rad;
@@ -321,6 +338,7 @@ void flight_controller_update_outer_loop(const rc_input_data_t *rc,
     }
     in_air = armed;
   } else if (active_mode == FLIGHT_MODE_ACRO) {
+    pos_control_reset(&pos_ctrl, (pos != NULL) ? pos->x : 0.0f, (pos != NULL) ? pos->y : 0.0f);
     /* Acro Mode: Direct stick to rate mapping */
     yaw_locked = false;
     yaw_sp_valid = false;
@@ -329,10 +347,22 @@ void flight_controller_update_outer_loop(const rc_input_data_t *rc,
     rate_sp[2] = rc->yaw * MAX_YAW_RATE_RAD_S;
     effective_thrust = apply_throttle_curve(rc->throttle);
   } else {
-    /* Stabilize or Altitude Hold: Angle Control Mode */
-    target_roll_rad  = rc->roll * att_ctrl.max_tilt_rad;
-    target_pitch_rad = -rc->pitch * att_ctrl.max_tilt_rad;
-    attitude_control_clamp_tilt(&target_roll_rad, &target_pitch_rad, att_ctrl.max_tilt_rad);
+    /* Stabilize, Altitude Hold, or Position Hold (Loiter) */
+    bool pos_alt_ok = (alt == NULL || alt->height_m >= 0.35f);
+    if (active_mode == FLIGHT_MODE_POS_HOLD &&
+        pos != NULL && pos->local_pos_valid && in_air && pos_alt_ok && ahrs != NULL) {
+      pos_control_update(&pos_ctrl, rc->roll, rc->pitch,
+                         pos->x, pos->y, pos->vx, pos->vy,
+                         ahrs->euler.yaw, in_air, dt,
+                         &target_roll_rad, &target_pitch_rad);
+    } else {
+      if (active_mode == FLIGHT_MODE_POS_HOLD) {
+        pos_control_reset(&pos_ctrl, (pos != NULL) ? pos->x : 0.0f, (pos != NULL) ? pos->y : 0.0f);
+      }
+      target_roll_rad  = rc->roll * att_ctrl.max_tilt_rad;
+      target_pitch_rad = -rc->pitch * att_ctrl.max_tilt_rad;
+      attitude_control_clamp_tilt(&target_roll_rad, &target_pitch_rad, att_ctrl.max_tilt_rad);
+    }
     /*
      * Level-horizon trim (PX4 SENS_BOARD_X/Y_OFF): if the FC is not mounted perfectly
      * flat, "AHRS level" is not "airframe level" and the drone slides sideways even
@@ -371,7 +401,7 @@ void flight_controller_update_outer_loop(const rc_input_data_t *rc,
     }
 
     /* Collective Thrust Generation */
-    if (active_mode == FLIGHT_MODE_ALT_HOLD && alt != NULL && ahrs != NULL) {
+    if (is_alt_mode && alt != NULL && ahrs != NULL) {
       /* Altitude Hold Mode: PX4-style 62.5% takeoff trigger + cascaded Z-Velocity & Height PID */
       float q1 = ahrs->q.q1;
       float q2 = ahrs->q.q2;
@@ -410,7 +440,7 @@ void flight_controller_update_outer_loop(const rc_input_data_t *rc,
   float rx_dps = (ahrs != NULL) ? (ahrs->rates_body[0] * RAD_TO_DEG_F) : 0.0f;
   float ry_dps = (ahrs != NULL) ? (ahrs->rates_body[1] * RAD_TO_DEG_F) : 0.0f;
   float az_earth = (alt != NULL) ? alt->accel_z_ned : 0.0f;
-  bool alt_airborne = (active_mode == FLIGHT_MODE_ALT_HOLD || autoland) &&
+  bool alt_airborne = (is_alt_mode || autoland) &&
                       altitude_control_is_airborne(&alt_ctrl);
   land_detector_update(&land_det, armed, effective_thrust, hover_est,
                        current_climb_ms, az_earth, rx_dps, ry_dps,
@@ -545,6 +575,7 @@ const char *flight_controller_get_mode_name(flight_mode_t mode) {
     case FLIGHT_MODE_STABILIZE: return "STABILIZE";
     case FLIGHT_MODE_ALT_HOLD:  return "ALT_HOLD";
     case FLIGHT_MODE_ACRO:      return "ACRO";
+    case FLIGHT_MODE_POS_HOLD:  return "POS_HOLD";
     default:                    return "UNKNOWN";
   }
 }

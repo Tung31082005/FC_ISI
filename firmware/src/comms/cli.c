@@ -29,6 +29,7 @@
 #include "ist8310.h"
 #include "lsm303d.h"
 #include "hmc5883l.h"
+#include "px4flow.h"
 #include "fast_math.h"
 #include "quaternion.h"
 #include "filter_pt1.h"
@@ -120,6 +121,7 @@ static void print_help(BaseSequentialStream *chp) {
   chprintf(chp, "  esc_cal <max|min|stop|auto>: ESC calibration routine (sets PWM to 2000us/1000us)\r\n");
   chprintf(chp, "  i2c_scan [1|2]        : Scan I2C buses (1=Ext GPS/I2C PB8/PB9, 2=Int Sensors PB10/PB11)\r\n");
   chprintf(chp, "  mag_info              : Display Dual Magnetometer status (Ext HMC5883L & Int IST8310)\r\n");
+  chprintf(chp, "  flow_info             : Display PX4Flow optical flow & sonar status (I2C1)\r\n");
   chprintf(chp, "  telem_info            : Show TELEM1 (USART2) & TELEM2 (USART3) stats\r\n");
   chprintf(chp, "  telem_test <1|2> <msg>: Send test message over TELEM port\r\n");
   chprintf(chp, "  telem_baud <1|2> <spd>: Set baud rate for TELEM1/TELEM2\r\n");
@@ -415,7 +417,7 @@ void cli_apply_param(int id) {
     lsm303d_set_offsets(mx_off, my_off, mz_off);
   } else if ((id >= PARAM_MC_ROLLRATE_P && id <= PARAM_MC_MAX_ANGLE_DEG) ||
              (id >= PARAM_FLT_MODE1 && id <= PARAM_FLT_MODE3) ||
-             (id >= PARAM_MPC_THR_HOVER && id <= PARAM_SENS_BOARD_Y_OFF)) {
+             (id >= PARAM_MPC_THR_HOVER && id <= PARAM_MPC_XY_VEL_D)) {
     flight_controller_sync_params();
   } else if (id >= PARAM_CAL_GYRO0_XOFF && id <= PARAM_CAL_GYRO0_ZOFF) {
     const float gb[3] = {
@@ -1445,6 +1447,60 @@ static void cmd_mag_info(BaseSequentialStream *chp) {
     chprintf(chp, "      Samples      : %lu\r\n", (unsigned long)lsm303d_get_sample_count());
   }
   chprintf(chp, "------------------------------------------------------------------------\r\n\r\n");
+}
+
+static void cmd_flow_info(BaseSequentialStream *chp) {
+  px4flow_data_t flow;
+  px4flow_get_data(&flow);
+  const px4flow_diag_t *diag = px4flow_get_diag();
+
+  chprintf(chp, "\r\n---------------- PX4FLOW Optical Flow Status (I2C1) ----------------\r\n");
+  chprintf(chp, "  Status       : %s\r\n", diag->online ? "ONLINE" : "OFFLINE");
+  chprintf(chp, "  I2C1 Addr    : 0x%02X | Frame Mode: %s\r\n",
+           (unsigned int)diag->i2c_addr,
+           diag->integral_mode ? "Integral (0x16)" : "Legacy (0x00)");
+  chprintf(chp, "  Samples      : %lu | Read Errors: %lu | I2C Flags: 0x%02lX\r\n",
+           (unsigned long)flow.sample_count,
+           (unsigned long)diag->read_err_count,
+           (unsigned long)diag->i2c_err);
+
+  if (diag->online) {
+    chprintf(chp, "  Healthy      : %s | Quality: %u/255 | Frames: %u\r\n",
+             flow.healthy ? "YES" : "NO",
+             (unsigned int)flow.quality,
+             (unsigned int)flow.frame_count);
+    chprintf(chp, "  Sonar Dist   : %+6.3f m (%s, age: %lu us)\r\n",
+             (double)flow.ground_distance_m,
+             flow.sonar_valid ? "VALID" : "INVALID",
+             (unsigned long)flow.sonar_timestamp_us);
+    chprintf(chp, "  Timespan     : %lu us\r\n",
+             (unsigned long)flow.integration_timespan_us);
+    chprintf(chp, "  Flow Integral: X=%+7.4f rad, Y=%+7.4f rad\r\n",
+             (double)flow.flow_x_rad, (double)flow.flow_y_rad);
+    chprintf(chp, "  Flow Rate    : X=%+7.3f rad/s, Y=%+7.3f rad/s\r\n",
+             (double)flow.flow_rate_x_rad_s, (double)flow.flow_rate_y_rad_s);
+    chprintf(chp, "  Ground Vel   : Vx=%+6.3f m/s, Vy=%+6.3f m/s\r\n",
+             (double)flow.flow_comp_m_x, (double)flow.flow_comp_m_y);
+    chprintf(chp, "  Onboard Gyro : X=%+7.4f, Y=%+7.4f, Z=%+7.4f rad | Temp: %.2f C\r\n",
+             (double)flow.gyro_x_rad, (double)flow.gyro_y_rad, (double)flow.gyro_z_rad,
+             (double)flow.gyro_temp_c);
+
+    px4flow_legacy_frame_t leg;
+    if (px4flow_read_legacy(&leg) == MSG_OK) {
+      chprintf(chp, "  Legacy 0x00  : FrameCnt=%u | Qual=%d | Dist=%d mm (age %u ms)\r\n",
+               (unsigned int)leg.frame_count, (int)leg.qual,
+               (int)leg.ground_distance_mm, (unsigned int)leg.sonar_timestamp_ms);
+      chprintf(chp, "  Legacy Flow  : PxSum=[%d, %d] | CompVel=[%d, %d] mm/s\r\n",
+               (int)leg.pixel_flow_x_sum, (int)leg.pixel_flow_y_sum,
+               (int)leg.flow_comp_m_x, (int)leg.flow_comp_m_y);
+      chprintf(chp, "  Legacy Gyro  : [%d, %d, %d] | Range=%u\r\n",
+               (int)leg.gyro_x_rate, (int)leg.gyro_y_rate, (int)leg.gyro_z_rate,
+               (unsigned int)leg.gyro_range);
+    } else {
+      chprintf(chp, "  Legacy 0x00  : Read Error\r\n");
+    }
+  }
+  chprintf(chp, "--------------------------------------------------------------------\r\n\r\n");
 }
 
 static void cmd_i2c_scan(BaseSequentialStream *chp, char *arg) {
@@ -2490,6 +2546,8 @@ static void execute_command(char *cmd) {
     cmd_i2c_scan(chp, arg);
   } else if (strcasecmp(cmd, "mag_info") == 0 || strcasecmp(cmd, "mag") == 0 || strcasecmp(cmd, "compass") == 0) {
     cmd_mag_info(chp);
+  } else if (strcasecmp(cmd, "flow_info") == 0 || strcasecmp(cmd, "flow") == 0 || strcasecmp(cmd, "px4flow") == 0) {
+    cmd_flow_info(chp);
   } else if (strcasecmp(cmd, "cal_level") == 0) {
     cmd_cal_level(chp);
   } else if (strcasecmp(cmd, "cal_gyro") == 0) {

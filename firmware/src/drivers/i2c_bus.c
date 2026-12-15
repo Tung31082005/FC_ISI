@@ -115,6 +115,14 @@ const char *i2c_bus_device_name(uint8_t addr) {
     case 0x0E: return "IST8310 (3-Axis Magnetometer)";
     case 0x1E: return "HMC5883L / LIS3MDL (External Compass / Magnetometer)";
     case 0x1C: return "LIS3MDL Alt (3-Axis Magnetometer)";
+    case 0x42:
+    case 0x43:
+    case 0x44:
+    case 0x45:
+    case 0x46:
+    case 0x47:
+    case 0x48:
+    case 0x49: return "PX4Flow (Optical Flow Smart Camera)";
     case 0x55: return "TCA62724FMG (RGB LED Notification Controller)";
     case 0x68: return "MPU-6050 / ICM-20608 (6-DOF IMU)";
     case 0x69: return "MPU-6000 / MPU-9250 (6/9-DOF IMU)";

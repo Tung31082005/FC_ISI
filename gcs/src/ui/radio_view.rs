@@ -29,7 +29,7 @@ pub struct RadioViewState {
     pub udp_bind_attempted: bool,
     pub udp_rc_channels: [u16; 16],
     pub udp_rc_last_time: Option<f64>,
-    pub flight_mode_slots: [usize; 3], // [POS1, POS2, POS3]: 0=STABILIZE, 1=ALT_HOLD, 2=ACRO
+    pub flight_mode_slots: [usize; 3], // [POS1, POS2, POS3]: 0=STABILIZE, 1=ALT_HOLD, 2=ACRO, 3=POS_HOLD
 }
 
 impl std::fmt::Debug for RadioViewState {
@@ -131,7 +131,7 @@ impl RadioViewState {
 
         for (slot_idx, p_name) in ["FLT_MODE1", "FLT_MODE2", "FLT_MODE3"].iter().enumerate() {
             if let Some(p) = param_mgr.params.iter().find(|item| item.name.eq_ignore_ascii_case(p_name)) {
-                self.flight_mode_slots[slot_idx] = p.val.round().clamp(0.0, 2.0) as usize;
+                self.flight_mode_slots[slot_idx] = p.val.round().clamp(0.0, 3.0) as usize;
             }
         }
     }
@@ -1939,7 +1939,7 @@ fn render_top_header(
                 );
                 ui.add_space(6.0_f32);
 
-                const MODE_NAMES: [&str; 3] = ["STABILIZE", "ALT_HOLD", "ACRO"];
+                const MODE_NAMES: [&str; 4] = ["STABILIZE", "ALT_HOLD", "ACRO", "POS_HOLD"];
                 const SLOT_LABELS: [&str; 3] = ["POS 1 (<1300)", "POS 2 (1300-1700)", "POS 3 (>1700)"];
                 const PARAM_NAMES: [&str; 3] = ["FLT_MODE1", "FLT_MODE2", "FLT_MODE3"];
 
@@ -1973,7 +1973,7 @@ fn render_top_header(
                                             Color32::from_rgb(0x94, 0xA3, 0xB8)
                                         }),
                                 );
-                                let cur_m = radio_state.flight_mode_slots[slot].min(2);
+                                let cur_m = radio_state.flight_mode_slots[slot].min(3);
                                 let mut chosen = cur_m;
                                 egui::ComboBox::from_id_source(format!("flt_mode_slot_{}", slot))
                                     .width(96.0_f32)

@@ -34,9 +34,11 @@
 #include "safety.h"
 #include "i2c_bus.h"
 #include "hmc5883l.h"
+#include "px4flow.h"
 #include "estimation/ahrs/mahony_ahrs.h"
 #include "estimation/altitude/altitude_kf.h"
 #include "estimation/position/position_kf.h"
+#include "filter_pt1.h"
 #include "flight_controller.h"
 
 /*
@@ -253,6 +255,13 @@ int main(void) {
   memset(&hmc_data, 0, sizeof(hmc_data));
 
   /*
+   * Probe and initialize PX4FLOW Optical Flow Smart Camera on I2C1 (Address 0x42..0x49).
+   */
+  msg_t flow_status = px4flow_init();
+  px4flow_data_t flow_data;
+  memset(&flow_data, 0, sizeof(flow_data));
+
+  /*
    * Probe and initialize ST L3GD20 / L3GD20H Auxiliary Gyroscope on SPI1 (PC13 CS).
    * Verifies hardware existence via WHO_AM_I register (expected 0xD4 or 0xD7).
    * If not populated on the board (DNP), the driver safely remains offline.
@@ -414,11 +423,20 @@ int main(void) {
     rc_input_get_data(&rc_cur);
     ahrs_state_t ahrs_cur;
     bool ahrs_cur_ok = mahony_ahrs_get_state(&ahrs_cur);
+    if (!safety_is_armed() && ahrs_cur_ok &&
+        fabsf(ahrs_cur.rates_deg[0]) < 8.0f &&
+        fabsf(ahrs_cur.rates_deg[1]) < 8.0f &&
+        fabsf(ahrs_cur.rates_deg[2]) < 8.0f) {
+      position_kf_track_bias_stationary(outer_dt);
+    }
     altitude_state_t alt_cur;
     bool alt_cur_ok = altitude_kf_get_state(&alt_cur);
+    position_state_t pos_cur;
+    bool pos_cur_ok = position_kf_get_state(&pos_cur);
     flight_controller_update_outer_loop(&rc_cur,
                                         ahrs_cur_ok ? &ahrs_cur : NULL,
                                         alt_cur_ok ? &alt_cur : NULL,
+                                        pos_cur_ok ? &pos_cur : NULL,
                                         safety_is_armed(),
                                         outer_dt);
     crsf_send_telemetry_50hz();
@@ -455,6 +473,95 @@ int main(void) {
       if (++hmc_retry >= 50) {
         hmc_retry = 0;
         hmc_status = hmc5883l_init();
+      }
+    }
+
+    /* Read External PX4FLOW Optical Flow on I2C1 at ~16.7 Hz (60ms integration window) */
+    {
+      static uint8_t flow_div = 0;
+      if (++flow_div >= 3U) {
+        flow_div = 0;
+        if (flow_status == MSG_OK) {
+          static uint8_t flow_fail_streak = 0;
+          if (px4flow_read(&flow_data) != MSG_OK) {
+            if (++flow_fail_streak >= 5U) {
+              flow_fail_streak = 0;
+              flow_status = MSG_RESET;
+            }
+          } else {
+            flow_fail_streak = 0;
+
+            static uint32_t last_flow_us = 0;
+            uint32_t now_flow_us = hrt_micros();
+            float flow_dt = 0.06f;
+            if (last_flow_us != 0U) {
+              uint32_t elapsed = now_flow_us - last_flow_us;
+              if (elapsed >= 10000U && elapsed <= 250000U) {
+                flow_dt = (float)elapsed * 1.0e-6f;
+              }
+            }
+            last_flow_us = now_flow_us;
+
+            /* Feed tilt-compensated PX4FLOW sonar into global Altitude Estimator */
+            if (flow_data.healthy && flow_data.ground_distance_m > 0.0f &&
+                flow_data.ground_distance_m <= 5.0f &&
+                flow_data.sonar_timestamp_us < 500000U) {
+              float tilt_cos = 1.0f;
+              if (ahrs_cur_ok) {
+                float q1 = ahrs_cur.q.q1;
+                float q2 = ahrs_cur.q.q2;
+                tilt_cos = 1.0f - 2.0f * (q1 * q1 + q2 * q2);
+                if (tilt_cos < 0.5f) tilt_cos = 0.5f;
+                if (tilt_cos > 1.0f) tilt_cos = 1.0f;
+              }
+              altitude_kf_update_sonar(flow_data.ground_distance_m * tilt_cos, flow_dt);
+            }
+
+            if (flow_data.healthy && flow_data.sonar_valid &&
+                flow_data.quality >= 50U && flow_data.frame_count > 0U &&
+                flow_data.integration_timespan_us > 0U && ahrs_cur_ok) {
+              /* Use already-filtered altitude_kf height instead of raw sonar */
+              altitude_state_t alt_f;
+              bool alt_f_ok = altitude_kf_get_state(&alt_f);
+              float h_est = (alt_f_ok && alt_f.height_m >= 0.31f && alt_f.height_m <= 5.0f)
+                            ? alt_f.height_m
+                            : flow_data.ground_distance_m;
+
+              float dt_int = (float)flow_data.integration_timespan_us * 1.0e-6f;
+              float gyro_rate_x = flow_data.gyro_x_rad / dt_int;
+              float gyro_rate_y = flow_data.gyro_y_rad / dt_int;
+              float vx_body =  (flow_data.flow_rate_y_rad_s - gyro_rate_y) * h_est;
+              float vy_body = -(flow_data.flow_rate_x_rad_s - gyro_rate_x) * h_est;
+
+              static filter_pt1_t flow_vel_pt1[2];
+              static bool flow_pt1_init = false;
+              if (!flow_pt1_init) {
+                filter_pt1_init(&flow_vel_pt1[0], 5.0f, 16.7f);
+                filter_pt1_init(&flow_vel_pt1[1], 5.0f, 16.7f);
+                flow_pt1_init = true;
+              }
+              filter_pt1_update_cutoff(&flow_vel_pt1[0], 5.0f, flow_dt);
+              filter_pt1_update_cutoff(&flow_vel_pt1[1], 5.0f, flow_dt);
+              vx_body = filter_pt1_apply(&flow_vel_pt1[0], vx_body);
+              vy_body = filter_pt1_apply(&flow_vel_pt1[1], vy_body);
+
+              if (fabsf(vx_body) < 0.02f) vx_body = 0.0f;
+              if (fabsf(vy_body) < 0.02f) vy_body = 0.0f;
+
+              float cos_y = cosf(ahrs_cur.euler.yaw);
+              float sin_y = sinf(ahrs_cur.euler.yaw);
+              float vx_ned = vx_body * cos_y - vy_body * sin_y;
+              float vy_ned = vx_body * sin_y + vy_body * cos_y;
+              position_kf_update_optical_flow(vx_ned, vy_ned, flow_data.quality, flow_dt);
+            }
+          }
+        } else {
+          static uint8_t flow_retry = 0;
+          if (++flow_retry >= 17U) { /* Retry every ~1.0s at 16.7Hz */
+            flow_retry = 0;
+            flow_status = px4flow_init();
+          }
+        }
       }
     }
 
@@ -581,6 +688,7 @@ int main(void) {
       char batt_str[36];
       char rc_str[128];
       char gps_str[36];
+      char flow_str[48];
       char safety_str[32];
       char att_str[48];
       char alt_str[36];
@@ -634,11 +742,13 @@ int main(void) {
       }
 
       /* 4. Position & Velocity State Snapshot */
-      char pos_str[48];
+      char pos_str[72];
       position_state_t pos_st;
-      if (position_kf_get_state(&pos_st) && pos_st.home_set) {
-        chsnprintf(pos_str, sizeof(pos_str), "POS:[N:%+5.1fm,E:%+5.1fm,Spd:%4.1f]",
-                   (double)pos_st.x, (double)pos_st.y, (double)pos_st.ground_speed_m_s);
+      if (position_kf_get_state(&pos_st) && (pos_st.home_set || pos_st.local_pos_valid)) {
+        chsnprintf(pos_str, sizeof(pos_str), "POS:[N:%+6.2fm,E:%+6.2fm,Vx:%+5.2f,Vy:%+5.2f,Spd:%4.2f]",
+                   (double)pos_st.x, (double)pos_st.y,
+                   (double)pos_st.vx, (double)pos_st.vy,
+                   (double)pos_st.ground_speed_m_s);
       } else {
         chsnprintf(pos_str, sizeof(pos_str), "POS:[WAIT_HOME]");
       }
@@ -669,6 +779,17 @@ int main(void) {
           }
         } else {
           chsnprintf(gps_str, sizeof(gps_str), "GPS:[NO_SIGNAL]");
+        }
+
+        /* PX4FLOW Optical Flow Snapshot */
+        if (flow_status == MSG_OK && flow_data.healthy) {
+          chsnprintf(flow_str, sizeof(flow_str), "FLOW:[Q:%u,D:%.2fm,Vx:%+.2f,Vy:%+.2f]",
+                     (unsigned int)flow_data.quality,
+                     (double)flow_data.ground_distance_m,
+                     (double)flow_data.flow_comp_m_x,
+                     (double)flow_data.flow_comp_m_y);
+        } else {
+          chsnprintf(flow_str, sizeof(flow_str), "FLOW:[N/A]");
         }
 
         /* Battery Monitor Snapshot */
@@ -863,7 +984,7 @@ int main(void) {
 
         if (baro_status == MSG_OK && baro_data.healthy) {
           len = chsnprintf(msg_buf, sizeof(msg_buf),
-                           "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s | %s | %s | %s | %s:[P:%6.1fhPa, Alt:%+5.2fm] | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s\r\n",
+                           "[%4uHz-IMU|%2uHz-Baro|%2uHz-Mag] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s | %s | %s | %s | %s:[P:%6.1fhPa, Alt:%+5.2fm] | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s\r\n",
                            (unsigned int)imu_rate_hz,
                            (unsigned int)baro_rate_hz,
                            (unsigned int)mag_rate_hz,
@@ -885,10 +1006,11 @@ int main(void) {
                            telem_str,
                            batt_str,
                            rc_str,
-                           gps_str);
+                           gps_str,
+                           flow_str);
         } else {
           len = chsnprintf(msg_buf, sizeof(msg_buf),
-                           "[1k-IMU] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s | %s | %s | %s | Baro:[FAULT] | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s\r\n",
+                           "[1k-IMU] Acc:[%+5.2f, %+5.2f, %+5.2f] | %s | %s | %s | %s | Baro:[FAULT] | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s\r\n",
                            imu.accel_m_s2[0], imu.accel_m_s2[1], imu.accel_m_s2[2],
                            att_str,
                            ctl_str,
@@ -904,7 +1026,8 @@ int main(void) {
                            telem_str,
                            batt_str,
                            rc_str,
-                           gps_str);
+                           gps_str,
+                           flow_str);
         }
         if (len > 0) {
           /* Stream ASCII telemetry to USB CDC at full 50 Hz rate (USB OTG FS 12 Mbps).

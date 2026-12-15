@@ -39,6 +39,9 @@ static inline void pos_dmb(void) {
 #define DEFAULT_GATE_POS_M  5.0f    /* meters */
 #define DEFAULT_GATE_VEL_MS 2.5f    /* m/s */
 #define DEFAULT_TIMEOUT_US  3000000U/* 3.0 seconds */
+#define FLOW_TIMEOUT_US     300000U /* 0.30 seconds (5 missed 60ms flow frames) */
+#define FLOW_GATE_VEL_MS    3.0f    /* m/s */
+#define FLOW_ACC_BIAS_LIMIT 1.5f    /* m/s^2 */
 
 /* Internal Core Filter State */
 static struct {
@@ -51,6 +54,7 @@ static struct {
   float a_bias_y;            /* East accelerometer bias in m/s^2 */
   float ax_earth;            /* Horizontal North acceleration in m/s^2 */
   float ay_earth;            /* Horizontal East acceleration in m/s^2 */
+  float r11, r12, r21, r22;  /* Latest Body->NED horizontal DCM elements */
 
   /* Home Reference Geodetic Coordinates */
   int32_t home_lat_raw;
@@ -59,6 +63,7 @@ static struct {
   float   r_meridian;        /* Meridian radius of curvature R_m at Home */
   float   r_prime_cos;       /* Prime vertical radius R_p * cos(Lat_0) */
   bool    home_set;
+  bool    local_origin_set;
 
   /* Tuning Gains */
   float kp_pos;              /* 2.0 * omega_pos */
@@ -92,10 +97,22 @@ static struct {
     bool     valid;
   } pending_corr;
 
+  /* Pending Optical Flow Corrections Queue (Cross-thread atomic handover) */
+  struct {
+    float    dvx;
+    float    dvy;
+    float    da_bias_x;
+    float    da_bias_y;
+    uint32_t flow_time_us;
+    bool     valid;
+  } pending_flow_corr;
+
   /* Diagnostics & Safety */
   uint32_t last_gps_time_us;
+  uint32_t last_flow_time_us;
   uint32_t update_count;
   bool     gps_lost;
+  bool     flow_active;
   bool     innov_rejected;
 
   /* Lock-free Seqlock */
@@ -122,6 +139,8 @@ void position_kf_init(const position_config_t *cfg) {
   pos_filt.delay_us    = (uint32_t)(delay_ms * 1000.0f);
 
   pos_filt.gps_lost = true;
+  pos_filt.r11 = 1.0f;
+  pos_filt.r22 = 1.0f;
 }
 
 void position_kf_set_home(int32_t home_lat_raw, int32_t home_lon_raw) {
@@ -181,6 +200,7 @@ void position_kf_reset(void) {
   pos_filt.hist_count = 0;
   pos_filt.hist_head = 0;
   pos_filt.pending_corr.valid = false;
+  pos_filt.pending_flow_corr.valid = false;
 
   pos_dmb();
   pos_filt.seqlock++;
@@ -233,9 +253,11 @@ void position_kf_predict_imu(float ax, float ay, float az,
   float r22 = 1.0f - 2.0f * (q1 * q1 + q3 * q3);
   float r23 = 2.0f * (q2 * q3 - q0 * q1);
 
-  /* Horizontal Acceleration in Earth NED frame */
-  float ax_earth = r11 * ax + r12 * ay + r13 * az;
-  float ay_earth = r21 * ax + r22 * ay + r23 * az;
+  /* Horizontal Acceleration in Earth NED frame (subtract Body-frame accel bias first) */
+  float ax_b = ax - pos_filt.a_bias_x;
+  float ay_b = ay - pos_filt.a_bias_y;
+  float ax_earth = r11 * ax_b + r12 * ay_b + r13 * az;
+  float ay_earth = r21 * ax_b + r22 * ay_b + r23 * az;
 
   uint32_t now_us = hrt_micros();
 
@@ -244,6 +266,10 @@ void position_kf_predict_imu(float ax, float ay, float az,
   pos_filt.seqlock++;
   pos_dmb();
 
+  pos_filt.r11 = r11;
+  pos_filt.r12 = r12;
+  pos_filt.r21 = r21;
+  pos_filt.r22 = r22;
   pos_filt.ax_earth = ax_earth;
   pos_filt.ay_earth = ay_earth;
 
@@ -273,29 +299,58 @@ void position_kf_predict_imu(float ax, float ay, float az,
     pos_filt.gps_lost = true;
   }
 
-  /* 3. Subtract estimated accelerometer bias & propagate state only while GPS/Home active */
-  if (!pos_filt.home_set) {
-    /* No Home origin yet: hold local NED at zero instead of integrating IMU drift */
+  /* 2b. Check and apply pending optical flow corrections atomically */
+  if (pos_filt.pending_flow_corr.valid) {
+    pos_filt.vx += pos_filt.pending_flow_corr.dvx;
+    pos_filt.vy += pos_filt.pending_flow_corr.dvy;
+    pos_filt.a_bias_x += pos_filt.pending_flow_corr.da_bias_x;
+    pos_filt.a_bias_y += pos_filt.pending_flow_corr.da_bias_y;
+    if (pos_filt.a_bias_x > FLOW_ACC_BIAS_LIMIT)  pos_filt.a_bias_x = FLOW_ACC_BIAS_LIMIT;
+    if (pos_filt.a_bias_x < -FLOW_ACC_BIAS_LIMIT) pos_filt.a_bias_x = -FLOW_ACC_BIAS_LIMIT;
+    if (pos_filt.a_bias_y > FLOW_ACC_BIAS_LIMIT)  pos_filt.a_bias_y = FLOW_ACC_BIAS_LIMIT;
+    if (pos_filt.a_bias_y < -FLOW_ACC_BIAS_LIMIT) pos_filt.a_bias_y = -FLOW_ACC_BIAS_LIMIT;
+    pos_filt.last_flow_time_us = now_us;
+    pos_filt.flow_active = true;
+    pos_filt.local_origin_set = true;
+    pos_filt.pending_flow_corr.valid = false;
+  } else if (pos_filt.flow_active && (now_us - pos_filt.last_flow_time_us) > FLOW_TIMEOUT_US) {
+    pos_filt.flow_active = false;
+  }
+
+  /* 3. Subtract estimated accelerometer bias & propagate state while GPS or Flow active */
+  bool gps_ok = (pos_filt.home_set && !pos_filt.gps_lost);
+  bool active = (gps_ok || pos_filt.flow_active);
+
+  if (!pos_filt.home_set && !pos_filt.local_origin_set) {
+    /* No Home/Flow origin yet: hold local NED at zero instead of integrating IMU drift */
     pos_filt.x  = 0.0f;
     pos_filt.y  = 0.0f;
     pos_filt.vx = 0.0f;
     pos_filt.vy = 0.0f;
-  } else if (pos_filt.gps_lost) {
-    /* GPS signal lost (>3s): damp velocity toward zero to prevent quadratic runaway */
-    pos_filt.vx *= 0.995f;
-    pos_filt.vy *= 0.995f;
+  } else if (!active) {
+    /* Both GPS and Optical Flow lost: damp velocity quickly and clamp creep */
+    pos_filt.vx *= 0.985f;
+    pos_filt.vy *= 0.985f;
+    if (fabsf(pos_filt.vx) < 0.03f) pos_filt.vx = 0.0f;
+    if (fabsf(pos_filt.vy) < 0.03f) pos_filt.vy = 0.0f;
     pos_filt.x  += pos_filt.vx * dt;
     pos_filt.y  += pos_filt.vy * dt;
   } else {
-    float ax_corr = ax_earth - pos_filt.a_bias_x;
-    float ay_corr = ay_earth - pos_filt.a_bias_y;
+    /* Body bias already subtracted before rotation; ax_earth/ay_earth is residual NED accel */
+    if (!gps_ok &&
+        fabsf(pos_filt.vx) < 0.02f && fabsf(pos_filt.vy) < 0.02f &&
+        fabsf(ax_earth) < 0.08f && fabsf(ay_earth) < 0.08f) {
+      /* Stationary hover deadband: prevent sub-pixel flow noise from creeping x, y */
+      pos_filt.vx = 0.0f;
+      pos_filt.vy = 0.0f;
+    } else {
+      /* 4. Numerical integration (Euler-trapezoidal @ 1000Hz) */
+      pos_filt.x += pos_filt.vx * dt + 0.5f * ax_earth * dt * dt;
+      pos_filt.y += pos_filt.vy * dt + 0.5f * ay_earth * dt * dt;
 
-    /* 4. Numerical integration (Euler-trapezoidal @ 1000Hz) */
-    pos_filt.x += pos_filt.vx * dt + 0.5f * ax_corr * dt * dt;
-    pos_filt.y += pos_filt.vy * dt + 0.5f * ay_corr * dt * dt;
-
-    pos_filt.vx += ax_corr * dt;
-    pos_filt.vy += ay_corr * dt;
+      pos_filt.vx += ax_earth * dt;
+      pos_filt.vy += ay_earth * dt;
+    }
   }
 
   pos_filt.update_count++;
@@ -422,11 +477,13 @@ bool position_kf_update_gps(int32_t lat_raw, int32_t lon_raw,
   float dvx = (pos_filt.kv_pos * inn_px + pos_filt.kv_vel * inn_vx) * dt_gps;
   float dvy = (pos_filt.kv_pos * inn_py + pos_filt.kv_vel * inn_vy) * dt_gps;
 
-  float da_bias_x = -(pos_filt.ka_pos * inn_px + pos_filt.ka_vel * inn_vx) * dt_gps;
-  float da_bias_y = -(pos_filt.ka_pos * inn_py + pos_filt.ka_vel * inn_vy) * dt_gps;
+  float da_n = -(pos_filt.ka_pos * inn_px + pos_filt.ka_vel * inn_vx) * dt_gps;
+  float da_e = -(pos_filt.ka_pos * inn_py + pos_filt.ka_vel * inn_vy) * dt_gps;
 
-  /* 6. Handover corrections to FastSensorThread atomically */
+  /* 6. Handover corrections to FastSensorThread atomically (rotate bias delta to Body via R^T) */
   chSysLock();
+  float da_bias_x = pos_filt.r11 * da_n + pos_filt.r21 * da_e;
+  float da_bias_y = pos_filt.r12 * da_n + pos_filt.r22 * da_e;
   pos_filt.pending_corr.dx = dx;
   pos_filt.pending_corr.dy = dy;
   pos_filt.pending_corr.dvx = dvx;
@@ -443,6 +500,102 @@ bool position_kf_update_gps(int32_t lat_raw, int32_t lon_raw,
   chSysUnlock();
 
   return true;
+}
+
+bool position_kf_update_optical_flow(float vx_ned, float vy_ned,
+                                     uint8_t quality, float dt_flow) {
+  if (!isfinite(vx_ned) || !isfinite(vy_ned) ||
+      quality < 50U || dt_flow <= 0.005f || dt_flow > 0.25f) {
+    return false;
+  }
+
+  float cur_vx, cur_vy, r11, r12, r21, r22;
+  chSysLock();
+  cur_vx = pos_filt.vx;
+  cur_vy = pos_filt.vy;
+  r11 = pos_filt.r11;
+  r12 = pos_filt.r12;
+  r21 = pos_filt.r21;
+  r22 = pos_filt.r22;
+  chSysUnlock();
+
+  float inn_vx = vx_ned - cur_vx;
+  float inn_vy = vy_ned - cur_vy;
+  float inn_sq = inn_vx * inn_vx + inn_vy * inn_vy;
+
+  static uint8_t flow_reject_streak = 0U;
+  if (inn_sq > (FLOW_GATE_VEL_MS * FLOW_GATE_VEL_MS)) {
+    if (++flow_reject_streak >= 5U) {
+      flow_reject_streak = 0U;
+      uint32_t snap_us = hrt_micros();
+      chSysLock();
+      pos_filt.seqlock++;
+      pos_dmb();
+      pos_filt.vx = vx_ned;
+      pos_filt.vy = vy_ned;
+      pos_filt.flow_active = true;
+      pos_filt.local_origin_set = true;
+      pos_filt.last_flow_time_us = snap_us;
+      pos_filt.pending_flow_corr.valid = false;
+      pos_dmb();
+      pos_filt.seqlock++;
+      chSysUnlock();
+      return true;
+    }
+    return false;
+  }
+  flow_reject_streak = 0U;
+
+  float q_scale = (float)quality / 255.0f;
+  if (q_scale < 0.35f) q_scale = 0.35f;
+  if (q_scale > 1.0f)  q_scale = 1.0f;
+
+  float kv = 6.0f * q_scale;
+  float ka = 1.5f * q_scale;
+
+  float v_gain = kv * dt_flow;
+  if (v_gain > 0.85f) v_gain = 0.85f;
+
+  float dvx  = v_gain * inn_vx;
+  float dvy  = v_gain * inn_vy;
+  float da_n = -ka * inn_vx * dt_flow;
+  float da_e = -ka * inn_vy * dt_flow;
+  float da_bias_x = r11 * da_n + r21 * da_e;
+  float da_bias_y = r12 * da_n + r22 * da_e;
+
+  uint32_t now_us = hrt_micros();
+  chSysLock();
+  pos_filt.pending_flow_corr.dvx = dvx;
+  pos_filt.pending_flow_corr.dvy = dvy;
+  pos_filt.pending_flow_corr.da_bias_x = da_bias_x;
+  pos_filt.pending_flow_corr.da_bias_y = da_bias_y;
+  pos_filt.pending_flow_corr.flow_time_us = now_us;
+  pos_dmb();
+  pos_filt.pending_flow_corr.valid = true;
+  chSysUnlock();
+
+  return true;
+}
+
+void position_kf_track_bias_stationary(float dt) {
+  if (dt <= 0.0f || dt > 0.2f) {
+    return;
+  }
+  float alpha = dt / (0.5f + dt);
+  chSysLock();
+  /* Rotate residual horizontal acceleration to Body frame via R^T and learn Body bias */
+  float err_bx = pos_filt.r11 * pos_filt.ax_earth + pos_filt.r21 * pos_filt.ay_earth;
+  float err_by = pos_filt.r12 * pos_filt.ax_earth + pos_filt.r22 * pos_filt.ay_earth;
+  pos_filt.a_bias_x += err_bx * alpha;
+  pos_filt.a_bias_y += err_by * alpha;
+  if (pos_filt.a_bias_x > FLOW_ACC_BIAS_LIMIT)  pos_filt.a_bias_x = FLOW_ACC_BIAS_LIMIT;
+  if (pos_filt.a_bias_x < -FLOW_ACC_BIAS_LIMIT) pos_filt.a_bias_x = -FLOW_ACC_BIAS_LIMIT;
+  if (pos_filt.a_bias_y > FLOW_ACC_BIAS_LIMIT)  pos_filt.a_bias_y = FLOW_ACC_BIAS_LIMIT;
+  if (pos_filt.a_bias_y < -FLOW_ACC_BIAS_LIMIT) pos_filt.a_bias_y = -FLOW_ACC_BIAS_LIMIT;
+  /* Zero-Velocity Update (ZUPT): clamp horizontal velocity while disarmed & still */
+  pos_filt.vx = 0.0f;
+  pos_filt.vy = 0.0f;
+  chSysUnlock();
 }
 
 bool position_kf_get_state(position_state_t *out) {
@@ -489,10 +642,13 @@ bool position_kf_get_state(position_state_t *out) {
     out->innov_vel[1] = pos_filt.pending_corr.innov_vel[1];
 
     out->last_gps_time_us = pos_filt.last_gps_time_us;
+    out->last_flow_time_us = pos_filt.last_flow_time_us;
     out->update_count = pos_filt.update_count;
     out->gps_lost = pos_filt.gps_lost;
+    out->flow_active = pos_filt.flow_active;
+    out->local_pos_valid = (pos_filt.home_set && !pos_filt.gps_lost) || pos_filt.flow_active;
     out->innov_rejected = pos_filt.innov_rejected;
-    out->healthy = pos_filt.home_set && !pos_filt.gps_lost;
+    out->healthy = out->local_pos_valid;
 
     pos_dmb();
     s2 = pos_filt.seqlock;

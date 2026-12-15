@@ -391,17 +391,18 @@ impl ParamManager {
             (0.0, "0: STABILIZE"),
             (1.0, "1: ALT_HOLD"),
             (2.0, "2: ACRO"),
+            (3.0, "3: POS_HOLD"),
         ];
         p.push(ParamItem::new(
-            41, "FLT_MODE1", 0.0, 0.0, 2.0, ParamCategory::Radio,
+            41, "FLT_MODE1", 0.0, 0.0, 3.0, ParamCategory::Radio,
             "Flight Mode for 3-pos switch POS 1 (< 1300us).", "mode", flt_opts.clone()
         ));
         p.push(ParamItem::new(
-            42, "FLT_MODE2", 1.0, 0.0, 2.0, ParamCategory::Radio,
+            42, "FLT_MODE2", 1.0, 0.0, 3.0, ParamCategory::Radio,
             "Flight Mode for 3-pos switch POS 2 (1300..1700us).", "mode", flt_opts.clone()
         ));
         p.push(ParamItem::new(
-            43, "FLT_MODE3", 2.0, 0.0, 2.0, ParamCategory::Radio,
+            43, "FLT_MODE3", 2.0, 0.0, 3.0, ParamCategory::Radio,
             "Flight Mode for 3-pos switch POS 3 (> 1700us).", "mode", flt_opts
         ));
 
@@ -443,6 +444,24 @@ impl ParamManager {
         p.push(ParamItem::new(
             52, "SENS_BOARD_Y_OFF", 0.0, -10.0, 10.0, ParamCategory::Sensors,
             "Board pitch trim (AHRS pitch when frame is level). Set by cal_level.", "deg", vec![]
+        ));
+
+        // 53..56: Horizontal Position Hold / Loiter Control (PX4 MPC_XY_*)
+        p.push(ParamItem::new(
+            53, "MPC_XY_P", 0.80, 0.10, 3.00, ParamCategory::Attitude,
+            "POS_HOLD horizontal position error -> velocity gain.", "1/s", vec![]
+        ));
+        p.push(ParamItem::new(
+            54, "MPC_XY_VEL_P", 1.60, 0.20, 6.00, ParamCategory::Attitude,
+            "POS_HOLD horizontal velocity P gain.", "(m/s2)/(m/s)", vec![]
+        ));
+        p.push(ParamItem::new(
+            55, "MPC_XY_VEL_I", 0.35, 0.00, 3.00, ParamCategory::Attitude,
+            "POS_HOLD horizontal velocity I gain.", "(m/s2)/m", vec![]
+        ));
+        p.push(ParamItem::new(
+            56, "MPC_XY_VEL_D", 0.08, 0.00, 1.00, ParamCategory::Attitude,
+            "POS_HOLD horizontal velocity D gain.", "", vec![]
         ));
     }
 

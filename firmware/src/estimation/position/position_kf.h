@@ -64,8 +64,11 @@ typedef struct {
   float    innov_pos[2];        /**< Position innovations [North, East] in meters */
   float    innov_vel[2];        /**< Velocity innovations [North, East] in m/s */
   uint32_t last_gps_time_us;    /**< Microsecond timestamp of last valid GPS update */
+  uint32_t last_flow_time_us;   /**< Microsecond timestamp of last valid Optical Flow update */
   uint32_t update_count;        /**< Total predict steps processed */
   bool     gps_lost;            /**< True if GPS data timed out (> 3.0s) */
+  bool     flow_active;         /**< True if Optical Flow updated within 1.5s */
+  bool     local_pos_valid;     /**< True if GPS is healthy OR Optical Flow is active */
   bool     innov_rejected;      /**< True if last GPS frame exceeded 5.0m gate */
   bool     healthy;             /**< True if filter states are stable and valid */
 } position_state_t;
@@ -127,6 +130,23 @@ bool position_kf_update_gps(int32_t lat_raw, int32_t lon_raw,
                             float vel_n_m_s, float vel_e_m_s,
                             float hacc_m, float sacc_m_s,
                             float dt_gps);
+
+/**
+ * @brief Low-rate optical flow velocity correction step (typically ~16.7 Hz).
+ * @param vx_ned   Optical flow velocity North in NED frame (m/s).
+ * @param vy_ned   Optical flow velocity East in NED frame (m/s).
+ * @param quality  PX4FLOW quality metric (0..255).
+ * @param dt_flow  Measured optical flow update period (seconds).
+ * @return true if accepted, false if rejected by quality/innovation gate.
+ */
+bool position_kf_update_optical_flow(float vx_ned, float vy_ned,
+                                     uint8_t quality, float dt_flow);
+
+/**
+ * @brief Pre-learn horizontal accelerometer bias while disarmed and stationary.
+ * @param dt Update period in seconds (typically 0.02s at 50Hz).
+ */
+void position_kf_track_bias_stationary(float dt);
 
 /**
  * @brief Non-blocking, lock-free atomic snapshot read of position filter state.

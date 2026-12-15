@@ -22,9 +22,11 @@
 #include "attitude_control.h"
 #include "mixer.h"
 #include "alt_control.h"
+#include "pos_control.h"
 #include "rc_input.h"
 #include "mahony_ahrs.h"
 #include "estimation/altitude/altitude_kf.h"
+#include "estimation/position/position_kf.h"
 #include "land_detector.h"
 
 #ifdef __cplusplus
@@ -37,7 +39,8 @@ extern "C" {
 typedef enum {
   FLIGHT_MODE_STABILIZE = 0, /**< Angle / Level Mode (Roll/Pitch self-leveling, direct manual throttle) */
   FLIGHT_MODE_ALT_HOLD  = 1, /**< Altitude Hold Mode (Roll/Pitch self-leveling, automatic height hold) */
-  FLIGHT_MODE_ACRO      = 2  /**< Acro / Rate Mode (Pure angular velocity control) */
+  FLIGHT_MODE_ACRO      = 2, /**< Acro / Rate Mode (Pure angular velocity control) */
+  FLIGHT_MODE_POS_HOLD  = 3  /**< Position Hold / Loiter Mode (Altitude Hold + Horizontal Position Hold) */
 } flight_mode_t;
 
 /**
@@ -84,6 +87,7 @@ void flight_controller_reset(void);
 void flight_controller_update_outer_loop(const rc_input_data_t *rc,
                                         const ahrs_state_t *ahrs,
                                         const altitude_state_t *alt,
+                                        const position_state_t *pos,
                                         bool armed,
                                         float dt);
 

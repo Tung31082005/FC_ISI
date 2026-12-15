@@ -80,10 +80,10 @@ static param_entry_t param_table[PARAM_COUNT] = {
   [PARAM_CAL_GYRO0_YOFF]    = {"CAL_GYRO0_YOFF", 0.000f, -20.00f, 20.00f, 0.000f},
   [PARAM_CAL_GYRO0_ZOFF]    = {"CAL_GYRO0_ZOFF", 0.000f, -20.00f, 20.00f, 0.000f},
 
-  /* Flight Mode Switch Slots (0=STABILIZE, 1=ALT_HOLD, 2=ACRO) */
-  [PARAM_FLT_MODE1]         = {"FLT_MODE1",      0.000f,   0.00f,  2.00f, 0.000f},
-  [PARAM_FLT_MODE2]         = {"FLT_MODE2",      1.000f,   0.00f,  2.00f, 1.000f},
-  [PARAM_FLT_MODE3]         = {"FLT_MODE3",      2.000f,   0.00f,  2.00f, 2.000f},
+  /* Flight Mode Switch Slots (0=STABILIZE, 1=ALT_HOLD, 2=ACRO, 3=POS_HOLD) */
+  [PARAM_FLT_MODE1]         = {"FLT_MODE1",      0.000f,   0.00f,  3.00f, 0.000f},
+  [PARAM_FLT_MODE2]         = {"FLT_MODE2",      1.000f,   0.00f,  3.00f, 1.000f},
+  [PARAM_FLT_MODE3]         = {"FLT_MODE3",      2.000f,   0.00f,  3.00f, 2.000f},
 
   /* Altitude Hold / Vertical Control */
   [PARAM_MPC_THR_HOVER]     = {"MPC_THR_HOVER",  0.450f,   0.15f,  0.80f, 0.450f},
@@ -97,6 +97,12 @@ static param_entry_t param_table[PARAM_COUNT] = {
   /* Board Level Horizon Trim */
   [PARAM_SENS_BOARD_X_OFF]  = {"SENS_BOARD_X_OFF", 0.000f, -10.00f, 10.00f, 0.000f},
   [PARAM_SENS_BOARD_Y_OFF]  = {"SENS_BOARD_Y_OFF", 0.000f, -10.00f, 10.00f, 0.000f},
+
+  /* Horizontal Position Hold / Loiter Control */
+  [PARAM_MPC_XY_P]          = {"MPC_XY_P",       0.800f,   0.10f,  3.00f, 0.800f},
+  [PARAM_MPC_XY_VEL_P]      = {"MPC_XY_VEL_P",   1.600f,   0.20f,  6.00f, 1.600f},
+  [PARAM_MPC_XY_VEL_I]      = {"MPC_XY_VEL_I",   0.350f,   0.00f,  3.00f, 0.350f},
+  [PARAM_MPC_XY_VEL_D]      = {"MPC_XY_VEL_D",   0.080f,   0.00f,  1.00f, 0.080f},
 };
 
 /**

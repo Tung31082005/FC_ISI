@@ -6,6 +6,8 @@
  */
 
 #include "altitude_kf.h"
+#include "filter_median.h"
+#include "filter_pt1.h"
 #include <math.h>
 
 #if defined(STM32F427xx) || defined(STM32F4)
@@ -47,6 +49,11 @@ static struct {
   volatile float corr_z_pending;
   volatile float corr_vz_pending;
 } alt_est;
+
+/* PX4-style Ultrasonic Sonar Pre-Filter (5-tap Median + 2.5 Hz PT1 Low-Pass) */
+static filter_median5_t sonar_median;
+static filter_pt1_t     sonar_pt1;
+static bool             sonar_filt_init = false;
 
 /* Memory barrier helper for Cortex-M4 */
 static inline void alt_dmb(void) {
@@ -101,6 +108,10 @@ void altitude_kf_reset(void) {
   alt_est.update_count = 0;
   alt_est.last_time_us = 0;
 
+  filter_median5_init(&sonar_median);
+  filter_pt1_init(&sonar_pt1, 2.5f, 16.7f);
+  sonar_filt_init = false;
+
   alt_dmb();
   alt_est.seqlock++;
 }
@@ -153,16 +164,22 @@ void altitude_kf_predict_imu(float ax, float ay, float az,
   /* 2. Acceleration corrected by learned sensor bias */
   float a_corr = az_n - alt_est.a_bias;
 
-  /* 3. 2nd-order Taylor series kinematic propagation */
-  alt_est.z  += alt_est.vz * dt + 0.5f * a_corr * (dt * dt);
-  alt_est.vz += a_corr * dt;
+  if (!alt_est.home_set) {
+    /* Hold zero until first valid altitude reference (sonar/baro) arrives */
+    alt_est.z  = 0.0f;
+    alt_est.vz = 0.0f;
+  } else {
+    /* 3. 2nd-order Taylor series kinematic propagation */
+    alt_est.z  += alt_est.vz * dt + 0.5f * a_corr * (dt * dt);
+    alt_est.vz += a_corr * dt;
 
-  /* 4. Single-Writer: Consume pending Baro corrections atomically in 1000Hz thread */
-  if (alt_est.corr_z_pending != 0.0f || alt_est.corr_vz_pending != 0.0f) {
-    alt_est.z  += alt_est.corr_z_pending;
-    alt_est.vz += alt_est.corr_vz_pending;
-    alt_est.corr_z_pending = 0.0f;
-    alt_est.corr_vz_pending = 0.0f;
+    /* 4. Single-Writer: Consume pending corrections atomically in 1000Hz thread */
+    if (alt_est.corr_z_pending != 0.0f || alt_est.corr_vz_pending != 0.0f) {
+      alt_est.z  += alt_est.corr_z_pending;
+      alt_est.vz += alt_est.corr_vz_pending;
+      alt_est.corr_z_pending = 0.0f;
+      alt_est.corr_vz_pending = 0.0f;
+    }
   }
 
   alt_est.update_count++;
@@ -228,6 +245,104 @@ void altitude_kf_update_baro(float baro_alt_m, float dt, bool in_ground_effect) 
   /* End Seqlock write transaction */
   alt_dmb();
   alt_est.seqlock++;
+}
+
+void altitude_kf_update_sonar(float sonar_height_m, float dt) {
+  if (!isfinite(sonar_height_m) || sonar_height_m <= 0.0f || sonar_height_m > 5.5f ||
+      dt <= 0.005f || dt > 0.30f) {
+    return;
+  }
+
+  float dt_eff = (dt > 0.10f) ? 0.10f : dt;
+
+  /* Stage 1 & 2: 5-sample Median spike rejection + 2.5 Hz PT1 low-pass filter */
+  if (!sonar_filt_init) {
+    filter_median5_init(&sonar_median);
+    filter_pt1_init(&sonar_pt1, 2.5f, 1.0f / dt_eff);
+    filter_pt1_reset(&sonar_pt1, sonar_height_m);
+    sonar_filt_init = true;
+  }
+  float h_med = filter_median5_apply(&sonar_median, sonar_height_m);
+  filter_pt1_update_cutoff(&sonar_pt1, 2.5f, dt_eff);
+  float h_filt = filter_pt1_apply(&sonar_pt1, h_med);
+
+  if (!alt_est.home_set) {
+#if defined(STM32F427xx) || defined(STM32F4)
+    chSysLock();
+#endif
+    alt_est.seqlock++;
+    alt_dmb();
+    alt_est.home_alt = 0.0f;
+    alt_est.home_set = true;
+    alt_est.z = -h_filt;
+    alt_est.vz = 0.0f;
+    alt_est.a_bias = 0.0f;
+    alt_est.corr_z_pending = 0.0f;
+    alt_est.corr_vz_pending = 0.0f;
+    alt_dmb();
+    alt_est.seqlock++;
+#if defined(STM32F427xx) || defined(STM32F4)
+    chSysUnlock();
+#endif
+    return;
+  }
+
+  float z_meas = -h_filt;
+  float innov = z_meas - alt_est.z;
+
+  /* Tight 0.60m ultrasonic multipath gate with 8-sample re-snap */
+  static uint8_t sonar_reject_streak = 0U;
+  if (fabsf(innov) > 0.60f) {
+    if (++sonar_reject_streak >= 8U) {
+      sonar_reject_streak = 0U;
+      filter_pt1_reset(&sonar_pt1, sonar_height_m);
+#if defined(STM32F427xx) || defined(STM32F4)
+      chSysLock();
+#endif
+      alt_est.seqlock++;
+      alt_dmb();
+      alt_est.z = z_meas;
+      alt_est.vz = 0.0f;
+      alt_est.corr_z_pending = 0.0f;
+      alt_est.corr_vz_pending = 0.0f;
+      alt_dmb();
+      alt_est.seqlock++;
+#if defined(STM32F427xx) || defined(STM32F4)
+      chSysUnlock();
+#endif
+    }
+    return;
+  }
+  sonar_reject_streak = 0U;
+
+  /* Damped sonar complementary gains (w0 = 1.6 rad/s -> k1=4.8, k2=7.68, k3=4.096) */
+  const float k1_s = 4.80f;
+  const float k2_s = 7.68f;
+  const float k3_s = 4.096f;
+
+#if defined(STM32F427xx) || defined(STM32F4)
+  chSysLock();
+#endif
+  alt_est.seqlock++;
+  alt_dmb();
+
+  alt_est.last_innov = innov;
+  alt_est.ground_effect_active = false;
+  alt_est.corr_z_pending  += (k1_s * dt_eff) * innov;
+  alt_est.corr_vz_pending += (k2_s * dt_eff) * innov;
+  alt_est.a_bias          -= (k3_s * dt_eff) * innov;
+
+  if (alt_est.a_bias > alt_est.bias_limit_mss) {
+    alt_est.a_bias = alt_est.bias_limit_mss;
+  } else if (alt_est.a_bias < -alt_est.bias_limit_mss) {
+    alt_est.a_bias = -alt_est.bias_limit_mss;
+  }
+
+  alt_dmb();
+  alt_est.seqlock++;
+#if defined(STM32F427xx) || defined(STM32F4)
+  chSysUnlock();
+#endif
 }
 
 bool altitude_kf_get_state(altitude_state_t *out) {

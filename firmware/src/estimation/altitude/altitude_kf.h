@@ -90,6 +90,14 @@ void altitude_kf_predict_imu(float ax, float ay, float az,
 void altitude_kf_update_baro(float baro_alt_m, float dt, bool in_ground_effect);
 
 /**
+ * @brief Optical Flow Sonar Altitude Correction Step (~16.7Hz).
+ * @details Fuses tilt-compensated ultrasonic ground distance directly into [z, vz, a_bias].
+ * @param sonar_height_m Tilt-compensated height above ground (meters, positive UP).
+ * @param dt Measured sonar update period in seconds.
+ */
+void altitude_kf_update_sonar(float sonar_height_m, float dt);
+
+/**
  * @brief Slowly tracks ground barometric datum to zero altitude while disarmed.
  */
 void altitude_kf_track_ground(float baro_alt_m, float dt);

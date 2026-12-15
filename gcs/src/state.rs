@@ -71,8 +71,18 @@ pub struct FlightState {
     pub motor_pwm: [u16; 4],
     /// Collective thrust setpoint 0..1
     pub thrust_sp: f32,
-    /// Flight mode (0 = STABILIZE, 1 = ALT_HOLD, 2 = ACRO)
+    /// Flight mode (0 = STABILIZE, 1 = ALT_HOLD, 2 = ACRO, 3 = POS_HOLD)
     pub flight_mode: u8,
+
+    // Local 3D Position & Velocity (NED: X=North, Y=East, Z=Height_Up) + Optical Flow
+    pub pos_valid: bool,
+    pub pos_seq: u64,
+    pub pos_ned_m: [f32; 3],
+    pub vel_ned_mps: [f32; 3],
+    pub flow_valid: bool,
+    pub flow_quality: u8,
+    pub flow_dist_m: f32,
+    pub flow_vel_body: [f32; 2],
 }
 
 impl Default for FlightState {
@@ -120,6 +130,14 @@ impl Default for FlightState {
             motor_pwm: [0; 4],
             thrust_sp: 0.0,
             flight_mode: 0,
+            pos_valid: false,
+            pos_seq: 0,
+            pos_ned_m: [0.0; 3],
+            vel_ned_mps: [0.0; 3],
+            flow_valid: false,
+            flow_quality: 0,
+            flow_dist_m: 0.0,
+            flow_vel_body: [0.0; 2],
         }
     }
 }

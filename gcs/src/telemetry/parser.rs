@@ -24,6 +24,7 @@ impl TelemetryParser {
         Self::parse_header_accel(parts[0], state);
 
         let mut att_parsed = false;
+        let mut alt_parsed = false;
 
         // Iterate through remaining sections
         for part in &parts[1..] {
@@ -34,8 +35,16 @@ impl TelemetryParser {
                 if Self::parse_att(p, state) {
                     att_parsed = true;
                 }
+            } else if p.starts_with("ALT:[") {
+                if Self::parse_alt(p, state) {
+                    alt_parsed = true;
+                }
+            } else if p.starts_with("POS:[") {
+                Self::parse_pos(p, state);
+            } else if p.starts_with("FLOW:[") {
+                Self::parse_flow(p, state);
             } else if p.starts_with("MS56") {
-                Self::parse_baro(p, state);
+                Self::parse_baro(p, state, !alt_parsed);
             } else if p.starts_with("IST8310:") || p.starts_with("MAG:") || p.starts_with("HMC") {
                 Self::parse_mag_yaw(p, state, !att_parsed);
             } else if p.starts_with("SAFETY:[") || p.starts_with("SAFE:") {
@@ -71,6 +80,7 @@ impl TelemetryParser {
             }
         }
 
+        state.pos_seq = state.pos_seq.wrapping_add(1);
         state.last_packet_time = Instant::now();
         state.connected = true;
         true
@@ -154,7 +164,116 @@ impl TelemetryParser {
         }
     }
 
-    fn parse_baro(part: &str, state: &mut FlightState) {
+    fn parse_alt(part: &str, state: &mut FlightState) -> bool {
+        // e.g. "ALT:[H:+1.25m,Vz:+0.05m/s]"
+        let mut any = false;
+        if let (Some(start), Some(end)) = (part.find('['), part.rfind(']')) {
+            if end <= start {
+                return false;
+            }
+            let inner = &part[start + 1..end];
+            for token in inner.split(',') {
+                let t = token.trim();
+                if let Some(h_str) = t.strip_prefix("H:") {
+                    if let Ok(h) = h_str.trim_end_matches('m').trim().parse::<f32>() {
+                        state.altitude_m = h;
+                        state.pos_ned_m[2] = h;
+                        any = true;
+                    }
+                } else if let Some(vz_str) = t.strip_prefix("Vz:") {
+                    if let Ok(vz) = vz_str.trim_end_matches("m/s").trim().parse::<f32>() {
+                        state.climb_rate_mps = vz;
+                        state.vel_ned_mps[2] = vz;
+                        any = true;
+                    }
+                }
+            }
+        }
+        any
+    }
+
+    fn parse_pos(part: &str, state: &mut FlightState) {
+        // e.g. "POS:[N:+0.12m,E:-0.05m,Vx:+0.01,Vy:-0.02,Spd:0.02]" or "POS:[WAIT_HOME]"
+        if part.contains("WAIT_HOME") {
+            state.pos_valid = false;
+            return;
+        }
+        if let (Some(start), Some(end)) = (part.find('['), part.rfind(']')) {
+            if end <= start {
+                return;
+            }
+            let inner = &part[start + 1..end];
+            let mut any = false;
+            for token in inner.split(',') {
+                let t = token.trim();
+                if let Some(v) = t.strip_prefix("N:") {
+                    if let Ok(n) = v.trim_end_matches('m').trim().parse::<f32>() {
+                        state.pos_ned_m[0] = n;
+                        any = true;
+                    }
+                } else if let Some(v) = t.strip_prefix("E:") {
+                    if let Ok(e) = v.trim_end_matches('m').trim().parse::<f32>() {
+                        state.pos_ned_m[1] = e;
+                        any = true;
+                    }
+                } else if let Some(v) = t.strip_prefix("Vx:") {
+                    if let Ok(vx) = v.trim().parse::<f32>() {
+                        state.vel_ned_mps[0] = vx;
+                        any = true;
+                    }
+                } else if let Some(v) = t.strip_prefix("Vy:") {
+                    if let Ok(vy) = v.trim().parse::<f32>() {
+                        state.vel_ned_mps[1] = vy;
+                        any = true;
+                    }
+                } else if let Some(v) = t.strip_prefix("Spd:") {
+                    if let Ok(spd) = v.trim().parse::<f32>() {
+                        state.ground_speed_mps = spd;
+                    }
+                }
+            }
+            state.pos_valid = any;
+        }
+    }
+
+    fn parse_flow(part: &str, state: &mut FlightState) {
+        // e.g. "FLOW:[Q:132,D:1.84m,Vx:-0.01,Vy:-0.04]" or "FLOW:[N/A]"
+        if part.contains("N/A") {
+            state.flow_valid = false;
+            return;
+        }
+        if let (Some(start), Some(end)) = (part.find('['), part.rfind(']')) {
+            if end <= start {
+                return;
+            }
+            let inner = &part[start + 1..end];
+            let mut any = false;
+            for token in inner.split(',') {
+                let t = token.trim();
+                if let Some(v) = t.strip_prefix("Q:") {
+                    if let Ok(q) = v.trim().parse::<u8>() {
+                        state.flow_quality = q;
+                        any = true;
+                    }
+                } else if let Some(v) = t.strip_prefix("D:") {
+                    if let Ok(d) = v.trim_end_matches('m').trim().parse::<f32>() {
+                        state.flow_dist_m = d;
+                    }
+                } else if let Some(v) = t.strip_prefix("Vx:") {
+                    if let Ok(vx) = v.trim().parse::<f32>() {
+                        state.flow_vel_body[0] = vx;
+                    }
+                } else if let Some(v) = t.strip_prefix("Vy:") {
+                    if let Ok(vy) = v.trim().parse::<f32>() {
+                        state.flow_vel_body[1] = vy;
+                    }
+                }
+            }
+            state.flow_valid = any;
+        }
+    }
+
+    fn parse_baro(part: &str, state: &mut FlightState, update_alt: bool) {
         // e.g. "MS5607:[P:1013.2hPa, Alt:+1.25m]" or "MS5611:[P:...]"
         if let Some(colon) = part.find(':') {
             state.baro_type = part[..colon].to_string();
@@ -167,14 +286,16 @@ impl TelemetryParser {
                 }
             }
         }
-        if let Some(alt_idx) = part.find("Alt:") {
-            let rest = &part[alt_idx + 4..];
-            if let Some(end) = rest.find('m') {
-                if let Ok(alt) = rest[..end].trim().parse::<f32>() {
-                    let old_alt = state.altitude_m;
-                    state.altitude_m = alt;
-                    // Approximate climb rate (filter should be applied in real loop)
-                    state.climb_rate_mps = (alt - old_alt) * 10.0;
+        if update_alt {
+            if let Some(alt_idx) = part.find("Alt:") {
+                let rest = &part[alt_idx + 4..];
+                if let Some(end) = rest.find('m') {
+                    if let Ok(alt) = rest[..end].trim().parse::<f32>() {
+                        let old_alt = state.altitude_m;
+                        state.altitude_m = alt;
+                        state.pos_ned_m[2] = alt;
+                        state.climb_rate_mps = (alt - old_alt) * 10.0;
+                    }
                 }
             }
         }

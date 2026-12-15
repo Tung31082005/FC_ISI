@@ -149,7 +149,7 @@ typedef enum {
   PARAM_CAL_GYRO0_YOFF,     /* Gyro 0 Y-axis zero-rate offset [deg/s] */
   PARAM_CAL_GYRO0_ZOFF,     /* Gyro 0 Z-axis zero-rate offset [deg/s] */
 
-  /* Flight Mode Switch Slots (PX4 Standard: 0=STABILIZE, 1=ALT_HOLD, 2=ACRO) */
+  /* Flight Mode Switch Slots (PX4 Standard: 0=STABILIZE, 1=ALT_HOLD, 2=ACRO, 3=POS_HOLD) */
   PARAM_FLT_MODE1,          /* Position 1 (< 1300us) */
   PARAM_FLT_MODE2,          /* Position 2 (1300..1700us) */
   PARAM_FLT_MODE3,          /* Position 3 (> 1700us) */
@@ -166,6 +166,12 @@ typedef enum {
   /* Board Level Horizon Trim (PX4 SENS_BOARD_*_OFF): corrects drift from tilted FC mounting */
   PARAM_SENS_BOARD_X_OFF,   /* Roll trim [deg] (measured roll when airframe is level) */
   PARAM_SENS_BOARD_Y_OFF,   /* Pitch trim [deg] (measured pitch when airframe is level) */
+
+  /* Horizontal Position Hold / Loiter Control (PX4 MPC_XY_*) */
+  PARAM_MPC_XY_P,           /* Horizontal position error -> velocity gain [1/s] */
+  PARAM_MPC_XY_VEL_P,       /* Horizontal velocity error -> accel P gain [(m/s^2)/(m/s)] */
+  PARAM_MPC_XY_VEL_I,       /* Horizontal velocity error -> accel I gain [(m/s^2)/m] */
+  PARAM_MPC_XY_VEL_D,       /* Horizontal velocity error -> accel D gain [(m/s^2)/(m/s^2)] */
 
   PARAM_COUNT
 } param_id_t;

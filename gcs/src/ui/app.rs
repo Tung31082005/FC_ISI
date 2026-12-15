@@ -28,6 +28,7 @@ pub struct GcsApp {
     pub radio_state: crate::ui::radio_view::RadioViewState,
     pub calib_state: crate::ui::calib_view::CalibViewState,
     pub tuning_state: crate::ui::tuning_view::TuningViewState,
+    pub pos_state: crate::ui::pos_view::PosViewState,
     // Multi-stage telemetry filter & frame-rate independent smoothed variables
     pub filter: AttitudeFilter,
     pub display_roll: f32,
@@ -76,6 +77,7 @@ impl GcsApp {
             radio_state: crate::ui::radio_view::RadioViewState::default(),
             calib_state: crate::ui::calib_view::CalibViewState::default(),
             tuning_state: crate::ui::tuning_view::TuningViewState::default(),
+            pos_state: crate::ui::pos_view::PosViewState::default(),
             filter: AttitudeFilter::new(),
             display_roll: 0.0_f32,
             display_pitch: 0.0_f32,
@@ -127,8 +129,9 @@ impl eframe::App for GcsApp {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         // Drain pending telemetry packets and take the freshest state
         while let Ok(new_state) = self.rx.try_recv() {
-            // Record every control-loop sample (not just the freshest) for the TUN plots
+            // Record every control-loop & position sample (not just the freshest) for plots
             self.tuning_state.push_sample(&new_state);
+            self.pos_state.push_sample(&new_state);
             self.state = new_state;
         }
 
@@ -246,6 +249,12 @@ impl eframe::App for GcsApp {
                                 Color32::from_rgb(0x31, 0x15, 0x10),
                                 Color32::from_rgb(0xEA, 0x58, 0x0C),
                                 Color32::from_rgb(0xFB, 0x92, 0x3C),
+                            ),
+                            3 => (
+                                "POS HOLD",
+                                Color32::from_rgb(0x0C, 0x2A, 0x3A),
+                                Color32::from_rgb(0x06, 0xB6, 0xD4),
+                                Color32::from_rgb(0x22, 0xD3, 0xEE),
                             ),
                             _ => (
                                 "STABILIZE",
@@ -732,6 +741,7 @@ impl eframe::App for GcsApp {
                     (5, "RC",  "Radio Transmitter Setup & Channels (QGC Style)"),
                     (6, "CAL", "Sensor Calibration & Pre-Flight Checklist"),
                     (7, "TUN", "Real-time Response Analysis & PID Tuning"),
+                    (8, "POS", "3D Position & Real-Time Velocity Plots"),
                 ];
 
                 ui.vertical_centered(|ui| {
@@ -888,6 +898,14 @@ impl eframe::App for GcsApp {
                                     })
                                     .collect();
                                 ui.painter().add(egui::Shape::line(pts, Stroke::new(1.3_f32, icon_col)));
+                            }
+                            8 => {
+                                // POS 3D XYZ Axes Icon
+                                let c = icon_center + vec2(0.0_f32, 1.0_f32);
+                                ui.painter().line_segment([c, c + vec2(0.0_f32, -8.0_f32)], Stroke::new(1.4_f32, icon_col));
+                                ui.painter().line_segment([c, c + vec2(-7.0_f32, 4.5_f32)], Stroke::new(1.4_f32, icon_col));
+                                ui.painter().line_segment([c, c + vec2(7.0_f32, 4.5_f32)], Stroke::new(1.4_f32, icon_col));
+                                ui.painter().circle_filled(c, 1.8_f32, icon_col);
                             }
                             _ => {}
                         }
@@ -1081,6 +1099,29 @@ impl eframe::App for GcsApp {
                     &self.state,
                     &self.tx_cmd,
                 );
+            }
+            8 => {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::default().fill(Color32::from_rgb(0x08, 0x0B, 0x11)).inner_margin(8.0_f32))
+                    .show(ctx, |ui| {
+                        let full_rect = ui.max_rect();
+                        crate::ui::pos_view::render_pos_view(
+                            ui,
+                            &self.state,
+                            &mut self.pos_state,
+                        );
+                        if !self.state.connected {
+                            crate::ui::overlay::render_disconnected_overlay(
+                                ui,
+                                full_rect,
+                                "3D Position & Velocity Tracker",
+                                &self.selected_port,
+                                self.selected_baud,
+                                &self.available_ports,
+                                &self.tx_ctrl,
+                            );
+                        }
+                    });
             }
             _ => {
                 self.render_hud_view(ctx);
